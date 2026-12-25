@@ -11,8 +11,12 @@ export function paintLake(c,f,v,xs,ui) {
   const {time:t,age:a}=v, x=id=>xs[id-1], p=x(f.target), actor=x(f.speaker), fx=f.fx
   const pulse=.68+.27*Math.sin(t*3.6)
   // 光弦与常驻水线只更新岸边区域，跨幕时再清除整个特效层。
-  if (ui.lastFrame!==f || ['guard','clash','inspect','badge','finale'].includes(fx)) c.clearRect(0,0,1920,1080)
-  else c.clearRect(0,210,1920,555)
+  if (ui.lastFrame!==f || ['guard','clash','badge','finale'].includes(fx)) c.clearRect(0,0,1920,1080)
+  else if (fx==='inspect') {
+    // 星瞳光束只覆盖被验席，横向仅需更新脚下光晕和鼠标涟漪。
+    c.clearRect(p-170,0,340,852)
+    c.clearRect(0,Y-55,1920,238)
+  } else c.clearRect(0,210,1920,555)
   ui.lastFrame=f
   function glow(cx,y,w,h,col,alpha) {
     if (alpha<=0) return
@@ -94,6 +98,14 @@ export function paintLake(c,f,v,xs,ui) {
   }
 
   if (ui.hover) ripple(x(ui.hover),(t-ui.since)%2,pearl,104)
+  // 行动者脚下的光随倒影一起显隐，目标特效仍只读取本幕公开或导演动作。
+  for (const l of v.layers) {
+    const cx=x(l.id), col=l.glow
+    const light=l.alpha*(.36+.14*pulse)
+    glow(cx,Y+6,97,14,col,light)
+    glow(cx,Y+70,52,103,col,light*.42)
+    if (l.age<2.1) ripple(cx,l.age,col,152)
+  }
   for (const id of ui.legal) {
     const cx=x(id),chosen=id===ui.selected
     ring(cx,chosen?73:60+pulse*6,chosen?gold:ice,chosen?1:pulse,.24,Y,chosen?3:2)

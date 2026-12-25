@@ -2,9 +2,37 @@ import {paintLake} from './lake-fx.js'
 // 以母本的像素为世界坐标。先将岸上所有人物绘制到透明纹理，
 // 再用同一张纹理采样实体和倒影。纹理坐标的原点在脚底。
 const W=1920,H=1080,Y=552,BAND=288
-const textures=['lake','wolf','empty','scarlet',...Array.from({length:5},(_,i)=>'coat-'+(i+1))]
-const anchors=[.705,.73,.695,.70,.68]
-const poses=[0,1,2,4,3,1,2,0,3,4,1,2]
+// 倒影主体在各自原画中的横向重心，微光采用同一色谱。
+const spirits={
+  狼人:['wolf',.801,[1,.04,.02]],预言家:['seer',.69,[.44,.85,1]],
+  女巫:['witch',.70,[.38,.83,.72]],猎人:['hunter',.78,[1,.56,.18]],
+  守卫:['guard',.69,[.38,.72,1]],平民:['villager',.75,[1,.88,.65]]
+}
+const textures=['lake','empty','scarlet',...Array.from({length:8},(_,i)=>'coat-'+(i+1)),
+  ...Object.values(spirits).map(([asset])=>asset)]
+const anchors=[.705,.73,.695,.70,.68,.67,.707,.676]
+const poses=[0,1,2,4,3,5,6,7,1,0,3,4]
+
+function reflections(f,xs) {
+  if (!f.reflectionRole) return []
+  const [asset,anchor,color]=spirits[f.reflectionRole]
+  const dose=f.fx==='save' || f.fx==='clash'?1:f.fx==='poison'?-1:0
+  const hue=dose>0?[.47,1,.73]:dose<0?[.74,.33,.98]:color
+  const glow='#'+hue.map(c=>Math.round(c*255).toString(16).padStart(2,'0')).join('')
+  const pack=f.fx==='plot' || f.fx==='knife'
+  const actors=pack && f.pack?.length?f.pack:[f.reflectionSeat]
+  return actors.map(id=>{
+    const origin=xs[id-1], secondary=id!==f.reflectionSeat
+    const w=secondary?405:asset==='wolf'?824:765
+    const h=secondary?264:asset==='wolf'?520:510
+    // 两端向画内留出主体空间，中部烟尾朝远离字幕的一侧消散。
+    const mirror=Number(origin<420 || (origin>970 && origin<1500))
+    const margin=w*(1-anchor)
+    const center=Math.min(W-margin,Math.max(margin,origin))
+    return {id,asset,anchor,hue,glow,dose,mirror,w,h,x:center-w*(mirror?1-anchor:anchor),
+      y:secondary?34:8,age:0,alpha:0,goal:secondary?.74:1}
+  })
+}
 const clamp=x=>Math.min(1,Math.max(0,x))
 const ease=x=>clamp(x)**2*(3-2*clamp(x))
 
@@ -64,8 +92,8 @@ const surface=`#version 300 es
 precision highp float;
 in vec2 uv;
 out vec4 pixel;
-uniform sampler2D plate,shore,beast,noiseMap;
-uniform float time,night,pk,wolf,origin,reveal,shot,age,blade,dawn,finale,closing,energy;
+uniform sampler2D plate,shore,noiseMap;
+uniform float time,night,pk,shot,age,blade,dawn,finale,closing,energy;
 uniform vec2 gun;
 float sat(float a){return clamp(a,0.,1.);}
 float ring(vec2 d,float age,float speed) {
@@ -79,7 +107,7 @@ void main(){
   vec3 lake;
   float valley=1.-smoothstep(.35,.96,abs(uv.x-.5)*2.);
 
-  float wave=0., ripple=0.,hit=0.;
+  float wave=0.,hit=0.;
   if(z<0.){
     lake=textureLod(plate,at,0.).rgb*(1.008-pk*(.005+.019*(1.-valley)));
     if(night>.001){
@@ -101,7 +129,6 @@ void main(){
     vec3 m=texture(noiseMap,wind*vec2(.32,.29)+vec2(t*.008,-t*.031)).rgb;
     wave=(n.r-.5)*2.4+(m.g-.5)*1.55+(n.b-.5)*.35;
     wave*=sat(.08+z*.027)*(1.5+night*.7);
-    if(reveal<2.34) ripple=ring(vec2(p.x-origin,z*1.9),reveal,325.);
     if(shot>.49 && shot<2.82) hit=ring(vec2(p.x-gun.y,z*2.7),shot-.49,582.);
     if(blade>0. && age>.55 && age<2.8){
       hit+=ring(vec2(p.x-blade,z*2.),age-.55,275.);
@@ -113,7 +140,7 @@ void main(){
     lake+=vec3(.58,.8,.91)*((n.g-.5)*.052+(m.r-.5)*.046+hit*.11);
     float glint=smoothstep(.79,.98,n.g)*smoothstep(.55,.96,m.r);
     lake+=vec3(.105,.125,.125)*glint*max(0.,1.-z*.007);
-    lake+=vec3(.37,.024,.001)*(max(0.,ripple)+abs(hit));
+    lake+=vec3(.37,.024,.001)*abs(hit);
   }
   if(dawn>0.) {
     float halo=exp(-length(vec2((p.x-1030.)*.26,z+78.))*.0045);
@@ -140,7 +167,7 @@ void main(){
     lake=mix(lake,sky,closing);
   }
   if(abs(z)<286.){
-    float dx=z>0.?wave*(2.35+z*.019)+ripple*5.+hit*14.:0.;
+    float dx=z>0.?wave*(2.35+z*.019)+hit*14.:0.;
     vec2 q=vec2((p.x+dx)/1920.,(abs(z)+dx*.25)/288.);
     vec4 f=texture(shore,q);
     if(z>0.){
@@ -150,31 +177,11 @@ void main(){
     f.rgb*=mix(vec3(1.),vec3(.7,.78,.83),night);
     lake=lake*(1.-f.a)+f.rgb;
   }
-  float side=origin>970.?-1.:1.;
-  float center=clamp(origin,168.,1752.);
-  float dxWolf=side*(p.x-center);
-  if(z>0. && wolf>.001 && dxWolf<179. && dxWolf> -686.){
-    vec2 q=vec2(.801+side*(p.x-center)/824.,(z-5.)/520.);
-    vec2 smoke=texture(noiseMap,q*.049+vec2(t*.002,t*-.001)).rg-.5;
-    float distanceToHead=length((q-vec2(.8,.56))*vec2(1.45,1.));
-    float drift=smoothstep(.07,.64,distanceToHead);
-    q.y+=.009*sin(t*2.15)*smoothstep(.0,.5,q.y);
-    q+=smoke*(.006+.041*drift+.12*(1.-wolf));
-    q.x+=wave*.00045+sin(q.y*31.+t*1.55)*(.0006+.008*drift);
-    q.y+=ripple*.045+.002*sin(q.x*16.+t*1.4);
-    vec4 w=textureLod(beast,q,1.);
-    float mask=smoothstep(.0,.11,q.x)*(1.-smoothstep(.941,1.,q.x))*
-      smoothstep(.045,.42,q.y)*(1.-smoothstep(.94,1.,q.y));
-    float ink=mask*wolf*smoothstep(.0,.46,wolf*1.7-distanceToHead+.28*smoke.r);
-    vec3 fire=w.rgb*vec3(.96+.11*sin(t*2.15),.84,.88);
-    vec3 screen=1.-(1.-lake)*(1.-fire);
-    ink*=.68+.32*smoothstep(.15,.74,q.x);
-    lake=mix(lake,mix(screen,lake*(1.-w.a)+fire,.77),ink);
-    lake+=vec3(.044,.002,.0)*mask*(1.-drift)*wolf;
+  if(abs(z)<20.){
+    float edge=exp(-abs(z-1.)*.49);
+    lake+=edge*vec3(.19,.062,.018)*(.23+pk+.73*night);
+    lake+=edge*vec3(.67,.64,.48)*(.5+.5*sin(p.x*.046+t*3.2))*(.47+energy);
   }
-  float edge=abs(z)<20.?exp(-abs(z-1.)*.49):0.;
-  lake+=edge*vec3(.19,.062,.018)*(.23+pk+.73*night);
-  lake+=edge*vec3(.67,.64,.48)*(.5+.5*sin(p.x*.046+t*3.2))*(.47+energy);
   if(shot<.3) lake*=.42+.58*exp(-abs(p.x-gun.x)*.003);
   if(shot>=0. && shot<1.3){
     float x=mix(gun.x,gun.y,sat((shot-.3)*5.3));
@@ -183,6 +190,56 @@ void main(){
     lake+=vec3(1.2,.045,.016)*(trace+exp(-length(vec2(x-p.x,z+3.))*.034)*sat(1.-shot));
   }
   pixel=vec4(lake,1.);
+}`
+
+// 每个倒影只在自己的矩形内采样。与镜面一样用世界坐标采风场，保留核心细节，
+// 烟尾与初显阶段受扰动更强。透明度已在上传时预乘。
+const apparition=`#version 300 es
+precision highp float;
+in vec2 uv;
+out vec4 pixel;
+uniform sampler2D spirit,noiseMap;
+uniform vec4 bounds;
+uniform vec3 hue;
+uniform float time,age,alpha,anchor,mirror,witch,dose;
+void main(){
+  vec2 q=vec2(uv.x,1.-uv.y);
+  if(mirror>0.) q.x=1.-q.x;
+  vec2 p=vec2(bounds.x+uv.x*bounds.z,q.y*bounds.w);
+  float t=time;
+  vec2 smoke=texture(noiseMap,q*.049+vec2(t*.002,t*-.001)).rg-.5;
+  float distanceToCore=length((q-vec2(anchor,.54))*vec2(1.45,1.));
+  float spread=alpha*1.7-distanceToCore+.28*smoke.r;
+  if(spread<=0.) { pixel=vec4(0.); return; }
+  vec2 wind=vec2(p.x*.00057,p.y*.0031);
+  vec3 n=textureLod(noiseMap,wind+vec2(-t*.036,t*.091),0.).rgb;
+  float m=textureLod(noiseMap,wind*vec2(.32,.29)+vec2(t*.008,-t*.031),0.).g;
+  float wave=(n.r-.5)*2.4+(m-.5)*1.55+(n.b-.5)*.35;
+  float drift=smoothstep(.07,.64,distanceToCore);
+  float ripple=0.;
+  if(age<2.17){
+    float d=length(vec2((q.x-anchor)*bounds.z,p.y*1.9))-age*385.;
+    ripple=sin(d*.15)*exp(-abs(d)*.038)*(1.-age*.46);
+  }
+  q.y+=.009*sin(t*2.15)*smoothstep(.0,.5,q.y);
+  q+=smoke*(.006+.041*drift+.12*(1.-alpha));
+  q.x+=wave*.0015+sin(q.y*31.+t*1.55)*(.0006+.008*drift);
+  q.y+=ripple*.04+.002*sin(q.x*16.+t*1.4);
+  vec4 f=textureLod(spirit,q,bounds.z<500.?2.:1.);
+  float mask=smoothstep(.0,.09,q.x)*(1.-smoothstep(.96,1.,q.x))*
+    smoothstep(.04,.34,q.y)*(1.-smoothstep(.94,1.,q.y));
+  float ink=alpha*mask*smoothstep(.0,.46,spread);
+  if(witch>0.){
+    float jade=smoothstep(-.08,.16,f.g-f.r);
+    vec3 save=mix(vec3(1.,.78,.36),vec3(.33,1.,.77),jade);
+    vec3 poison=mix(vec3(.73,.32,.98),vec3(.12,.71,.53),jade);
+    vec3 tincture=mix(poison,save,step(0.,dose))*max(f.r,max(f.g,f.b));
+    f.rgb=mix(f.rgb,tincture,abs(dose)*.84);
+    f.rgb*=1.+.13*sin(t*1.7+q.x*7.+jade*3.);
+  }
+  f.rgb*=vec3(.98,.99,1.)*(.94+.07*sin(t*2.15));
+  f.rgb+=hue*((.037+.09*abs(ripple))*(1.-drift)+.25*max(0.,ripple));
+  pixel=f*ink*(.68+.32*smoothstep(.15,.74,q.x));
 }`
 
 function build(gl,fragment) {
@@ -217,7 +274,7 @@ function makeNoise() {
 }
 
 function renderer(gl,images) {
-  const a=build(gl,cast), b=build(gl,surface)
+  const a=build(gl,cast), b=build(gl,surface), r=build(gl,apparition)
   function texture(unit,src) {
     const tex=gl.createTexture(), type=gl.TEXTURE_2D
     gl.activeTexture(gl.TEXTURE0+unit)
@@ -238,20 +295,25 @@ function renderer(gl,images) {
     return tex
   }
   texture(0,images.lake)
-  texture(2,images.wolf)
   texture(3)
   const fb=gl.createFramebuffer()
   gl.bindFramebuffer(gl.FRAMEBUFFER,fb)
   gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture(1),0)
-  const sprites=Object.fromEntries(textures.slice(2).map(k=>[k,texture(4,images[k])]))
+  const sprites=Object.fromEntries(textures.slice(1).map(k=>[k,texture(4,images[k])]))
   gl.useProgram(a.program)
   gl.uniform1i(a.figure,4)
   gl.uniform1i(a.noiseMap,3)
   gl.uniform2f(a.size,W,BAND)
   gl.useProgram(b.program)
-  for(const [i,name] of ['plate','shore','beast','noiseMap'].entries()) gl.uniform1i(b[name],i)
+  gl.uniform1i(b.plate,0)
+  gl.uniform1i(b.shore,1)
+  gl.uniform1i(b.noiseMap,3)
   gl.uniform2f(b.size,W,H)
   gl.uniform4f(b.bounds,0,0,W,H)
+  gl.useProgram(r.program)
+  gl.uniform1i(r.spirit,4)
+  gl.uniform1i(r.noiseMap,3)
+  gl.uniform2f(r.size,W,H)
   gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA)
   gl.clearColor(0,0,0,0)
   return (v,actors)=>{
@@ -277,9 +339,22 @@ function renderer(gl,images) {
     gl.disable(gl.BLEND)
     gl.viewport(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight)
     gl.useProgram(b.program)
-    for (const key of ['time','night','pk','wolf','origin','reveal','shot','age','blade','dawn','finale','closing','energy']) gl.uniform1f(b[key],v[key])
+    for (const key of ['time','night','pk','shot','age','blade','dawn','finale','closing','energy']) gl.uniform1f(b[key],v[key])
     gl.uniform2f(b.gun,...v.gun)
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4)
+    if (!v.layers.length) return
+    gl.enable(gl.BLEND)
+    gl.useProgram(r.program)
+    gl.uniform1f(r.time,v.time)
+    for (const layer of v.layers) {
+      gl.bindTexture(gl.TEXTURE_2D,sprites[layer.asset])
+      gl.uniform4f(r.bounds,layer.x,H-Y-layer.h-layer.y,layer.w,layer.h)
+      gl.uniform3fv(r.hue,layer.hue)
+      gl.uniform1f(r.witch,Number(layer.asset==='witch'))
+      for (const key of ['age','alpha','anchor','mirror','dose']) gl.uniform1f(r[key],layer[key])
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4)
+    }
+    gl.bindTexture(gl.TEXTURE_2D,null)
   }
 }
 
@@ -304,12 +379,12 @@ function flatRenderer(ctx,images) {
     ctx.restore()
     ctx.fillStyle='rgba(1,12,34,'+v.night*.84+')'
     ctx.fillRect(0,0,W,H)
-    if (v.wolf) {
+    for (const layer of v.layers) {
       ctx.save()
-      ctx.translate(v.origin,Y)
-      ctx.scale(v.origin>970?-1:1,1)
-      ctx.globalAlpha=v.wolf*.91
-      ctx.drawImage(images.wolf,-655,0,824,520)
+      ctx.translate(layer.x+(layer.mirror?layer.w:0),Y+layer.y)
+      if (layer.mirror) ctx.scale(-1,1)
+      ctx.globalAlpha=layer.alpha*.91
+      ctx.drawImage(images[layer.asset],0,0,layer.w,layer.h)
       ctx.restore()
     }
   }
@@ -324,19 +399,25 @@ export async function mountLake(canvas,mist,level) {
     imgs[k]=img
   }))
   const gl=canvas.getContext('webgl2',{alpha:false,antialias:false,depth:false,powerPreference:'high-performance'})
+  // 软件光栅化直接采用最低一档镜面采样，避免第一次昼夜交叠途中重建画布。
+  const info=gl?.getExtension('WEBGL_debug_renderer_info')
+  if (info && /SwiftShader|llvmpipe|Software Rasterizer/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))) {
+    canvas.width=1440
+    canvas.height=810
+  }
   const draw=gl?renderer(gl,imgs):flatRenderer(canvas.getContext('2d'),imgs)
   const fog=mist.getContext('2d')
   canvas.dataset.renderer=gl?'webgl2':'canvas'
-  const v={time:0,night:0,pk:0,wolf:0,origin:664,reveal:9,shot:9,gun:[0,0]}
+  const v={time:0,night:0,pk:0,layers:[],shot:9,gun:[0,0]}
   const ui={hover:0,selected:0,legal:[],cue:0,cueStart:0}
-  let seats=[],xs,prev,last=performance.now(),start,goalNight,goalWolf
+  let seats=[],xs,prev,last=performance.now(),start,goalNight,enabled=true
   // 保持人物纹理、字与点选坐标不变。持续掉帧时只降低镜面合成的采样密度。
   let sample=0,elapsed=0
   function adapt(ms) {
     if (!gl || canvas.width<=1440 || ms>100 || document.hidden) return
     elapsed+=ms
     if (++sample<60) return
-    if (elapsed>1120) {
+    if (elapsed>1050) {
       canvas.width-=240
       canvas.height=canvas.width*9/16
     }
@@ -351,12 +432,18 @@ export async function mountLake(canvas,mist,level) {
     v.blade=f.fx==='knife' && f.target?xs[f.target-1]:0
     v.finale=f.result?({'好人胜':1,'狼人胜':-1,'和局':2})[f.result]:0
     goalNight=Number(f.phase==='night')
-    goalWolf=Number(Boolean(f.wolf && f.speaker))
-    if (goalWolf) {
-      v.origin=xs[f.speaker-1]
-      v.reveal=instant?9:0
-      if (!prev?.wolf || f.speaker!==prev.speaker) v.wolf=instant?1:0
-    } else if (reset || !f.quote) {v.wolf=0; v.reveal=9}
+    const next=enabled?reflections(f,xs):[]
+    // 仅在获准的切席之间交叠两幕。撤权或关闭开关时连同旧纹理、涟漪一起清空。
+    const old=[]
+    if (!reset && next.length) for (const l of v.layers) {
+      if (!l.goal || l.alpha<.01) continue
+      // 连续密谋、落刀复用同席狼影，避免前后两层相互遮暗。
+      const same=next.find(r=>r.id===l.id && r.asset===l.asset && r.x===l.x && r.dose===l.dose)
+      if (same) same.alpha=l.alpha
+      else {l.goal=0;old.push(l)}
+    }
+    if (instant) for (const l of next) {l.alpha=l.goal;l.age=3}
+    v.layers=old.concat(next)
     if (instant || (reset && goalNight)) v.night=goalNight
     if (f.fx==='dawn') v.night=.94
     ui.hover=ui.selected=ui.cue=ui.cueStart=0
@@ -371,24 +458,27 @@ export async function mountLake(canvas,mist,level) {
         lift:reset || instant?up:old?old.lift:0}
     })
     prev=f
-    if (reset) {
-      fog.clearRect(0,0,W,H)
-      v.wolf=goalWolf
-      v.reveal=9
-    }
+    if (reset || instant || !next.length) paint(performance.now(),0)
     if (instant) requestAnimationFrame(tick)
   }
   function tick(now) {
     adapt(now-last)
     const dt=Math.min((now-last)/1000,.1)
     last=now
+    paint(now,dt)
+    requestAnimationFrame(tick)
+  }
+  function paint(now,dt) {
     v.time+=dt
     v.age=Math.max(0,(now-start)/1000)
     v.shot=prev.shot?v.age:9
-    v.reveal+=dt
     v.night+=(goalNight-v.night)*(1-Math.exp(-dt*2.2))
     v.pk=Number(prev.phase==='pk')
-    v.wolf+=(goalWolf-v.wolf)*(1-Math.exp(-dt*3.4))
+    for (const l of v.layers) {
+      l.age+=dt
+      l.alpha+=(l.goal-l.alpha)*(1-Math.exp(-dt*(l.goal?3.6:5.5)))
+    }
+    if (v.layers.length && !v.layers[0].goal) v.layers=v.layers.filter(l=>l.goal || l.alpha>.003)
     v.dawn=prev.fx==='dawn'?Math.sin(Math.PI*clamp(v.age/3.5)):0
     v.closing=ease(v.age*.87)
     v.energy=prev.speaker?level() || .32*(1+Math.sin(v.time*6)):0
@@ -408,7 +498,8 @@ export async function mountLake(canvas,mist,level) {
           alpha,dead,id,lifted:lift,hover:c.hover,mirror})
       }
       if (down<1) {
-        sprite('coat-'+(pose+1),anchors[pose],h*.59,h,1-red,down)
+        const coat='coat-'+(pose+1)
+        sprite(coat,anchors[pose],h*imgs[coat].width/imgs[coat].height,h,1-red,down)
         sprite('scarlet',.763,Math.min(h*1.36,n>7?242:326),h,red,down)
       }
       const width=Math.min(190,1550/n)
@@ -416,8 +507,12 @@ export async function mountLake(canvas,mist,level) {
     }
     draw(v,actors)
     paintLake(fog,prev,v,xs,ui)
-    requestAnimationFrame(tick)
   }
-  return {update,hover(id){ui.hover=id;ui.since=v.time},select(id){ui.selected=id},
+  function toggleReflections(on) {
+    enabled=on
+    v.layers=on?reflections(prev,xs):[]
+    if (!on) paint(performance.now(),0)
+  }
+  return {update,toggleReflections,hover(id){ui.hover=id;ui.since=v.time},select(id){ui.selected=id},
     cue(index){ui.cue=index;ui.cueStart=v.age}}
 }

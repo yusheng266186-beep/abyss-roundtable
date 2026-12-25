@@ -35,11 +35,7 @@ const shuffled = list => {
   }
   return copy
 }
-// 显示组局预览前随机编排，开局时保留所见席次，底牌另行独立洗牌。
-export function arrange(config) {
-  const seats=shuffled(config.seats).map((seat,i)=>({...seat,id:i+1}))
-  return {...config,seats}
-}
+// 模型和声线固定按席号取用，底牌、轮序与狼队裁决顺序独立抽签。
 const firstOf = list => shuffled(list)[0]
 const roleMap = list => Object.fromEntries(list.map((r,i)=>[i+1,r]))
 const fixed = {
@@ -137,7 +133,7 @@ function annotate(mode,kind,id,s,role) {
     presentation.links=links.map(([to,tone='red',cue=0,start,until])=>({from:id,to,tone,cue,start,until}))
     if (kind==='pk' && id===3) presentation.links=[{from:3,to:5,tone:'red',cue:-1},{from:3,to:1,tone:'red',cue:1}]
   }
-  return {presentation,observer:{quote:quote || '记住这一票。',wolf:role==='狼人'}}
+  return {presentation,observer:{quote:quote || '记住这一票。'}}
 }
 
 export const examples = {

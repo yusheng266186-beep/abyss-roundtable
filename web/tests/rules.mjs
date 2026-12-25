@@ -84,7 +84,8 @@ test('经典剧本、盲猜投影、三段录音及公开轨隔离',()=>{
   assert.equal(frames.filter(f=>f.audio).length,3)
   for (const f of frames) {
     const pub=project(f,false)
-    for(const name of ['observer','seat','wolf','quote','detail','locked']) assert.ok(!(name in pub))
+    assert.deepEqual(pub.observer,{role:null})
+    for(const name of ['seat','wolf','quote','detail','locked']) assert.ok(!(name in pub))
     if (f.phase==='night') assert.equal(pub.line,'天黑了。')
     if (f.phase==='waiting') assert.ok(!pub.ballots.some(b=>b.kind===f.kind))
     assert.doesNotMatch(JSON.stringify(pub.history),/刀落|私记|密谋|他全说中了/)
@@ -92,6 +93,65 @@ test('经典剧本、盲猜投影、三段录音及公开轨隔离',()=>{
   }
   assert.equal(frames.at(-1).result,'好人胜')
   assert.equal(new Director('draw').frames.at(-1).result,'和局')
+})
+
+test('五至十二席按序取用模型与声线，法官单独标注',()=>{
+  const seats=['OpenAI GPT·灵阅川','Google Gemini·灵妙音','Anthropic Claude·灵渊霆','DeepSeek·灵妩月',
+    '字节豆包·灵惊鸿','通义千问·灵惜蕊','月之暗面 Kimi·灵旭扬','智谱 GLM·灵语烟','稀宇 MiniMax·灵断尘',
+    '阶跃星辰 Step·灵语萱','小米 MiMo·灵思齐','Claude Sonnet·灵慈萱']
+  for(let n=5;n<=12;n++) {
+    const config=preset(n)
+    assert.equal(config.judgeVoice,'灵决冥')
+    assert.deepEqual(config.seats.map(s=>s.model+'·'+s.voice),seats.slice(0,n))
+  }
+})
+
+test('六种倒影随真实发言、遗言、对质、夜行和枪决行动者投影，暗投不映人',()=>{
+  const seen=new Set(),events=new Set()
+  for (const mode of ['classic','extra','clash']) {
+    const d=new Director(mode)
+    for (const f of d.frames) {
+      const view=project(f,true)
+      const id=f.shot?.[0] || f.observer.source || f.observer.speaker || f.speaker
+      const role=d.deal.roles[id] ?? null
+      assert.equal(view.reflectionSeat,id ?? null)
+      assert.equal(view.reflectionRole,role)
+      assert.equal(view.observer.role,role)
+      assert.equal(f.observer.role,role)
+      if (role) {
+        seen.add(role)
+        events.add(f.observer.fx || f.phase)
+      }
+    }
+  }
+  assert.deepEqual(seen,new Set(['狼人','预言家','女巫','猎人','守卫','平民']))
+  for (const name of ['speak','last','focus','pk','campaign','shot','plot','knife','guard','inspect','save','poison','clash'])
+    assert.ok(events.has(name),name)
+  const knife=highlight(2).frame
+  const split=project({...knife,observer:{...knife.observer,speaker:3,source:7}},true)
+  assert.equal(split.reflectionSeat,7)
+  const waiting=new Director().frames.find(f=>f.phase==='waiting')
+  const view=project({...waiting,observer:{role:'狼人',speaker:3,reflectionRole:'狼人'}},true)
+  assert.equal(view.reflectionRole,null)
+  assert.equal(view.observer.role,null)
+})
+
+test('六大身份在盲猜、真人共屏和私屏均清空倒影，混入导演字段也不越权',()=>{
+  for(const role of ['狼人','预言家','女巫','猎人','守卫','平民']) {
+    const secret={role,reflectionRole:role,reflectionSeat:3,identities:{3:role},wolf:true,
+      quote:'私密',potions:{heal:true,poison:true},pack:[3],source:3,fx:'knife'}
+    for(const phase of ['night','speak','last','focus','shot']) {
+      const f={phase,speaker:3,shot:[3,4],...secret,observer:secret}
+      const mixed={...f,human:1,seat:{id:1,role:'平民'}}
+      for (const v of [project(f,false),project({...f,human:1},true),project(mixed,false),
+        project(mixed,true),project(mixed,true,true),project(mixed,false,true)]) {
+        assert.equal(v.reflectionRole,null)
+        assert.equal(v.reflectionSeat,null)
+        assert.deepEqual(v.observer,{role:null})
+        for (const key of ['role','identities','wolf','quote','potions','pack','source']) assert.ok(!(key in v),key)
+      }
+    }
+  }
 })
 
 test('猎人在两名首夜死者遗言后开枪，竞选、交徽和对质按序结清',()=>{

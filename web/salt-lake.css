@@ -12,16 +12,34 @@ button:disabled {opacity:.38;cursor:default}
 button:hover:not(:disabled),button:focus-visible {color:#ffac86}
 :focus-visible {outline:1px solid currentColor;outline-offset:2px}
 h1,h2,h3,p {margin:0}
+.etch {width:1.04em;height:1.04em;fill:none;stroke:currentColor;stroke-width:1.45;stroke-linejoin:round;stroke-linecap:round;vertical-align:-.16em;margin-right:.27em;pointer-events:none}
+.etch[data-icon=警徽],.etch[data-icon=撕徽],.etch[data-icon=金水] {color:var(--gold)}
+.log,.profile {--gold:#966721}
+.etch[data-icon=改票],.etch[data-icon=查杀],.etch[data-icon=奶穿] {color:var(--red)}
+.night .etch[data-icon=查杀],.night .etch[data-icon=奶穿],#seats .etch[data-icon=改票],#report .etch[data-icon=改票] {color:#ff846b}
+.bottle {display:inline-flex;align-items:center;margin-right:1em}
+.lit .etch {color:#167b68;filter:drop-shadow(0 0 5px #71efba66)}
+.lit .etch[data-icon=毒药] {color:#76508b;filter:drop-shadow(0 0 5px #da87ff66)}
+.night .lit .etch {color:#91efcd}
+.night .lit .etch[data-icon=毒药] {color:#d7acf9}
+.spent {opacity:.54}
 #stage {width:1920px;height:1080px;position:absolute;top:50%;left:50%;transform-origin:0 0;overflow:hidden;background:#fff6ea url(assets/art/lake.webp) center/cover;user-select:none}
 canvas {position:absolute;inset:0;pointer-events:none;width:100%;height:100%}
 #summary,#surface,#below,#seats {font-weight:900;transition:color .84s ease,opacity .5s}
 .night #summary,.night #surface,.night #seats {color:var(--paper)}
 #summary {position:absolute;left:62px;top:44px;max-width:900px;line-height:1.18}
 #chapter,#surface h2,#below h2 {font:800 32px/1.3 var(--song);letter-spacing:5px;display:flex;align-items:center;gap:20px}
-#chapter {font:600 24px/1.6 var(--sans);letter-spacing:3px;color:#725f50}
+#chapter {font:600 22px/1.6 var(--sans);letter-spacing:1px;color:#725f50;gap:24px;white-space:nowrap}
+#chapter .bottle {margin:0;width:25px;font-size:28px}
+#chapter .bottle+.bottle {margin-left:-11px}
+#chapter .bottle span {display:none}
+#chapter .bottle svg {flex-shrink:0}
+#chapter strong {font-weight:600;color:var(--red)}
+.night #chapter strong {color:#ffab88}
 #chapter:before {content:"";width:36px;height:3px;background:var(--red)}
 .night #chapter {color:#b4c9d2}
 h1 {font-size:75px;letter-spacing:3px;white-space:nowrap}
+h1 .etch {width:.74em;height:.74em;margin-left:.28em;vertical-align:0;stroke-width:1.1}
 h1,#scores,.seat b,#surface p,#below p {-webkit-text-stroke:.022em currentColor}
 #scores {font-size:51px;line-height:1.26;letter-spacing:2px}
 #scores p {white-space:nowrap;animation:float-in .58s both}
@@ -69,10 +87,11 @@ h1,#scores,.seat b,#surface p,#below p {-webkit-text-stroke:.022em currentColor}
 .seat.dying b:before,.seat.dying b:after {animation:brush .28s .69s both}
 .seat.dying b:after {animation-delay:.91s}
 @keyframes brush {from{scale:0 1}to{scale:1 1}}
-.seat .plate {bottom:43px;min-width:112px;color:#fffced;font:600 24px/1.6 var(--sans);letter-spacing:1px;text-shadow:0 1px 5px #001925,0 2px 13px #002432,0 0 27px #00212d}
+.seat .plate {bottom:43px;width:max-content;color:#fffced;font:600 22px/36px var(--sans);letter-spacing:.1px;text-shadow:0 1px 5px #001925,0 2px 13px #002432,0 0 27px #00212d}
 .seat .plate small {position:absolute;top:35px;left:50%;transform:translateX(-50%);font-size:20px}
-.seat .plate:before {content:"";display:inline-block;width:7px;height:7px;vertical-align:middle;border-radius:50%;margin-right:10px;background:#b6ece6;box-shadow:0 0 9px #9ffbff77}
-.seat.sheriff .plate:before {background:var(--gold);border-radius:0;transform:rotate(45deg);box-shadow:0 0 12px gold}
+.plate>.etch {color:#cbf1f0;filter:drop-shadow(0 1px 3px #001925)}
+.plate>.etch[data-icon=狼人] {color:#ff9985}
+.plate>.etch[data-icon=平民] {color:var(--paper)}
 .seat.sheriff .plate small {color:var(--gold)}
 .seat.gone .plate:before {background:transparent;border:1px solid #dee5e6}
 .seat.gone .plate {color:#d2dfe1}
@@ -112,8 +131,11 @@ h1,#scores,.seat b,#surface p,#below p {-webkit-text-stroke:.022em currentColor}
 #bar {position:absolute;bottom:0;left:0;right:0;height:102px;padding:20px 44px 9px;color:var(--paper);
   display:flex;justify-content:space-between;align-items:center;gap:5px;background:linear-gradient(transparent,#010f18c9 42%,#010d15ed);font:500 24px/1.4 var(--sans);z-index:6}
 #bar:before {content:"";position:absolute;top:10px;left:50px;right:50px;height:1px;background:linear-gradient(90deg,#fff4ce24,#fff4ce5e,#fff4ce24)}
-#bar button {display:inline-flex;align-items:center;gap:12px;white-space:nowrap;padding:10px}
-#bar svg {width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+#bar {opacity:0;transition:opacity .3s}
+#bar:hover,#bar.shown,#bar:has(:focus-visible) {opacity:1}
+#bar button {display:inline-flex;align-items:center;gap:8px;white-space:nowrap;padding:9px 6px}
+#bar svg {width:25px;height:25px;margin:0}
+#bar [aria-pressed=true] {color:#bbe9ef}
 #bar i {height:26px;width:1px;background:#fff5dc40}
 #bar [data-do=auto] {font-weight:650;font-size:26px;color:var(--gold);min-width:180px}
 #bar [data-do=auto] svg {fill:currentColor;filter:drop-shadow(0 0 8px #ffd39255);animation:play 1.7s infinite alternate}
@@ -137,15 +159,17 @@ h1,#scores,.seat b,#surface p,#below p {-webkit-text-stroke:.022em currentColor}
 .row button.selected,.choices button.selected,.submit,#cast-list .selected,#scenes .selected {color:#ffad8b;border-color:currentColor}
 .row input[type=number] {width:64px;background:transparent;border:none;border-bottom:1px solid #ffffff66;text-align:center}
 #cast-list,#scenes {display:grid;grid-template-columns:repeat(6,1fr);gap:9px 16px}
-#cast-list button,#scenes button {text-align:left;font-size:23px;padding-left:0;white-space:nowrap}
+#cast-list button,#scenes button {text-align:left;font-size:21px;padding-left:0;white-space:nowrap}
+#cast-list button {padding-right:0}
 #cast-list em,#scenes em {font:500 23px Georgia,serif;color:var(--gold);margin-right:15px}
-#cast-list small {opacity:.7;font-size:21px;margin-left:9px}
+#cast-list small {opacity:.7;font-size:19px;margin-left:9px}
 #valid {margin-right:auto;max-width:1420px;font-size:23px}
 #scenes {grid-template-columns:repeat(5,1fr);margin-top:19px}
 #scenes button {font:700 26px var(--song);line-height:1.42}
 #sheet.log,#sheet.profile {top:0;left:auto;width:1120px;overflow:auto;padding:70px 74px 145px;color:#102c35;background:linear-gradient(120deg,#fff7ebf5,#f0ece2f2);user-select:text;scrollbar-width:thin;animation:slide .44s both}
 @keyframes slide {from{opacity:0;transform:translateX(100px)}}
-#sheet.profile {width:775px}
+#sheet.profile {width:810px}
+#sheet.profile h2 {font-size:39px;letter-spacing:1px}
 #sheet.log {overflow:hidden;display:flex;flex-direction:column}
 #scroll {overflow:auto;scrollbar-width:thin}
 #sheet h3 {margin:29px 0 18px;font:900 32px var(--song);letter-spacing:2px}
@@ -160,6 +184,7 @@ h1,#scores,.seat b,#surface p,#below p {-webkit-text-stroke:.022em currentColor}
 .join {padding-left:0;margin:15px 0}
 table {width:100%;border-collapse:collapse;font:500 22px var(--sans);text-align:center}
 td,th {padding:10px 0;border-bottom:1px solid #1234}
+td .etch {width:.9em;height:.9em;margin-right:3px;vertical-align:-.09em}
 #human {max-height:524px;overflow:auto}
 #human small {font-size:22px;opacity:.8;margin-left:19px}
 #human p {color:#ffdfc8;line-height:1.45;font-size:24px;max-height:70px;overflow:auto}

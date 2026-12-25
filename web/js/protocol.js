@@ -2,7 +2,7 @@
 // SSE 每条 message 为一个完整 JSON 快照（重连仅取递增的 seq）：
 // {v:2, game, seq, config, day, phase, alive, badge, order, direction,
 //  title, line, speaker?, pair?, shot?, ballots, history, result?, roles?, recap?,
-//  observer?:{title?,line?,speaker?,quote?,detail?,wolf?,fx?,target?}, seat?:{id,role,rights,records,turn?}}
+//  observer?:{title?,line?,speaker?,quote?,detail?,role?,fx?,target?}, seat?:{id,role,rights,records,turn?}}
 // history 只含公开记录 {day,title,speaker?,line,ballot?}。roles、recap 只随终局发送。
 // 夜间对外只有 night。服务器按会话分流，玩家流禁止附 observer 或他席私讯，
 // 未结清的共同行动不得广播。不广播其他人的提交、改错、锁定与顺序。
@@ -19,8 +19,10 @@
 // pack、inspectResult、clash、identities、potions、thoughts。共屏按整夜单幕投影。
 export const GODS = ['预言家','女巫','猎人','守卫']
 export const SELF = ['禁止','仅首夜','全程']
-export const MODELS = ['深度求索','通义千问','豆包','智谱清言','月之暗面','文心一言','混元','百川','讯飞星火','商量','零一万物','阶跃星辰']
-const VOICES = ['沉静','清朗','狡黠','凌凯','凌小柔','沙哑','低沉','温和','明亮','冷峻','轻柔','浑厚']
+export const MODELS = ['OpenAI GPT','Google Gemini','Anthropic Claude','DeepSeek','字节豆包','通义千问',
+  '月之暗面 Kimi','智谱 GLM','稀宇 MiniMax','阶跃星辰 Step','小米 MiMo','Claude Sonnet']
+const VOICES = ['灵阅川','灵妙音','灵渊霆','灵妩月','灵惊鸿','灵惜蕊','灵旭扬','灵语烟','灵断尘','灵语萱','灵思齐','灵慈萱']
+export const JUDGE_VOICE='灵决冥'
 export const ids = n => Array.from({length:n}, (_,i) => i+1)
 export const numbers = list => list.map(i=>i+'号').join('、') || '无'
 
@@ -28,7 +30,7 @@ export function preset(n=7) {
   const gods = {5:[0],6:[0,2],7:[0,1],8:[0,1,3],9:[0,1,2]}[n] || [0,1,2,3]
   const wolves = Math.floor(n/3)
   return {n, wolves, gods:gods.map(i=>GODS[i]), villagers:n-wolves-gods.length,
-    self:SELF[1], focus:false, sheriff:false,
+    self:SELF[1], focus:false, sheriff:false, judgeVoice:JUDGE_VOICE,
     seats:ids(n).map(id=>({id,model:MODELS[id-1],voice:VOICES[id-1]}))}
 }
 
@@ -141,9 +143,15 @@ const publicEvents = {
   waiting:'waiting',reveal:'reveal',dawn:'dawn',exile:'exile',shot:'shot',
   badge:'badge',end:'finale'
 }
+// 夜行取行动源，枪决取开枪者。不能根据目标、发言内容或亮票推断身份。
+function actor(frame,observer) {
+  if (frame.phase==='night') return observer.source || observer.speaker
+  if (frame.phase==='shot') return frame.shot?.[0]
+  if (['speech','duel'].includes(publicEvents[frame.phase])) return frame.speaker
+}
 export function project(frame,god=false,privateSeat=false) {
   const {phase,observer,seat}=frame
-  const pub={}
+  const pub={reflectionRole:null,reflectionSeat:null,observer:{role:null}}
   const fields=['v','version','game','seq','config','day','phase','alive','badge','order','direction',
     'ballots','history','quiet','human']
   const fx=phase==='transfer'?(frame.badge?'transfer':'tear'):publicEvents[phase]
@@ -166,12 +174,15 @@ export function project(frame,god=false,privateSeat=false) {
   }
   for (const key of fields) if (key in frame) pub[key]=frame[key]
   if (seat) return privateSeat?{...pub,seat}:pub
-  if (!god || !observer) return pub
+  if (!god || !observer || frame.human || privateSeat) return pub
   if (phase==='waiting') {
     const {identities,thoughts,potions}=observer
     return {...pub,identities,thoughts,potions}
   }
-  return {...pub,...observer}
+  const id=actor(frame,observer)
+  const {role,...details}=observer
+  const reflectionRole=id ? observer.identities?.[id] ?? role ?? null : null
+  return {...pub,...details,observer:{role:reflectionRole},reflectionRole,reflectionSeat:reflectionRole?id:null}
 }
 
 export function connect(stream,onFrame,onStatus) {
@@ -235,6 +246,7 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
     } else {
       f.observer={identities:roles,thoughts:[...thoughts],
         potions:{heal:s.heal,poison:s.poison},...observer}
+      f.observer.role=roles[actor(f,f.observer)] ?? null
     }
     return f
   }
@@ -383,7 +395,7 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
       if (s.queue.includes(human)) remember(detail)
       yield nightFrame({fx:'plot',pack:[...s.queue],title:prefix()+' · 密谋之'+(s.round===1?'一':'二'),line:s.queue.length>1?'狼队密谋。':'孤狼密谋。',pair:s.queue,
         speaker:s.queue[0],quote:label(msg[s.queue[0]]),
-        detail:s.queue.slice(1).map(id=>id+'号 · '+label(msg[id])).join('　'),wolf:true})
+        detail:s.queue.slice(1).map(id=>id+'号 · '+label(msg[id])).join('　')})
     }
     const knives=yield* ask('knife',s.queue)
     const decision=knifeResult(s.queue,knives)
@@ -392,7 +404,8 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
     const knife=s.knife?'刀落'+s.knife+'号。':'空刀。'
     const detail=Object.entries(knives).map(([id,c])=>id+'号'+label(c)).join('，')+'。裁决顺序 '+numbers(s.queue)
     if (s.queue.includes(human)) remember(knife+detail)
-    yield nightFrame({fx:'knife',source:decision.judge || s.queue[0],target:s.knife,pack:[...s.queue],title:prefix()+' · 狼队',line:knife,detail,quote:'刀票已定。',speaker:s.queue[0],wolf:true})
+    const source=decision.judge || s.queue[0]
+    yield nightFrame({fx:'knife',source,target:s.knife,pack:[...s.queue],title:prefix()+' · 狼队',line:knife,detail,quote:'刀票已定。',speaker:source})
     const log=[knife,detail]
     let save,poison
     for (const [role,kind] of [['守卫','guard'],['预言家','check'],['女巫','medicine']]) {

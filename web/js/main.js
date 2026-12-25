@@ -1,6 +1,7 @@
 import {preset,validate,ids,numbers,project,isSpeech,label,connect,totals} from './protocol.js'
-import {Director,arrange,scenes,highlight} from './mock-director.js'
+import {Director,scenes,highlight} from './mock-director.js'
 import {mountLake,layout,raisedHeight,baseHeight} from './salt-lake-gl.js'
+import {icon,bottles} from './icons.js'
 import {soundStage,flipTime} from './sfx.js'
 import {safe,changes,profile,logPanel,highlights,setupPanel,validText,report,ceremony,finalDelay} from './panels.js'
 
@@ -13,19 +14,12 @@ let director,frame,view,god=true,privateSeat=false,panel='',pending=false,send
 let draft,assigned=0,noticeTimer,tab=0,inspected=0,currentScene,selected,invalid
 let auto=false,timer,due=0,remaining=0,part=0,parts=[],paused=false
 const btn=name=>bar.querySelector('[data-do="'+name+'"]')
-const paths={
-  auto:'M7 4 20 12 7 20Z',pause:'M8 5v14 M16 5v14',
-  back:'M20 12H4m7-7-7 7 7 7',next:'M4 12h16m-7-7 7 7-7 7',
-  replay:'M4 11a8 8 0 1 1 2 6M4 5v6h6',
-  mute:'M3 9v6h4l5 4V5L7 9ZM16 9q3 3 0 6M19 5q6 7 0 14',
-  muted:'M3 9v6h4l5 4V5L7 9ZM16 9l6 6m0-6-6 6',
-  view:'M2 12Q12-4 22 12 12 28 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
-  log:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
-  setup:'M4 6h16M4 12h16M4 18h16M8 4v4M16 10v4M10 16v4',
-  scenes:'M11 3q0 9 9 9-9 0-9 10 0-10-9-10 9 0 9-9ZM19 2v6m-3-3h6',
-  full:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',fold:'M5 9l7 7 7-7'
+let showReflections=true,barTimer
+function revealControls() {
+  bar.classList.add('shown')
+  clearTimeout(barTimer)
+  barTimer=setTimeout(()=>bar.classList.remove('shown'),2100)
 }
-const icon=key=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[key]+'"/></svg>'
 for(const b of bar.querySelectorAll('button')) b.innerHTML=icon(b.dataset.do)+b.textContent
 function fit() {
   const scale=Math.min(innerWidth/1920,innerHeight/1080)
@@ -102,6 +96,11 @@ function controls() {
   btn('view').innerHTML=icon('view')+(frame.seat?(privateSeat?'本席私屏':'共屏 · 进入私屏'):god?'上帝透视':'学生盲猜')
   btn('view').title=frame.seat?'共屏与本席私屏切换（G）':god?'切换到学生盲猜（G）':'切换到上帝透视（G）'
   btn('view').disabled=!!(stream && !frame.seat && !frame.observer)
+  const reflection=btn('reflection')
+  reflection.disabled=!god || !!frame.seat || !!frame.human || !frame.observer
+  const active=showReflections && !reflection.disabled
+  reflection.setAttribute('aria-pressed',String(active))
+  reflection.innerHTML=icon('reflection')+'身份倒影：'+(active?'开':'关')
   btn('replay').disabled=!!frame.seat?.turn
   btn('next').disabled=!!stream || !!frame.seat?.turn || !!view.result
   btn('back').disabled=!!stream || director.index===0
@@ -183,21 +182,29 @@ $('#surface').onclick=()=>{if (!panel) actions.replay()}
 
 function standings(f) {
   const results=f.ballots || []
-  $('#chapter').textContent='第 '+f.day+(f.phase==='night'?' 夜':' 天')+'　／　'+f.alive.length+' 席在场'
+  const goal=validate(f.config).goal
+  const tag=(key,text)=>'<span>'+icon(key)+safe(text)+'</span>'
+  $('#chapter').innerHTML=tag('轮次','第 '+f.day+(f.phase==='night'?' 夜':' 天'))+
+    tag('在场','存活 '+f.alive.length+'/'+f.config.n)+tag(goal,goal)+
+    (f.quiet?'<strong>'+icon('空轮')+'空轮 '+f.quiet+'/2 · 和局警戒</strong>':'')+
+    (f.potions && f.config.gods.includes('女巫')?bottles(f.potions):'')
   $('h1').textContent=f.title.replace(/^第 \d+ [夜天] · /,'')
   if (f.clash) $('h1').textContent='同守同救 · 奶穿'
   if (f.inspectResult) $('h1').textContent='预言家 · '+f.inspectResult
+  const seal=f.inspectResult || {clash:'奶穿',guard:'结界',save:'解药',poison:'毒药',
+    shot:'猎人',badge:'警徽',transfer:'警徽',tear:'撕徽',plot:'狼人',knife:'狼人'}[f.fx]
+  if (seal) $('h1').insertAdjacentHTML('beforeend',icon(seal))
   let html=''
   for (const b of results) {
     const prefix=results.length>1?(b.kind==='vote'?'初票　':'复票　'):''
     html+='<p class="'+(results.length>1 || Object.keys(b.totals).length>2?'compact':'')+'">'+prefix+safe(totals(b))+'</p>'
   }
-  if (results.at(-1)?.changes?.length) html+='<p class="changes">'+safe(changes(results.at(-1)))+'</p>'
+  if (results.at(-1)?.changes?.length) html+='<p class="changes">'+icon('改票')+safe(changes(results.at(-1)))+'</p>'
   $('#scores').innerHTML=html
   for (const line of $('#scores').children) {
     if (line.scrollWidth>880) line.style.fontSize=parseFloat(getComputedStyle(line).fontSize)*874/line.scrollWidth+'px'
   }
-  $('#order').textContent=f.phase==='speak'?(f.direction===1?'顺行':'逆行')+'　'+f.order.join(' → '):''
+  $('#order').innerHTML=f.phase==='speak'?(f.direction===1?'顺行':'逆行')+'　'+f.order.map(safe).join(' '+icon('next')):''
 }
 
 const actionName={刀:'落刀',守:'守护',验:'查验',投:'投给',毒:'毒杀',救:'救治',交徽:'交徽给',邀请:'邀约',开枪:'射击'}
@@ -222,12 +229,22 @@ function seats(f) {
     node.style.setProperty('--num',552-(raised?raisedHeight(n):baseHeight(n,i))-71+'px')
     node.style.setProperty('--label',n>=10?'44px':'53px')
     const mark=speaking?id+'号'+(f.phase==='last'?'遗言':f.phase==='night'?'行动':'发言'):id
-    const status=[f.badge===id?'警长':'',(f.human || f.seat?.id)===id?'真人':'',!alive?'出局':''].filter(Boolean).join(' · ')
-    const state=vote?(vote.target?'投 '+vote.target+'号'+(vote.weight===1.5?' × 1.5':''):'弃票'):alive?'无票权':''
+    const status=[f.badge===id?icon('警徽')+'警长':'',(f.human || f.seat?.id)===id?icon('真人')+'真人':'',
+      !alive?icon(f.phase==='last' && speaking?'遗言':'离场')+'出局':''].filter(Boolean).join(' · ')
+    const changed=vote && f.ballots.at(-1).changes?.some(v=>v.id===id)
+    const state=vote?(changed?icon('改票'):'')+(vote.target?'投 '+vote.target+'号'+(vote.weight===1.5?' × 1.5':''):icon('弃票')+'弃票'):alive?'无票权':''
     const delay=role?flipTime(f.finale.order.indexOf(id)):0
-    node.innerHTML='<b>'+mark+'</b><span class="plate">'+safe(seat.model)+(status?'<small>'+status+'</small>':'')+'</span>'+
-      (role?'<span style="animation-delay:'+delay+'s" class="role '+(role==='狼人'?'wolf':role==='平民'?'':'god')+'">'+safe(role)+'</span>':
+    const stamp=role?'':icon(f.identities?.[id] || (alive?'在场':'离场'))
+    node.innerHTML='<b>'+mark+'</b><span class="plate">'+stamp+safe(seat.model)+(status?'<small>'+status+'</small>':'')+'</span>'+
+      (role?'<span style="animation-delay:'+delay+'s" class="role '+(role==='狼人'?'wolf':role==='平民'?'':'god')+'">'+icon(role)+safe(role)+'</span>':
         f.phase==='reveal'?'<span class="state">'+state+'</span>':'')+'<span class="tip">'+safe(tip)+'</span>'
+  })
+  // 先批量量字再落样式，避免切席时反复触发布局。
+  const plates=[...holder.querySelectorAll('.plate')]
+  const widths=plates.map(p=>p.offsetWidth)
+  const available=xs[1]-xs[0]-13
+  plates.forEach((p,i)=>{
+    if (widths[i]>available) p.style.fontSize=22*available/widths[i]+'px'
   })
 }
 function visual(f,reset=false) {
@@ -263,7 +280,7 @@ function render(next,speak=false,reset=false) {
   if (reset || !f.quote) $('#below').replaceChildren()
   if (reset || f.phase==='night') $('#surface').replaceChildren()
   visual(f,reset)
-  $('#below').classList.toggle('left',!!(f.speaker && layout(f.config.n)[f.speaker-1]>970))
+  $('#below').classList.toggle('left',layout(f.config.n)[(f.reflectionSeat || f.speaker)-1]>970)
   caption($('#below'),'心声',f.quote,f.detail)
   $('#surface').classList.toggle('audio',!!f.audio)
   $('#surface').title=f.audio?'重播语音':'重播本幕'
@@ -341,7 +358,7 @@ function openPanel(name,id=0) {
   if (name==='profile') inspected=id
   if (name==='log') tab=id
   if (name==='setup') {
-    draft=arrange(structuredClone(frame.config))
+    draft=structuredClone(frame.config)
     assigned=frame.seat?.id || 0
     setup()
   } else refreshPanel()
@@ -371,7 +388,7 @@ sheet.onclick=e=>{
   const {key,value}=b.dataset
   if (!key) return
   if (key==='n') {
-    draft={...arrange(preset(+value)),self:draft.self,sheriff:draft.sheriff,focus:draft.focus}
+    draft={...preset(+value),self:draft.self,sheriff:draft.sheriff,focus:draft.focus}
     if (assigned>draft.n) assigned=0
   } else if (key==='seat') assigned=assigned===+value?0:+value
   else if (key==='gods') {
@@ -387,13 +404,14 @@ function renderHuman() {
   selected=invalid=null
   if (!turn) {human.replaceChildren();return}
   const speech=isSpeech(turn.kind)
-  human.innerHTML='<h2>'+seat.id+'号 · '+safe(seat.role)+' · '+safe(turn.label)+'</h2><small>'+safe(turn.audience)+
-    '　<button data-do="own">查看本席记录 ↗</button></small><p>'+safe(seat.records.at(-1) || '仅本席可见')+'</p>'+
+  human.innerHTML='<h2>'+icon(seat.role)+seat.id+'号 · '+safe(seat.role)+' · '+safe(turn.label)+'</h2><small>'+safe(turn.audience)+
+    '　<button data-do="own">'+icon('log')+'查看本席记录</button></small><p>'+safe(seat.records.at(-1) || '仅本席可见')+'</p>'+
     (speech?'<textarea aria-label="发言正文" placeholder="输入本次正文，或选择过"></textarea>':'')+
-    '<div class="choices">'+turn.choices.map((c,i)=>'<button data-option="'+i+'">'+safe(label(c))+'</button>').join('')+'</div>'+
+    '<div class="choices">'+turn.choices.map((c,i)=>'<button data-option="'+i+'">'+
+      icon(({救:'解药',毒:'毒药',验:'预言家',守:'结界',开枪:'猎人',交徽:'警徽',撕徽:'撕徽',弃票:'弃票'})[c.action])+safe(label(c))+'</button>').join('')+'</div>'+
     '<p id="error">'+safe(turn.error?('第 '+turn.attempts+' 次退回 · '+turn.error):turn.reason || (speech?'':turn.choices.some(c=>c.target)?'点击湖岸人物选择目标，再确认定案。':''))+'</p>'+
     '<div class="row"><input id="note" aria-label="本席私记" placeholder="本席私记（可选）">'+
-    '<button class="submit" data-do="send" '+(pending?'disabled':'')+'>'+(pending?'已锁定 · 等待裁判':'确认定案 →')+'</button></div>'
+    '<button class="submit" data-do="send" '+(pending?'disabled':'')+'>'+(pending?'已锁定 · 等待裁判':'确认定案 '+icon('next'))+'</button></div>'
   if (speech) human.querySelector('textarea').oninput=()=>select(turn.choices[1])
 }
 function select(choice,bad=false) {
@@ -404,7 +422,7 @@ function select(choice,bad=false) {
   for(const b of human.querySelectorAll('[data-option]')) b.classList.toggle('selected',turn.choices[b.dataset.option]===choice)
   lake.select(bad?0:choice.target)
   $('#error').textContent=bad?reason(choice.target)+'　确认提交才计入纠错。':'已选 · '+label(choice)
-  human.querySelector('.submit').textContent=bad?'确认提交此选择 →':'确认定案 →'
+  human.querySelector('.submit').innerHTML=(bad?'确认提交此选择 ':'确认定案 ')+icon('next')
 }
 function reason(id) {
   const turn=view.seat.turn
@@ -412,7 +430,7 @@ function reason(id) {
   return turn.reason || (id===view.seat.id?'本次行动不能选择自己。':id+' 号不在合法目标中。')
 }
 human.onclick=e=>{
-  const i=e.target.dataset.option
+  const i=e.target.closest('button')?.dataset.option
   if (i!==undefined) select(view.seat.turn.choices[i])
 }
 $('#seats').onpointerover=e=>{
@@ -483,6 +501,13 @@ const actions={
   mute:()=>{sound.mute(!voice.muted);controls()},
   full:()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>notice('当前浏览器未开放全屏')),
   fold:()=>{bar.hidden=!bar.hidden;$('#unfold').hidden=!bar.hidden},
+  reflection:()=>{
+    if (btn('reflection').disabled) return
+    showReflections=!showReflections
+    lake.toggleReflections(showReflections)
+    controls()
+    if (bar.hidden) notice(btn('reflection').textContent)
+  },
   view:()=>{
     if (btn('view').disabled) return
     closeSheet()
@@ -521,7 +546,7 @@ const actions={
   },
   scenes:()=>{if(!stream) openPanel('scenes')},send:decide
 }
-const keys={ArrowLeft:'back',ArrowRight:'next',' ':'auto',r:'replay',m:'mute',s:'setup',l:'log',h:'human',g:'view',f:'full',Tab:'scenes'}
+const keys={ArrowLeft:'back',ArrowRight:'next',' ':'auto',r:'replay',m:'mute',s:'setup',l:'log',h:'human',g:'view',i:'reflection',f:'full',Tab:'scenes'}
 document.addEventListener('keydown',e=>{
   if (e.key==='Escape') {closeSheet();document.activeElement.blur();return}
   if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || /INPUT|TEXTAREA/.test(e.target.tagName)) return
@@ -530,7 +555,7 @@ document.addEventListener('keydown',e=>{
   const action=keys[e.key.length===1?e.key.toLowerCase():e.key]
   if (action && frame) {
     e.preventDefault()
-    if (!e.repeat) actions[action]()
+    if (!e.repeat) {revealControls();actions[action]()}
   }
 })
 stage.addEventListener('click',e=>{
