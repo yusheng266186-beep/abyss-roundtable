@@ -1,7 +1,10 @@
 // 从仓库根目录运行 node --test web/tests/rules.mjs，无额外依赖。
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,ACTIONS,match} from '../js/protocol.js'
+import {simulations,story,annotate} from '../js/sim-scenarios.js'
+import {timeline,audit} from '../js/debug-studio.js'
+import {soundStage} from '../js/sfx.js'
+import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,ACTIONS,match} from '../js/protocol.js'
 import {Director,scenes,examples,highlight} from '../js/mock-director.js'
 
 test('全部预设与自定义边界',()=>{
@@ -284,4 +287,180 @@ test('同批奶穿或中毒的猎人均无枪，复盘包含实际死因，遗�
     assert.equal(frames.at(-1).day,3)
     assert.equal(frames.at(-1).quiet,2)
   }
+})
+
+for (const [i,[mode,title]] of simulations.entries()) test((i+5)+' 人 · '+title+'，逐次验证输入与整局结算',()=>{
+  const d=new Director(mode),n=i+5,config=examples[mode]
+  assert.equal(config.n,n)
+  const {goal,errors}=validate(config)
+  assert.deepEqual(errors,[])
+  assert.deepEqual(Object.values(d.deal.roles).sort(),[...config.gods,
+    ...Array(config.wolves).fill('狼人'),...Array(config.villagers).fill('平民')].sort())
+  const frames=[...match(config,{deal:d.deal,annotate:(...args)=>annotate(mode,...args),
+    decide(kind,id,s,options) {
+      const choice=story(kind,id,s,options,mode)
+      assert.deepEqual(submit({choices:options},choice),{choice},mode+' '+kind+' '+id)
+      return choice
+    }})]
+  assert.deepEqual(frames,d.frames)
+  assert.equal(frames[0].day,1)
+  assert.equal(frames[0].phase,'night')
+  assert.equal(frames.at(-1).phase,'end')
+  assert.equal(frames.at(-1).finale.goal,goal)
+  const end=frames.at(-1)
+  assert.equal(verdict(end.roles,end.alive,goal,end.quiet),end.result)
+  assert.equal(end.result,['狼人胜','好人胜','好人胜','狼人胜','狼人胜','好人胜','和局','好人胜'][i])
+  assert.deepEqual(frames.map(f=>f.seq),ids(frames.length))
+  const event=key=>frames.filter(f=>project(f,true).fx===key)
+  for (const day of ids(end.day)) {
+    assert.equal(event('plot').filter(f=>f.day===day).length,2)
+    assert.equal(event('knife').filter(f=>f.day===day).length,1)
+    assert.equal(event('dawn').filter(f=>f.day===day).length,1)
+  }
+  for (const f of frames) {
+    const pub=project(f,false)
+    assert.ok(audit(f,pub).isolated)
+    assert.equal(pub.roles!==undefined,f.phase==='end')
+    if (f.phase==='night') assert.equal(pub.fx,'night')
+  }
+  const publicSteps=timeline(d,false)
+  assert.equal(publicSteps.filter(m=>m.mark==='入夜').length,end.day)
+  assert.ok(publicSteps.every(({index})=>!frames[index].observer.fx))
+  assert.equal(timeline(d,true).length,frames.length)
+  if (n===5) assert.ok(event('exile').some(f=>end.roles[f.gone[0]]==='平民'))
+  if (n===6) {
+    assert.deepEqual(event('knife').map(({observer:o})=>[o.source,o.target,o.pack]),[[3,2,[5,3]],[5,6,[3,5]]])
+    assert.deepEqual(event('shot')[0].shot,[6,5])
+    assert.equal(end.roles[5],'狼人')
+  }
+  if (n===7) {
+    assert.equal(frames.filter(f=>f.audio).length,3)
+    assert.deepEqual(event('inspect').map(f=>f.observer.inspectResult),['金水','查杀','查杀'])
+    assert.ok(event('save').length && event('poison').length)
+  }
+  if (n===8) {
+    assert.deepEqual(event('guard').map(f=>f.observer.target),[6,1,4])
+    assert.equal(event('clash')[0].observer.target,6)
+    assert.match(end.recap[0],/6号奶穿死/)
+    assert.ok(end.alive.every(id=>end.roles[id]!=='平民'))
+  }
+  if (config.sheriff) {
+    assert.ok(frames.find(f=>f.phase==='run').line.includes('5号'))
+    assert.ok(!frames.find(f=>f.phase==='stay').line.includes('5号'))
+    assert.equal(event('badge')[0].badge,1)
+    assert.ok(event('reveal').some(f=>f.ballots.at(-1).votes.some(v=>v.weight===1.5)))
+  }
+  if (config.focus) {
+    const pair=event('duel').filter(f=>f.day===1)
+    assert.equal(pair.length,2)
+    assert.deepEqual(pair.map(f=>f.speaker),pair[0].pair)
+  }
+  if (n===9) {
+    assert.equal(event('transfer')[0].target,4)
+    assert.deepEqual(event('shot')[0].shot,[6,8])
+  }
+  if (n===10) {
+    assert.equal(end.roles[event('knife')[0].observer.target],'狼人')
+    assert.equal(event('save')[0].observer.target,3)
+    assert.equal(event('poison')[0].observer.target,3)
+    assert.equal(event('tear')[0].badge,0)
+  }
+  if (n===11) {
+    assert.deepEqual(event('exile').map(f=>f.quiet),[1,2])
+    assert.deepEqual(end.alive,ids(11))
+  }
+  if (n===12) {
+    assert.ok(event('plot').slice(0,2).every(f=>f.observer.pack.length===4))
+    for (const name of ['guard','inspect','save','poison','shot']) assert.ok(event(name).length)
+    assert.ok(event('reveal').find(f=>f.kind==='revote').ballots[1].changes.length)
+  }
+})
+
+test('自定义随机发牌遍历全部合法神职搭配、自救档与警长对质开关',()=>{
+  for (let n=5;n<=12;n++) for (let mask=1;mask<16;mask++) {
+    const gods=GODS.filter((_,i)=>mask & (1<<i))
+    const c={...preset(n),gods,villagers:n-Math.floor(n/3)-gods.length}
+    if (validate(c).errors.length) continue
+    for (const self of SELF) for (const sheriff of [false,true]) for (const focus of [false,true]) {
+      const d=new Director('custom',{...c,self,sheriff,focus})
+      const checked=new Set()
+      let prevGuard
+      for (const f of d.frames) {
+        const o=f.observer
+        assert.ok(audit(f,project(f,false)).isolated)
+        if (o.fx==='knife') assert.ok(f.alive.includes(o.target) && !o.pack.includes(o.target))
+        if (o.fx==='guard') {
+          assert.notEqual(o.target,prevGuard)
+          prevGuard=o.target
+        }
+        if (o.fx==='inspect') {
+          if (f.alive.some(x=>x!==o.source && !checked.has(x))) assert.ok(!checked.has(o.target))
+          checked.add(o.target)
+          const speech=d.frames.find(v=>v.day===f.day && v.phase==='speak' && v.speaker===o.source)
+          if (speech) assert.ok(speech.line.includes(o.target+'号'+o.inspectResult))
+        }
+        if (o.fx==='save' && o.source===o.target) assert.ok(self==='全程' || self==='仅首夜' && f.day===1)
+        assert.doesNotMatch(f.line,/undefined|NaN/)
+      }
+      const end=d.frames.at(-1)
+      assert.ok(end.result && end.day<=2*n-2)
+      assert.equal(end.result,verdict(end.roles,end.alive,validate(c).goal,end.quiet))
+    }
+  }
+})
+
+test('五至十二人逐席接管，发言、选票与第三次非法兜底都能继续到终局',()=>{
+  for (let n=5;n<=12;n++) for (const id of ids(n)) {
+    const d=new Director('custom',{...preset(n),sheriff:true,focus:true,self:SELF[id%3]})
+    d.takeOver(id)
+    for (let i=0;i<400 && !d.frames.at(-1).result;i++) {
+      const f=d.seek(d.frames.length-1),turn=f.seat.turn
+      assert.ok(audit(f,project(f,true)).isolated)
+      assert.equal(f.seat.id,id)
+      if (i===0) {
+        for (let k=1;k<3;k++) assert.equal(d.decide({}).attempts,k)
+        assert.ok(d.decide({}).fallback)
+      } else {
+        const option=turn.choices[(i+id)%turn.choices.length]
+        const input=option.action==='发言'?{...option,text:'我想再听听。'}:option
+        assert.deepEqual(d.decide(input,'私人记录'),{choice:input})
+      }
+    }
+    assert.ok(d.frames.at(-1).result)
+    assert.doesNotMatch(JSON.stringify(project(d.frames.at(-1),false)),/私人记录/)
+  }
+})
+
+test('双轨静音彼此独立，隔离审计能检出单项泄漏',()=>{
+  const voice={muted:false},sound=soundStage(voice)
+  for (const mute of [true,false]) {
+    sound.muteEffects(mute)
+    assert.equal(voice.muted,false)
+    sound.muteVoice(true)
+    assert.equal(sound.effectsMuted,mute)
+    assert.ok(voice.muted)
+    sound.muteVoice(false)
+    assert.equal(sound.effectsMuted,mute)
+  }
+  const f=highlight(2).frame,pub=project(f,false)
+  for (const key of ['reflectionRole','reflectionSeat','identities','potions','thoughts','pack','target','audio','seat']) {
+    assert.ok(!audit(f,{...pub,[key]:true}).isolated,key)
+  }
+})
+
+test('裁判同源限制、序号丢弃、版本兼容与换局',t=>{
+  let source
+  globalThis.location=new URL('https://salt.test/')
+  globalThis.EventSource=class {constructor(url){source=this;this.url=url}}
+  t.after(()=>{delete globalThis.EventSource;delete globalThis.location})
+  const seen=[]
+  assert.throws(()=>connect('https://elsewhere.test/events'),/同源/)
+  connect('/events',f=>seen.push([f.game,f.seq]),()=>{})
+  assert.equal(source.url.href,'https://salt.test/events')
+  const emit=f=>source.onmessage({data:JSON.stringify(f)})
+  emit({game:'甲',version:2,seq:1})
+  for (const seq of [1,0,-1,'2',2.5,undefined,5,5,3]) emit({game:'甲',v:2,seq})
+  emit({game:'甲',v:3,seq:6})
+  emit({game:'乙',v:2,version:2,seq:1})
+  assert.deepEqual(seen,[['甲',1],['甲',5],['乙',1]])
 })

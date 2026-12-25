@@ -98,6 +98,13 @@ export function paintLake(c,f,v,xs,ui) {
   }
 
   if (ui.hover) ripple(x(ui.hover),(t-ui.since)%2,pearl,104)
+  if (ui.invalid) {
+    const age=t-ui.warningAt
+    const cx=x(ui.invalid)
+    ripple(cx,age,red,116)
+    glow(cx,Y,154,48,red,.52*(1-sat(age)))
+    if (age>2.1) ui.invalid=0
+  }
   // 行动者脚下的光随倒影一起显隐，目标特效仍只读取本幕公开或导演动作。
   for (const l of v.layers) {
     const cx=x(l.id), col=l.glow

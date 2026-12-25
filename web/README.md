@@ -9,12 +9,15 @@
 | 按键 | 操作 |
 | --- | --- |
 | 空格、←、→ | 演播或暂停、上一步、下一步 |
-| R、M | 重播本幕、语音和音效一起静音或恢复 |
+| R、V、M | 重播本幕、独立切换人声语音、独立切换环境音效 |
+| B、D | 强光白板增强、离线调试演练 |
 | G | 上帝透视与学生盲猜切换，真人局切换共屏与本席私屏 |
 | I | 上帝透视独立开关身份倒影，默认开启。盲猜和真人视角强制关闭，切回透视沿用导演选择 |
 | L、S | 战局与票型、组局选座 |
 | H | 真人切换私屏，观众查看接管入口 |
 | Tab、F、Esc | 高光场景、切换全屏、收起浮层 |
+
+离线打开 `/?debug=1` 或按 D 进入调试演练。选择 5 至 12 人剧本会从首夜自动演播，试映按钮跳到真实结算的单幕。拖动时间轴或点击下方标记定位，点「固定时间条」可在收起演练台后继续使用。盲猜和真人共屏合并整夜，未透视的自定义局仅回看已经过的幕。倍速跟随人声和阅读节奏，点击台词旁的分句点可回看或回听。
 
 自定义局按席号选取前 5 至 12 组模型和 Ming-3.0 声线，法官旁白标注为灵决冥。声线是席位配置，三段演示录音沿用原文件。底牌与轮序独立抽签。默认盲猜，未看过透视时可以在最新、已经结清的幕间点选在场人物接管。真人局默认共屏，只有在隔离设备上才能进入本席私屏。湖岸光环标出合法目标，点人或底部选项后确认定案。选错仅提示，确认非法选择才消耗纠错次数。按住换挡键点人仍可查档。任何真人选择都不因播放时间自动提交。
 
@@ -22,7 +25,7 @@
 
 ## 裁判接入
 
-用 `/?stream=/game/events` 替代本地导演。浏览器向此同源路径建立 EventSource，向同一路径 POST 选择。未命名消息为完整 JSON 快照，版本固定为 2，局内按递增序号接收。重连时可重发最新帧。字段与状态机见 [协议](js/protocol.js)。发言的 `audio` 为录音路径，`cues` 为起点秒数与原句组成的数组。缺少录音时根据正文自动翻句。
+用 `/?stream=/game/events` 替代本地导演。浏览器向此同源路径建立 EventSource，向同一路径 POST 选择。未命名消息为完整 JSON 快照，版本固定为 2，局内按递增序号接收。重连时可重发最新帧。完整快照结构与三路隔离要求见 [前后端契约](../docs/frontend-backend-contract.md)，状态机见 [协议](js/protocol.js)。发言的 `audio` 为录音路径，`cues` 为起点秒数与原句组成的数组。缺少录音时根据正文自动翻句。
 
 | 快照范围 | 演出字段 |
 | --- | --- |
@@ -43,7 +46,10 @@
 const {Director} = await import('./js/mock-director.js')
 const {project} = await import('./js/protocol.js')
 const demo = new Director()
-const publicFrames = demo.frames.filter(f => f.phase!=='night' || !f.observer.fx).map((f,i) => ({...project(f,false),seq:i+1}))
+const publicFrames = demo.frames.filter(f => f.phase!=='night' || !f.observer.fx).map((f,i) => {
+  const {observer,reflectionRole,reflectionSeat,...frame}=project(f,false)
+  return {...frame,seq:i+1}
+})
 const privateTurn = new Director('guard', undefined, 8).frames.at(-1)
 ```
 

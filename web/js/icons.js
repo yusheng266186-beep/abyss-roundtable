@@ -40,6 +40,11 @@ const marks={
   log:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
   setup:'M4 6h16M4 12h16M4 18h16M8 4v4M16 10v4M10 16v4',
   scenes:star+'M17 4h4m-2-2v4',
+  debug:'M3 6h18v14H3zM3 10h18M6 6l4-4m2 4 4-4M10 13l5 2-5 2z',
+  pin:'M7 3h10M8 3v7l-3 4h14l-3-4V3M12 14v8',
+  bright:'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2',
+  voice:'M9 6a3 3 0 1 1 6 0v6a3 3 0 1 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v4m-4 0h8',
+  effects:'M2 10v4m4-8v12m4-15v18m4-14v10m4-12v14m4-9v4',
   full:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',fold:'M5 9l7 7 7-7'
 }
 

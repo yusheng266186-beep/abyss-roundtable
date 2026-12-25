@@ -423,9 +423,14 @@ export async function mountLake(canvas,mist,level) {
     }
     sample=elapsed=0
   }
-  function update(f,reset=false) {
+  let moving
+  function update(f,reset=false,labels) {
     const n=f.config.n, instant=!prev
-    xs=layout(n)
+    const target=layout(n)
+    // 重排被打断时从上一绘制帧接续。岸线、纹理和铭牌共享同一组世界坐标。
+    moving=f.phase==='setup' && !instant && (n!==seats.length || moving)
+      ?{target,labels,from:target.map((_,i)=>xs[i]??W+42*(i-xs.length)),count:xs.length}:null
+    xs=moving?[...moving.from]:target
     start=performance.now()
     v.age=0
     v.gun=f.shot?f.shot.map(id=>xs[id-1]):[0,0]
@@ -446,7 +451,7 @@ export async function mountLake(canvas,mist,level) {
     v.layers=old.concat(next)
     if (instant || (reset && goalNight)) v.night=goalNight
     if (f.fx==='dawn') v.night=.94
-    ui.hover=ui.selected=ui.cue=ui.cueStart=0
+    ui.hover=ui.selected=ui.cue=ui.cueStart=ui.invalid=0
     ui.legal=[...new Set(f.seat?.turn?.choices.map(c=>c.target).filter(Boolean))]
     seats=xs.map((x,i)=>{
       const id=i+1
@@ -471,6 +476,17 @@ export async function mountLake(canvas,mist,level) {
   function paint(now,dt) {
     v.time+=dt
     v.age=Math.max(0,(now-start)/1000)
+    if (moving) {
+      const {labels,from,target,count}=moving
+      const u=clamp(v.age/.68)
+      const spring=1-(1-u)**3*Math.cos(u*4.4)
+      for (let i=0;i<seats.length;i++) {
+        seats[i].x=xs[i]=from[i]+(target[i]-from[i])*spring
+        labels[i].style.left=xs[i]+'px'
+        if (i>=count) labels[i].style.opacity=seats[i].opacity=ease(u*1.8)
+      }
+      if (u===1) moving=null
+    }
     v.shot=prev.shot?v.age:9
     v.night+=(goalNight-v.night)*(1-Math.exp(-dt*2.2))
     v.pk=Number(prev.phase==='pk')
@@ -493,6 +509,7 @@ export async function mountLake(canvas,mist,level) {
       const hero=(i===2 && n<=9)||!gl
       const red=hero?ease(lift*1.65-.18):0
       function sprite(asset,anchor,width,height,alpha,dead=0) {
+        alpha*=c.opacity??1
         const mirror=c.mirror && lift>.01?1:0
         if (alpha>.001) actors.push({asset,x:x-(mirror?1-anchor:anchor)*width,y:0,w:width,h:height,
           alpha,dead,id,lifted:lift,hover:c.hover,mirror})
@@ -514,5 +531,6 @@ export async function mountLake(canvas,mist,level) {
     if (!on) paint(performance.now(),0)
   }
   return {update,toggleReflections,hover(id){ui.hover=id;ui.since=v.time},select(id){ui.selected=id},
+    warn(id){ui.invalid=id;ui.warningAt=v.time},
     cue(index){ui.cue=index;ui.cueStart=v.age}}
 }

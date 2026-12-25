@@ -1,0 +1,295 @@
+# 《盐湖之下》前后端接口契约 V2
+
+冻结范围是 [protocol.js](../web/js/protocol.js) 的 `connect`、`project`、`match`、`choices` 和 `submit`，以及 [main.js](../web/js/main.js) 的播放器、私屏与提交逻辑。判定顺序以 [游戏规则](game-design-v2.md) 为准。后端裁判统一接入四路命令行模型与常驻语音服务，浏览器只与裁判交换快照和选择。模型适配器、语音服务内部调用方式由后端管理。
+
+## 1. 连接与生命周期
+
+1. 以 `web/` 为静态根，打开 `/?stream=/game/events`。如果路径含查询参数，先对整个路径做 `encodeURIComponent`。前端以 `new URL(stream, location.href)` 解析并比较 `origin`，拒绝跨源。没有非空 `stream` 时启动离线导演。`?debug=1` 仅对离线有效。
+2. 同一会话通过同源 Cookie 等服务端凭据绑定局与权限。浏览器用原生 `EventSource` 发起 GET。响应类型为 `text/event-stream`，使用 UTF-8，每次推送一个未命名的 `message`，格式为 `data: <完整快照 JSON>` 加两个换行。避免代理缓冲。心跳可用 SSE 注释行。客户端不合并增量，也不消费自定义事件名。
+3. 每个会话在同一 `game` 内从正整数 `seq` 起严格递增。允许跳号。只接收安全整数，丢弃小于或等于当前序号的同局快照。断线由 EventSource 自动重连，重发最新完整帧即可。客户端仅保存最近的局和序号，换局允许序号重新起算，服务端不得穿插旧局。建议 SSE 的 `id` 采用局号和序号组合，客户端去重使用 JSON 内的字段。
+4. 标准发送端同时写 `v: 2` 和 `version: 2`。现有接收器用 `(v ?? version) === 2` 兼容单字段。收到新局或席位变动时清空私屏，导演流初始也按盲猜展示。后端必须按下文校验并隔离数据，前端未内置通用 Schema 验证器。
+5. 同一 URL 接受同源 POST。前端只在私屏有 `seat.turn` 时提交。演播倍速、暂停、重播、语音结束和视角切换都不向裁判发送行动。线上下一幕完全由服务器推送。不要用计时器代交、扣权或判弃。
+
+## 2. 完整快照 JSON Schema
+
+以下为标准发送格式，采用 JSON Schema 2020-12。省略未发生的可选字段。除显式允许的 `null` 和零值以外，座号从 1 开始。人数关系、阶段条件、历史一致性及会话隔离还须满足第 3 至 6 节。Schema 描述传输中的 `frame`，显示用的 `view` 不在网络上回传。
+
+```json
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "title":"盐湖之下 V2 完整快照",
+  "type":"object","additionalProperties":false,
+  "required":["v","version","game","seq","config","day","phase","alive","badge","order","direction","title","line","quiet","human","ballots","history"],
+  "properties":{
+    "v":{"const":2},"version":{"const":2},
+    "game":{"type":"string","minLength":1},"seq":{"type":"integer","minimum":1,"maximum":9007199254740991},
+    "config":{"$ref":"#/$defs/config"},"day":{"$ref":"#/$defs/day"},
+    "phase":{"enum":["ready","night","dawn","last","shot","run","campaign","stay","waiting","reveal","badge","speak","focus","pk","exile","transfer","turn","end"]},
+    "fx":{"enum":["night","speech","duel","waiting","reveal","dawn","exile","shot","badge","transfer","tear","finale"]},
+    "alive":{"$ref":"#/$defs/ids"},"badge":{"$ref":"#/$defs/id0"},"human":{"$ref":"#/$defs/id0"},
+    "order":{"$ref":"#/$defs/ids"},"direction":{"enum":[1,-1]},"quiet":{"enum":[0,1,2]},
+    "title":{"type":"string"},"line":{"type":"string"},
+    "speaker":{"$ref":"#/$defs/id"},"pair":{"$ref":"#/$defs/pair"},
+    "audio":{"type":"string","minLength":1},"still":{"type":"string"},
+    "cues":{"type":"array","minItems":1,"items":{"type":"array","minItems":2,"maxItems":2,
+      "prefixItems":[{"type":"number","minimum":0},{"type":"string","minLength":1}]}},
+    "links":{"type":"array","items":{"$ref":"#/$defs/link"}},
+    "kind":{"$ref":"#/$defs/kind"},"voters":{"$ref":"#/$defs/ids"},
+    "ballots":{"type":"array","items":{"$ref":"#/$defs/ballot"}},
+    "history":{"type":"array","items":{"$ref":"#/$defs/entry"}},
+    "gone":{"$ref":"#/$defs/ids"},"shot":{"$ref":"#/$defs/pair"},
+    "source":{"$ref":"#/$defs/id"},"target":{"$ref":"#/$defs/id0"},
+    "result":{"enum":["好人胜","狼人胜","和局"]},"roles":{"$ref":"#/$defs/roles"},
+    "recap":{"$ref":"#/$defs/strings"},
+    "finale":{"type":"object","additionalProperties":false,"required":["order","goal"],
+      "properties":{"order":{"$ref":"#/$defs/ids"},"goal":{"enum":["屠边","屠城"]}}},
+    "observer":{"$ref":"#/$defs/observer"},"seat":{"$ref":"#/$defs/seat"}
+  },
+  "dependentRequired":{"audio":["cues"]},
+  "allOf":[
+    {"not":{"required":["observer","seat"]}},
+    {"if":{"properties":{"phase":{"const":"end"}}},
+     "then":{"required":["result","roles","recap","finale"]},
+     "else":{"not":{"anyOf":[{"required":["result"]},{"required":["roles"]},{"required":["recap"]},{"required":["finale"]}]}}},
+    {"if":{"properties":{"phase":{"enum":["speak","campaign","last","focus","pk"]}}},"then":{"required":["speaker"]}},
+    {"if":{"properties":{"phase":{"const":"focus"}}},"then":{"required":["pair"]}},
+    {"if":{"properties":{"phase":{"const":"waiting"}}},"then":{"required":["kind","voters"]}},
+    {"if":{"properties":{"phase":{"const":"reveal"}}},"then":{"required":["kind"],"properties":{"ballots":{"minItems":1}}}},
+    {"if":{"properties":{"phase":{"enum":["dawn","exile","shot"]}}},"then":{"required":["gone"]}},
+    {"if":{"properties":{"phase":{"const":"shot"}}},"then":{"required":["shot"]}},
+    {"if":{"properties":{"phase":{"const":"transfer"}}},"then":{"required":["source","target"]}},
+    {"if":{"properties":{"phase":{"const":"badge"}}},"then":{"required":["target"]}},
+    {"if":{"properties":{"phase":{"const":"turn"}}},"then":{"required":["seat"]}}
+  ],
+  "$defs":{
+    "id":{"type":"integer","minimum":1,"maximum":12},
+    "id0":{"type":"integer","minimum":0,"maximum":12},
+    "day":{"type":"integer","minimum":1,"maximum":22},
+    "ids":{"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/id"}},
+    "pair":{"type":"array","minItems":2,"maxItems":2,"uniqueItems":true,"items":{"$ref":"#/$defs/id"}},
+    "strings":{"type":"array","items":{"type":"string"}},
+    "role":{"enum":["狼人","预言家","女巫","猎人","守卫","平民"]},
+    "roles":{"type":"object","propertyNames":{"pattern":"^([1-9]|1[0-2])$"},"additionalProperties":{"$ref":"#/$defs/role"}},
+    "config":{
+      "type":"object","additionalProperties":false,
+      "required":["n","wolves","gods","villagers","self","sheriff","focus","judgeVoice","seats"],
+      "properties":{
+        "n":{"type":"integer","minimum":5,"maximum":12},
+        "wolves":{"type":"integer","minimum":1,"maximum":4},
+        "gods":{"type":"array","minItems":1,"maxItems":4,"uniqueItems":true,"items":{"enum":["预言家","女巫","猎人","守卫"]}},
+        "villagers":{"type":"integer","minimum":1,"maximum":6},
+        "self":{"enum":["禁止","仅首夜","全程"]},"sheriff":{"type":"boolean"},"focus":{"type":"boolean"},
+        "judgeVoice":{"type":"string"},
+        "seats":{"type":"array","minItems":5,"maxItems":12,"items":{
+          "type":"object","additionalProperties":false,"required":["id","model","voice"],
+          "properties":{"id":{"$ref":"#/$defs/id"},"model":{"type":"string"},"voice":{"type":"string"}}}}
+      }
+    },
+    "link":{
+      "type":"object","additionalProperties":false,"required":["from","to","tone"],
+      "properties":{"from":{"$ref":"#/$defs/id"},"to":{"$ref":"#/$defs/id"},"tone":{"enum":["red","gold"]},
+        "cue":{"type":"integer","minimum":-1},"start":{"type":"number","minimum":0},"until":{"type":"number","minimum":0}}
+    },
+    "kind":{"enum":["elect","vote","revote"]},
+    "vote":{"type":"object","additionalProperties":false,"required":["id","target","weight"],
+      "properties":{"id":{"$ref":"#/$defs/id"},"target":{"$ref":"#/$defs/id0"},"weight":{"enum":[0,1,1.5]}}},
+    "votes":{"type":"array","items":{"$ref":"#/$defs/vote"}},
+    "ballot":{
+      "type":"object","additionalProperties":false,"required":["kind","votes","excluded","totals","leaders"],
+      "properties":{
+        "kind":{"$ref":"#/$defs/kind"},"votes":{"$ref":"#/$defs/votes"},"excluded":{"$ref":"#/$defs/ids"},
+        "totals":{"type":"object","propertyNames":{"pattern":"^([1-9]|1[0-2])$"},"additionalProperties":{"type":"number","minimum":1,"multipleOf":0.5}},
+        "leaders":{"$ref":"#/$defs/ids"},"changes":{"$ref":"#/$defs/votes"}
+      },
+      "if":{"properties":{"kind":{"const":"revote"}}},"then":{"required":["changes"]}
+    },
+    "entry":{
+      "type":"object","additionalProperties":false,"required":["day","title","line"],
+      "properties":{"day":{"$ref":"#/$defs/day"},"title":{"type":"string"},"line":{"type":"string"},
+        "speaker":{"anyOf":[{"$ref":"#/$defs/id"},{"type":"null"}]},
+        "ballot":{"anyOf":[{"$ref":"#/$defs/ballot"},{"type":"null"}]},
+        "gone":{"$ref":"#/$defs/ids"},"shot":{"$ref":"#/$defs/pair"}}
+    },
+    "observer":{
+      "type":"object","additionalProperties":false,"required":["identities","thoughts","potions","role"],
+      "properties":{
+        "identities":{"$ref":"#/$defs/roles"},"role":{"anyOf":[{"$ref":"#/$defs/role"},{"type":"null"}]},
+        "potions":{"type":"object","additionalProperties":false,"required":["heal","poison"],
+          "properties":{"heal":{"type":"boolean"},"poison":{"type":"boolean"}}},
+        "thoughts":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","day","kind","quote"],
+          "properties":{"id":{"$ref":"#/$defs/id"},"day":{"$ref":"#/$defs/day"},"kind":{"enum":["speak","campaign","last","focus","pk"]},"quote":{"type":"string"}}}},
+        "title":{"type":"string"},"line":{"type":"string"},"speaker":{"$ref":"#/$defs/id"},
+        "quote":{"type":"string"},"detail":{"type":"string"},
+        "fx":{"enum":["plot","knife","guard","inspect","save","poison","clash","pass"]},
+        "source":{"$ref":"#/$defs/id"},"target":{"$ref":"#/$defs/id"},
+        "pair":{"$ref":"#/$defs/ids"},"pack":{"$ref":"#/$defs/ids"},
+        "inspectResult":{"enum":["金水","查杀"]},"clash":{"type":"boolean"}
+      }
+    },
+    "seat":{
+      "type":"object","additionalProperties":false,"required":["id","role","rights","records"],
+      "properties":{"id":{"$ref":"#/$defs/id"},"role":{"$ref":"#/$defs/role"},"rights":{"type":"string"},
+        "records":{"$ref":"#/$defs/strings"},"turn":{"$ref":"#/$defs/turn"}}
+    },
+    "turn":{
+      "type":"object","additionalProperties":false,"required":["id","kind","label","audience","choices"],
+      "properties":{
+        "id":{"type":"string","minLength":1},
+        "kind":{"enum":["plot","knife","guard","check","medicine","last","shot","run","campaign","stay","elect","transfer","speak","invite","focus","vote","pk","revote"]},
+        "label":{"type":"string"},"audience":{"enum":["仅狼队","全场","仅裁判"]},
+        "reason":{"type":"string"},"error":{"type":"string"},"attempts":{"enum":[0,1,2]},
+        "choices":{"type":"array","minItems":1,"items":{"$ref":"#/$defs/choice"}}
+      }
+    },
+    "choice":{
+      "type":"object","additionalProperties":false,"required":["action"],
+      "properties":{"action":{"enum":["过","发言","弃票","刀","空守","守","不验","验","不用药","救","毒","放弃本枪","开枪","不参选","参选","退水","留选","投","撕徽","交徽","不邀约","邀请"]},"target":{"$ref":"#/$defs/id"}}
+    }
+  }
+}
+```
+
+## 3. 字段与演出
+
+### 公开快照
+
+| 字段 | 含义与生成条件 |
+| --- | --- |
+| `v`、`version`、`game`、`seq` | 协议版本、局标识和本流序号，见第 1 节。 |
+| `config` | 每帧重发开局板子。`n` 席数，`wolves` 狼数，`gods` 不重复神职名，`villagers` 民数，`self` 自救档，`sheriff` 警长，`focus` 对质，`judgeVoice` 法官声线。按座号升序发满 `seats`，下标为 `id - 1`。每项只含座号、模型显示名和声线。 |
+| `day`、`phase`、`fx` | 第 1 夜与第 1 天共用轮次 1。阶段决定公开演出，阶段与动作名按下表对应。缺省动效时省略 `fx`。 |
+| `alive`、`badge`、`human` | 在场座号数组、持徽席、真人席。无徽或无真人用 0。失主离场至本批判胜前可暂存旧徽，终局不再交接。 |
+| `order`、`direction`、`quiet` | 当天公开轮序，未排定用空数组。顺行 1，逆行 −1。连续完整空轮数，任意减员清零，平安日且整轮无人死亡才加一。 |
+| `title`、`line`、`speaker`、`pair` | 本幕标题和完整原文，发言者座号，对质双方按发言顺序组成的数组。遗言席可已离场。 |
+| `audio`、`cues`、`still`、`links` | 公开发言可选的录音地址、分句、静帧预显句及光弦，见第 5 节。 |
+| `kind`、`voters` | 投票种类为竞选 `elect`、初票 `vote`、复票 `revote`。暗投仅列有资格的座号，顺序不表示提交顺序。 |
+| `ballots` | 本轮已揭的票。竞选结清后清空，初票保留至复票结束，次夜清空。暗投本轮票尚未揭晓时不加入。 |
+| `history` | 从首夜起累积的公开记录，按公告顺序排列。`day/title/line` 必填，发言可附 `speaker`，亮票附 `ballot`，出局附 `gone`，枪决另附 `shot`。公告的 `speaker/ballot` 可空。 |
+| `gone`、`shot` | 本批直接出局座号按升序排列，平安时为空数组。实际开枪另发一幕，`shot=[射手,目标]` 且 `gone=[目标]`。不公开放弃或禁枪。 |
+| `source`、`target` | 交徽时为失主和新持徽席，撕毁时目标 0。加冕仅发目标，无人当选为 0。 |
+| `result`、`roles` | 仅终局。结果取好人胜、狼人胜、和局之一，身份表包含全部座号，JSON 对象键为十进制座号字符串。 |
+| `recap`、`finale` | 仅终局。前者为按发生次序排列的中文字符串数组，记录逐夜行动、实际死因、复票、放逐、枪决和空轮判和等，禁止夹带私记。后者含翻牌顺序 `order` 和开局目标 `goal`。顺序必须恰好覆盖全部座号。 |
+
+`validate(config)` 要求 5 至 12 席，狼数为总数除以 3 向下取整。神数等于狼数或多一，至多 4，五席限一神。民数补足全桌，介于狼数和狼数加二之间。神和民开局都至少三席为屠边，其余屠城。目标全局固定。结算先清同批死亡、遗言和猎人枪，再依次查全灭、清狼、屠边或屠城、连续两整轮无减员。人数相等不会提前判胜。
+
+### 阶段和全部动效名
+
+| `phase` | 投影所得 `fx` | 必要事件内容 |
+| --- | --- | --- |
+| `ready` | 省略 | 自定义落座预览 |
+| `night` | `night` | 整夜统一公开标题和「天黑了。」 |
+| `dawn`、`exile`、`shot` | 同阶段名 | `gone`，枪决加 `shot` |
+| `speak`、`campaign`、`last`、`pk` | `speech` | 常规发言、竞选、遗言、平票对决，均有 `speaker` |
+| `focus` | `duel` | `pair` 与 `speaker`，仅恰有一对互邀才依序发两幕 |
+| `run`、`stay` | 省略 | 整组报名或留选结清后一次公告 |
+| `waiting`、`reveal` | 同阶段名 | 暗投发 `kind/voters`，揭票发 `kind` 与更新后的 `ballots` |
+| `badge` | `badge` | 加冕或无徽，`target=badge` |
+| `transfer` | 有徽为 `transfer`，无徽为 `tear` | `source/target` 与更新后的 `badge` |
+| `turn` | 省略 | 白天仅发给待行动的真人。夜间真人仍用 `night` |
+| `end` | `finale` | `result/roles/recap/finale` 齐全 |
+
+每份 `ballot` 的 `votes` 为已结清的有效选民记录，`id` 为选民，`target` 为去向，`weight` 为权重。弃票两值都是 0，普通投票为 1，警长有权投出的初票或复票为 1.5。竞选始终为 1。无权的活人仅列在 `excluded`，已离场者不列。`totals` 以座号字符串为键，只计正票。`leaders` 为最高正票的全部座号，无正票为空数组。复票限台下投台上，独立重新计票。`changes` 是把复票与初票按选民匹配后去向变化的**新票记录**数组，含改弃或弃转投，未改变时为空。原票从初票中查。仍平票或无票为平安日。
+
+## 4. 三路会话硬隔离
+
+服务端先按会话裁剪并独立编号，再序列化 SSE。学生端不得接收可用前端按键恢复的全知流。离线演练为便于回看会在本地持有原始数据，正式投影须用单独授权的公开流。
+
+| 会话 | 允许下发 | 必须排除 |
+| --- | --- | --- |
+| 隔离导演 | 公开快照及 `observer`，无真人，`human=0` | `seat`、未结清的个人答复、提交与修正进度 |
+| 学生盲猜或真人共屏 | 公开字段。整夜只发一次暗幕，独立连续编号，日间只发布已结清的公共事件和资格信息 | `observer`、`seat`、夜行细节、他人私讯、锁定和纠错信息、局部票型 |
+| 单席私屏 | 公开数据与且仅与当前授权席匹配的 `seat`。只有本人待决时提供 `seat.turn` | `observer`、其他席私讯与选择进度、可反推其他身份的额外夜间帧 |
+
+共同选择从相同的公开战况开始。狼队两次密谋和刀票各自整组结清后才在活狼之间共享。刀票并列只把首名投给并列最高目标的裁决者移至队尾。非狼不获知刀票、狼队顺序或密谋。女巫仅在仍持解药时获知原始刀口或空刀，不能自救也照见，耗尽解药后连是否空刀都不透露。预言家仅得本席查验的阵营，守卫只知上夜实际守护对象。两药皆无、无枪权或没有目标直接略过。任何流的公开历史都不含这些私讯。终局可以公布实际死因与夜行动，仍不公开席位私记。
+
+### 导演字段与倒影
+
+| `observer` 内字段 | 定义 |
+| --- | --- |
+| `identities`、`role` | 全席身份表和当前行动者身份。无行动者时 `role=null`。 |
+| `potions` | `heal` 和 `poison` 分别表示尚有解药和毒药。未配置女巫时不显示。 |
+| `thoughts` | 导演可见的自愿心声记录，含 `id/day/kind/quote`。与玩家可执行行动分离。 |
+| `title/line/speaker`、`quote/detail` | 当幕导演标题、台词、发言席、下方心声与补充信息。只在获准时覆盖公开层。 |
+| `fx` | `plot` 密谋，`knife` 刀票结清，`guard` 守护，`inspect` 查验，`save` 救，`poison` 毒，`clash` 同守同救，`pass` 神职未行动。空刀用 `knife` 并省略目标。 |
+| `pack/pair` | 狼队幕的活狼队序和密谋参与席。可为一人或多人。密谋的 `speaker` 为当前主述席。 |
+| `source/target`、`inspectResult`、`clash` | 行动来源、目标，真实查验为金水或查杀，同守同救时 `clash=true`。刀票平局时来源为裁决者。 |
+
+`project(frame, god, privateSeat)` 从公开白名单重建画面。只有导演透视且无 `seat/human` 才展开导演字段。暗投即使透视也仅保留身份表、心声历史和药瓶，不展开当幕动作。以下是投影后生成的字段，发送端不要放到顶层。
+
+- 夜间取 `observer.source || observer.speaker`，枪决取 `shot[0]`，公开发言或对质取 `speaker`。身份按 `observer.identities[id] ?? observer.role ?? null` 查找。获得身份时 `reflectionSeat` 是该席号，`reflectionRole` 与 `view.observer.role` 为该身份。其他幕三者都为 `null`。不能从票向、目标或原话猜测。
+- 盲猜、真人共屏和真人私屏都强制三者为 `null`，不含 `identities/potions/thoughts/quote/detail`。仅授权私屏可保留 `view.seat`。即使终局翻牌也不恢复水下身份演出。倒影开关只控制绘制，不改变投影数据。
+- 仅在组与组之间完成交接。后端验证未透视、一人一席、在场及权限，继承权益、私讯和旧决定。当前网络协议没有独立接管请求，切换会话由服务端完成。按 G 只改变本地显示。
+
+## 5. Ming-3.0-tts-0.5B-bf16 语音
+
+常驻服务按 `config.seats[id-1].voice` 选玩家声线。以下为 `preset()` 使用的 12 条多情绪声线与单独的法官声线。模型名是席位显示名，不能据此确定模型服务地址。
+
+| 席号 | 声线 | 席号 | 声线 | 席号 | 声线 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 灵阅川 | 5 | 灵惊鸿 | 9 | 灵断尘 |
+| 2 | 灵妙音 | 6 | 灵惜蕊 | 10 | 灵语萱 |
+| 3 | 灵渊霆 | 7 | 灵旭扬 | 11 | 灵思齐 |
+| 4 | 灵妩月 | 8 | 灵语烟 | 12 | 灵慈萱 |
+
+法官 `judgeVoice` 为 **灵决冥**。目前前端只在 `speech/duel` 投影 `audio/cues/still/links`。法官声线是配置，公告与夜行不会播放附加人声。情绪由服务端合成，不额外发送情绪控制字段。
+
+- `line` 保存完整原话，按语义与标点建议每句 25～40 个汉字。短句不补字，长发言不截断。合成为一段完整、同源可读的录音，`audio` 发送相对页面的地址或同源绝对地址。返回真实音频类型，例如 `audio/wav`。前端用 Fetch 读取整段后建立本地媒体源。
+- `cues` 为按起点严格递增的二元数组，第一项从 0 开始，单位秒，可含小数。每句到下一句起点结束，末句到音频结束。时间以最终拼接和停顿处理后的媒体时钟为准，所有起点均小于录音时长。`still` 是可选的播放前静帧文案，原经典局有预显句独立于录音的情况。
+- `links` 每项用 `from/to` 指向席位，`tone=red` 表示质疑，`gold` 表示支持。`cue` 为从 0 起的分句索引，−1 对应预显句，省略时不按分句过滤。`start/until` 可选，为从本幕开始计算的演出秒数。点名光弦只用于演出，不能充作选择。
+- 无录音时省略 `audio/cues`，前端按标点拆分正文。点击分句点会跳到对应的 `voice.currentTime` 或文本段。离线 0.5、1、2 倍速调整播放与阅读节奏，不改变原始起点。V 只切人声，M 只切环境、动作与交互声。线上新快照会中断旧录音，服务端应在语音可读后再送发言快照。
+
+发言片段示例
+
+```json
+{
+  "speaker":1,
+  "line":"我昨夜验了三号，三号查杀。今天我建议大家先听三号解释，再核对昨天的票型。",
+  "audio":"/voice/g42/16.wav",
+  "cues":[[0,"我昨夜验了三号，三号查杀。"],[3.25,"今天我建议大家先听三号解释，再核对昨天的票型。"]],
+  "links":[{"from":1,"to":3,"tone":"red","cue":0}]
+}
+```
+
+## 6. 私屏定案、纠错与锁定
+
+`seat.id` 是授权席号，`role` 是本人身份，`rights` 是生死、持徽、可用药瓶、上次守护或狼队顺序等适用权益的中文说明，`records` 是仅本席可见的历史字符串数组。每次重发完整记录，保留本席已定选择、合法私讯及私记。没有轮到本人时省略 `turn`。
+
+`turn.id` 在本次决定与重交期间固定。`kind` 指动作种类，`label` 为中文标题，`audience` 为「仅狼队」「全场」「仅裁判」之一。`choices` 只含合法动作和必需的单一目标，第一项固定为唯一兜底。`reason` 可预告限制，`error` 是本次退回原因，`attempts` 为已退回数，首次可省略。以下为一次合法退回的回合片段。
+
+```json
+{
+  "id":"g42-28","kind":"guard","label":"守护","audience":"仅裁判",
+  "choices":[{"action":"空守"},{"action":"守","target":1},{"action":"守","target":3},{"action":"守","target":5}],
+  "reason":"上夜已守 4 号，本夜不可连守。",
+  "attempts":1,"error":"上夜已守 4 号。本夜可守 1、3、5 号，或空守。"
+}
+```
+
+### 请求与响应
+
+向 SSE 的同源 URL 发送 `POST`，请求头为 `Content-Type: application/json`。请求体的 `turn` 为回合标识字符串，`seat` 为本人数字座号，`note` 为独立可选的本席私记，界面可传空字符串。
+
+```json
+{"v":2,"version":2,"game":"g42","turn":"g42-28","seat":5,"choice":{"action":"守","target":3},"note":"先观察明天的票型。"}
+```
+
+普通行动的 `choice` 只传 `action` 与该选项要求的 `target`。选择「发言」时传 `{"action":"发言","text":"本次正文"}`，去除两侧空白后必须非空。过、空守、弃票等无目标动作只传 `action`。不接受额外键、多目标、缺项、越权或过期选项。正文长度、立场和真假不影响合法性。
+
+| `turn.kind` | 可选动作与范围 | 首项及第三份非法时的唯一结果 |
+| --- | --- | --- |
+| `plot/last/campaign/speak/focus/pk` | 发言，密谋仅当夜活狼可见，其他发言面向全场 | 过 |
+| `knife` | 刀任一入夜活人，含本人和同伴 | 弃票 |
+| `guard` | 守入夜活人，可自守，上夜实际守护席除外 | 空守，打断连守 |
+| `check` | 验其他入夜活人 | 不验 |
+| `medicine` | 有解药且满足自救档时可救刀口，有毒药可毒其他入夜活人。两项互斥 | 不用药，不扣瓶 |
+| `shot` | 普通刀死或被放逐的猎人，在同批遗言后开枪选择尚在场者 | 放弃本枪 |
+| `run/stay` | 参选、留选，留选仅限报名者 | 不参选、退水 |
+| `elect` | 非留选者投一名留选者 | 弃票 |
+| `transfer` | 退场持徽者交徽给本批结清后的在场者 | 撕徽 |
+| `invite` | 邀请另一名在场者 | 不邀约 |
+| `vote/revote` | 初票投其他活人，复票限台下投一名台上者 | 弃票 |
+
+1. 服务端先核验会话、局号、席号与当前回合。非本人的提交、已锁定回合的重发和过期请求不可消耗机会。按局号、回合号和席号锁定合法结果，重送已锁定结果幂等。未定案的两次重交仍用原回合号。
+2. 只计明确提交的非法选择。点击禁选席、停留、断线和网络失败均不计。第一、第二次非法仅向本人用新 `seq` 重发相同回合、原合法选项、中文 `error` 和 `attempts=1/2`。其他人的已锁定选择不变。
+3. 第三份仍非法，按表中首项直接结清并记录，撤去本回合的 `turn`，不得再发第四次请求机会。本人主动选择首项可立即结清。共同选择待全组锁定后才一次公布允许公开的结果。
+4. 成功收件返回 2xx，例如 204。前端不读取响应体，保持等待，后续结果和规则退回均走 SSE。非 2xx 或网络错误只触发重试提示，不能代替规则退回。裁判应为已收件的本人推送更新，不能在公开流泄露提交先后、改错或锁定进度。

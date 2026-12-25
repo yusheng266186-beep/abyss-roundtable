@@ -1,4 +1,5 @@
 import {preset,validate,ids,numbers,project,isSpeech,label,connect,totals} from './protocol.js'
+import {studio,transport,timeline,updateStudio} from './debug-studio.js'
 import {Director,scenes,highlight} from './mock-director.js'
 import {mountLake,layout,raisedHeight,baseHeight} from './salt-lake-gl.js'
 import {icon,bottles} from './icons.js'
@@ -7,7 +8,12 @@ import {safe,changes,profile,logPanel,highlights,setupPanel,validText,report,cer
 
 const $=selector=>document.querySelector(selector)
 const stage=$('#stage'),sheet=$('#sheet'),voice=$('#voice'),human=$('#human'),bar=$('#bar')
-const stream=new URLSearchParams(location.search).get('stream')
+const query=new URLSearchParams(location.search),stream=query.get('stream')
+const dock=$('#dock'),dots=$('#parts')
+let speed=1,pinned=false,steps=[],scrubbing=false
+let clip,playRequest=0
+const observing=()=>god && !!frame.observer && !frame.human && !frame.seat
+dock.innerHTML=transport()
 const sound=soundStage(voice)
 const lake=await mountLake($('#lake'),$('#mist'),sound.level)
 let director,frame,view,god=true,privateSeat=false,panel='',pending=false,send
@@ -27,7 +33,8 @@ function fit() {
 }
 fit()
 addEventListener('resize',fit)
-function notice(message) {
+function notice(message,ruling=false) {
+  $('#notice').classList.toggle('ruling',ruling)
   $('#notice').textContent=message
   $('#notice').classList.add('show')
   clearTimeout(noticeTimer)
@@ -88,11 +95,27 @@ function publicLine(text,index=0) {
   const eyebrow=view.phase==='night' && view.speaker?'仅导演':view.speaker?'公开':'公告'
   caption($('#surface'),eyebrow,text)
   lake.cue(index)
+  const current=Math.max(0,index)
+  for (const [i,b] of [...dots.children].entries()) b.setAttribute('aria-current',i===current)
+  if (dots.scrollWidth>dots.clientWidth) dots.children[current]?.scrollIntoView({block:'nearest',inline:'center'})
+}
+function updateTransport() {
+  dock.hidden=!pinned || !!panel || !!view.seat?.turn || bar.hidden
+  stage.classList.toggle('docked',!dock.hidden)
+  if (stream || (dock.hidden && panel!=='debug')) return
+  const observer=observing()
+  steps=timeline(director,observer,privateSeat)
+  const current=steps.findLastIndex(step=>step.index<=director.index)+1
+  updateStudio(panel==='debug'?sheet:dock,{frame,view,observer,enabled:showReflections,current,steps,pinned,speed,auto,mode:director.mode})
 }
 function controls() {
   btn('auto').innerHTML=icon(auto?'pause':'auto')+(auto?'暂停':'自动演播')
   btn('auto').classList.toggle('playing',auto)
-  btn('mute').innerHTML=icon(voice.muted?'muted':'mute')+(voice.muted?'已静音':'语音与音效')
+  for (const [name,on,title] of [['voice',!voice.muted,'人声语音'],['effects',!sound.effectsMuted,'环境音效']]) {
+    btn(name).innerHTML=icon(on?name:'muted')+title
+    btn(name).setAttribute('aria-pressed',on)
+  }
+  btn('bright').setAttribute('aria-pressed',stage.classList.contains('bright-board'))
   btn('view').innerHTML=icon('view')+(frame.seat?(privateSeat?'本席私屏':'共屏 · 进入私屏'):god?'上帝透视':'学生盲猜')
   btn('view').title=frame.seat?'共屏与本席私屏切换（G）':god?'切换到学生盲猜（G）':'切换到上帝透视（G）'
   btn('view').disabled=!!(stream && !frame.seat && !frame.observer)
@@ -105,24 +128,36 @@ function controls() {
   btn('next').disabled=!!stream || !!frame.seat?.turn || !!view.result
   btn('back').disabled=!!stream || director.index===0
   btn('auto').disabled=!!stream || !!frame.seat?.turn || !!view.result
+  updateTransport()
 }
 function stop() {
   clearTimeout(timer)
+  playRequest++
   voice.pause()
+  if (clip) {
+    clip.controller.abort()
+    voice.removeAttribute('src')
+    voice.load()
+    if (clip.url) URL.revokeObjectURL(clip.url)
+    clip=null
+  }
   sound.stop()
   due=remaining=0
   paused=false
 }
 function pause() {
   auto=false
-  if (!paused) remaining=due?Math.max(1,due-performance.now()):0
+  playRequest++
+  if (!paused) remaining=due?Math.max(1,(due-performance.now())*speed):0
   paused=true
   clearTimeout(timer)
+  due=0
   voice.pause()
   controls()
 }
 function schedule(ms) {
   clearTimeout(timer)
+  ms/=speed
   due=performance.now()+ms
   timer=setTimeout(()=>{
     due=0
@@ -138,14 +173,43 @@ function reading() {
   const min={night:3300,plot:4700,shot:3450,reveal:4300,waiting:2380,duel:3850,dawn:3750,exile:3350}
   return Math.max(min[view.fx] || 3250,(parts[part]?.length || 0)*205+810,Math.min(6500,(view.quote?.length || 0)*168))
 }
-function playVoice() {
-  voice.play().catch(e=>{
-    if (e.name==='AbortError') return
+function changeSpeed(value) {
+  if (speed===value) return
+  const left=due?Math.max(1,(due-performance.now())*speed):0
+  speed=value
+  voice.playbackRate=speed
+  if (left) schedule(left)
+  sound.touch()
+  updateTransport()
+}
+// 静态服务器可能不支持范围请求。整段短录音在本地建立可寻址的媒体源。
+function prepareVoice(path) {
+  const next={controller:new AbortController(),position:0}
+  clip=next
+  next.ready=fetch(path,{signal:next.controller.signal}).then(res=>res.ok?res.blob():null).then(blob=>{
+    if (next!==clip || !blob) return
+    voice.src=next.url=URL.createObjectURL(blob)
+    voice.playbackRate=speed
+  }).catch(()=>null)
+}
+async function playVoice() {
+  const request=++playRequest
+  await clip.ready
+  if (request!==playRequest) return
+  try {
+    if (!clip.url) throw Error('录音未送达')
+    if (clip.position!==null) voice.currentTime=clip.position
+    clip.position=null
+    voice.playbackRate=speed
+    await voice.play()
+  } catch(e) {
+    if (request!==playRequest || e.name==='AbortError') return
     notice('录音未能播放，点按台词重播')
     schedule(reading())
-  })
+  }
 }
 function toggleAuto() {
+  if (panel==='debug') closeSheet()
   if (btn('auto').disabled || panel) return
   if (auto) return pause()
   auto=true
@@ -179,6 +243,19 @@ voice.addEventListener('playing',()=>{
 })
 voice.addEventListener('ended',()=>{if (auto) schedule(760)})
 $('#surface').onclick=()=>{if (!panel) actions.replay()}
+dots.onclick=e=>{
+  const b=e.target.closest('[data-part]')
+  if (!b || panel) return
+  clearTimeout(timer)
+  remaining=due=0
+  paused=false
+  part=+b.dataset.part
+  publicLine(parts[part],part)
+  if (view.audio) {
+    clip.position=view.cues[part][0]
+    playVoice()
+  } else schedule(reading())
+}
 
 function standings(f) {
   const results=f.ballots || []
@@ -186,7 +263,7 @@ function standings(f) {
   const tag=(key,text)=>'<span>'+icon(key)+safe(text)+'</span>'
   $('#chapter').innerHTML=tag('轮次','第 '+f.day+(f.phase==='night'?' 夜':' 天'))+
     tag('在场','存活 '+f.alive.length+'/'+f.config.n)+tag(goal,goal)+
-    (f.quiet?'<strong>'+icon('空轮')+'空轮 '+f.quiet+'/2 · 和局警戒</strong>':'')+
+    (f.quiet?'<strong>'+icon('空轮')+'空轮 '+f.quiet+'/2 · '+(f.quiet===2?'和局':'和局警戒')+'</strong>':'')+
     (f.potions && f.config.gods.includes('女巫')?bottles(f.potions):'')
   $('h1').textContent=f.title.replace(/^第 \d+ [夜天] · /,'')
   if (f.clash) $('h1').textContent='同守同救 · 奶穿'
@@ -211,7 +288,9 @@ const actionName={刀:'落刀',守:'守护',验:'查验',投:'投给',毒:'毒�
 function seats(f) {
   const xs=layout(f.config.n), n=xs.length
   const holder=$('#seats'), options=f.seat?.turn?.choices || []
-  if (holder.childElementCount!==n) holder.replaceChildren(...xs.map(()=>document.createElement('button')))
+  const count=holder.childElementCount
+  for (let i=count;i<n;i++) holder.append(document.createElement('button'))
+  for (let i=count;i>n;i--) holder.lastElementChild.remove()
   xs.forEach((x,i)=>{
     const id=i+1,node=holder.children[i],alive=f.alive.includes(id),speaking=id===f.speaker
     const raised=speaking || f.pair?.includes(id), role=f.roles?.[id]
@@ -225,6 +304,7 @@ function seats(f) {
     node.className=['seat',!alive?'gone':'',speaking?'speaking':'',legal.length?'legal':'',
       f.gone?.includes(id)?'dying':'',f.badge===id?'sheriff':''].join(' ')
     node.style.left=x+'px'
+    node.style.opacity=''
     node.style.width=Math.min(214,1690/(n-1))+'px'
     node.style.setProperty('--num',552-(raised?raisedHeight(n):baseHeight(n,i))-71+'px')
     node.style.setProperty('--label',n>=10?'44px':'53px')
@@ -254,7 +334,7 @@ function visual(f,reset=false) {
   stage.dataset.fx=f.fx || f.phase
   standings(f)
   seats(f)
-  lake.update(f,reset)
+  lake.update(f,reset,$('#seats').children)
   $('#curtain').innerHTML=ceremony(f)
   $('#report').innerHTML=report(f,stream)
   $('#report').scrollTop=0
@@ -284,16 +364,16 @@ function render(next,speak=false,reset=false) {
   caption($('#below'),'心声',f.quote,f.detail)
   $('#surface').classList.toggle('audio',!!f.audio)
   $('#surface').title=f.audio?'重播语音':'重播本幕'
-  parts=pages(f.line)
-  part=f.audio?-1:0
+  parts=f.cues?.length?f.cues.map(c=>c[1]):pages(f.line)
+  part=f.still && f.audio?-1:0
+  dots.innerHTML=parts.length>1?parts.map((_,i)=>'<button data-part="'+i+'" aria-label="回看第 '+(i+1)+' 句"></button>').join(''):''
   publicLine(f.still || f.cues?.[0]?.[1] || parts[0],part)
-  sound.play(f)
+  if (!scrubbing) sound.play(f)
   if (f.audio) {
-    voice.src=f.audio
+    prepareVoice(f.audio)
     if (speak) playVoice()
   } else {
-    voice.removeAttribute('src')
-    if (parts.length>1 || auto) schedule(reading())
+    if (!scrubbing && (parts.length>1 || auto)) schedule(reading())
   }
   controls()
   renderHuman()
@@ -325,13 +405,39 @@ function jump(index,speak=true) {
   if (!privateSeat && !god && frame.observer?.fx) notice('学生盲猜已隐藏夜行，隔离观演可切换上帝透视')
 }
 
-function closeSheet() {
-  if (!panel) return
-  sheet.hidden=true
-  sheet.replaceChildren()
-  stage.classList.remove('setup')
-  if (panel==='setup') visual(view,true)
+// 退场可以被下一次打开取消。切换权限时先抹除旧文字，不让它参与退场。
+function layer(node,open,clear=false) {
+  const drawer=node.matches('.log,.profile')
+  const edge={opacity:0,transform:drawer?'translateX(86px)':'translateY(34px)'}
+  const visible={opacity:1,transform:'none'}
+  const start=!open && node.motion?{opacity:getComputedStyle(node).opacity,transform:getComputedStyle(node).transform}:visible
+  if (node.motion) node.motion.cancel()
+  node.inert=!open
+  if (!open && (clear || node.hidden)) {
+    node.hidden=true
+    node.replaceChildren()
+    return
+  }
+  node.hidden=false
+  const motion=node.animate(open?[edge,visible]:[start,edge],{
+    duration:open?390:265,easing:open?'cubic-bezier(.16,.7,.2,1)':'cubic-bezier(.45,0,.8,.45)'
+  })
+  node.motion=motion
+  motion.onfinish=()=>{
+    if (motion!==node.motion) return
+    node.motion=null
+    if (!open) {node.hidden=true;node.replaceChildren()}
+  }
+}
+function closeSheet(clear=false) {
+  if (!panel && !clear) return
+  const setupOpen=panel==='setup'
+  if (panel) sound.touch()
   panel=''
+  layer(sheet,false,clear)
+  stage.classList.remove('setup','overlay')
+  if (setupOpen) visual(view,true)
+  updateTransport()
 }
 function setup() {
   stage.classList.add('setup')
@@ -345,6 +451,7 @@ function refreshPanel() {
   } else if (panel==='profile') {
     sheet.innerHTML=profile(view,inspected,director?.canJoin)
   } else if (panel==='scenes') sheet.innerHTML=highlights(currentScene)
+  else if (panel==='debug') sheet.innerHTML=studio()
   sheet.scrollTop=0
 }
 function openPanel(name,id=0) {
@@ -354,7 +461,9 @@ function openPanel(name,id=0) {
   sound.stop()
   panel=name
   sheet.className=name
-  sheet.hidden=false
+  stage.classList.add('overlay')
+  layer(sheet,true)
+  sound.touch()
   if (name==='profile') inspected=id
   if (name==='log') tab=id
   if (name==='setup') {
@@ -362,7 +471,20 @@ function openPanel(name,id=0) {
     assigned=frame.seat?.id || 0
     setup()
   } else refreshPanel()
+  updateTransport()
 }
+function seekStep(position) {
+  auto=false
+  scrubbing=true
+  render(director.seek(steps[position-1].index),false,true)
+  scrubbing=false
+}
+stage.addEventListener('input',e=>{
+  if (e.target.matches('.track input')) seekStep(+e.target.value)
+})
+stage.addEventListener('change',e=>{
+  if (e.target.matches('.track input')) sound.touch()
+})
 sheet.oninput=e=>{
   if (e.target.dataset.count) {
     draft[e.target.dataset.count]=Number(e.target.value)
@@ -373,6 +495,28 @@ sheet.oninput=e=>{
 sheet.onclick=e=>{
   const b=e.target.closest('button')
   if (!b) return
+  if (b.dataset.sim) {
+    closeSheet()
+    director=new Director(b.dataset.sim)
+    privateSeat=false
+    currentScene=null
+    auto=true
+    render(director.frame,true,true)
+    return
+  }
+  if (b.dataset.role && observing()) {
+    const role=b.dataset.role
+    const mode=role==='守卫'?'clash':role==='猎人'?'extra':'classic'
+    director=new Director(mode)
+    const effect={狼人:'plot',预言家:'inspect',女巫:'save',猎人:'shot',守卫:'guard',平民:'speech'}[role]
+    const index=director.frames.findIndex(f=>f.observer.role===role && (f.observer.fx || f.fx)===effect &&
+      (role!=='平民' || f.phase==='speak'))
+    closeSheet()
+    if (!showReflections) actions.reflection()
+    currentScene=null
+    render(director.seek(index),false,true)
+    return
+  }
   if (b.dataset.join) {
     const next=director.takeOver(+b.dataset.join)
     closeSheet()
@@ -381,12 +525,14 @@ sheet.onclick=e=>{
     notice('已接管 '+next.seat.id+' 号 · 请在独立设备进入私屏')
   }
   if (b.dataset.tab!==undefined) {
+    sound.touch()
     tab=+b.dataset.tab
     refreshPanel()
   }
   if (b.dataset.scene!==undefined) jump(+b.dataset.scene)
   const {key,value}=b.dataset
   if (!key) return
+  sound.touch()
   if (key==='n') {
     draft={...preset(+value),self:draft.self,sheriff:draft.sheriff,focus:draft.focus}
     if (assigned>draft.n) assigned=0
@@ -400,9 +546,10 @@ sheet.onclick=e=>{
 }
 function renderHuman() {
   const seat=view.seat,turn=seat?.turn
-  human.hidden=!turn
+  const previous=selected?.target
   selected=invalid=null
-  if (!turn) {human.replaceChildren();return}
+  if (!turn) {layer(human,false,!privateSeat);return}
+  if (human.hidden || human.inert) layer(human,true)
   const speech=isSpeech(turn.kind)
   human.innerHTML='<h2>'+icon(seat.role)+seat.id+'号 · '+safe(seat.role)+' · '+safe(turn.label)+'</h2><small>'+safe(turn.audience)+
     '　<button data-do="own">'+icon('log')+'查看本席记录</button></small><p>'+safe(seat.records.at(-1) || '仅本席可见')+'</p>'+
@@ -413,6 +560,14 @@ function renderHuman() {
     '<div class="row"><input id="note" aria-label="本席私记" placeholder="本席私记（可选）">'+
     '<button class="submit" data-do="send" '+(pending?'disabled':'')+'>'+(pending?'已锁定 · 等待裁判':'确认定案 '+icon('next'))+'</button></div>'
   if (speech) human.querySelector('textarea').oninput=()=>select(turn.choices[1])
+  if (turn.error) warning(previous)
+}
+function warning(id) {
+  sound.touch(true)
+  lake.warn(id || view.seat.id)
+  $('#error').animate([{translate:'0',backgroundSize:'0% 100%'},{translate:'-6px',backgroundSize:'42% 100%'},
+    {translate:'4px',backgroundPosition:'20% 50%'},{translate:'0',backgroundPosition:'220% 50%',backgroundSize:'90% 100%'}],
+    {duration:650})
 }
 function select(choice,bad=false) {
   if (pending) return
@@ -421,6 +576,7 @@ function select(choice,bad=false) {
   const turn=view.seat.turn
   for(const b of human.querySelectorAll('[data-option]')) b.classList.toggle('selected',turn.choices[b.dataset.option]===choice)
   lake.select(bad?0:choice.target)
+  if (bad) warning(choice.target)
   $('#error').textContent=bad?reason(choice.target)+'　确认提交才计入纠错。':'已选 · '+label(choice)
   human.querySelector('.submit').innerHTML=(bad?'确认提交此选择 ':'确认定案 ')+icon('next')
 }
@@ -488,19 +644,28 @@ async function decide() {
   const res=director.decide(choice,note)
   if (res.error) {
     $('#error').textContent='第 '+res.attempts+' 次退回 · '+(invalid?reason(choice.target):res.error)+'　还可提交 '+(3-res.attempts)+' 次'
-    $('#error').animate([{opacity:.25,translate:'8px'},{opacity:1,translate:'0'}],{duration:360})
+    warning(choice.target)
   } else {
     render(director.frame)
-    notice(res.fallback?'第三次非法，按规则定案为「'+label(res.choice)+'」':'本席已定案')
+    notice(res.fallback?'规则定案　·　第三次非法，本次「'+label(res.choice)+'」':'本席已定案',res.fallback)
   }
 }
 const actions={
   auto:toggleAuto,
   back:()=>{auto=false;advance(-1)},next:()=>{auto=false;advance(1)},
   replay:()=>{if (!panel && !frame.seat?.turn) render(frame,true)},
-  mute:()=>{sound.mute(!voice.muted);controls()},
+  voice:()=>{sound.muteVoice(!voice.muted);controls();notice('人声语音 · '+(voice.muted?'关':'开'))},
+  effects:()=>{sound.muteEffects(!sound.effectsMuted);controls();notice('环境音效 · '+(sound.effectsMuted?'关':'开'))},
+  bright:()=>{
+    const bright=stage.classList.toggle('bright-board')
+    controls()
+    notice('强光白板增强 · '+(bright?'开':'关'))
+  },
+  debug:()=>{if (!stream) openPanel('debug')},
+  playStudio:toggleAuto,
+  pin:()=>{pinned=!pinned;updateTransport()},
   full:()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>notice('当前浏览器未开放全屏')),
-  fold:()=>{bar.hidden=!bar.hidden;$('#unfold').hidden=!bar.hidden},
+  fold:()=>{bar.hidden=!bar.hidden;$('#unfold').hidden=!bar.hidden;updateTransport()},
   reflection:()=>{
     if (btn('reflection').disabled) return
     showReflections=!showReflections
@@ -510,7 +675,7 @@ const actions={
   },
   view:()=>{
     if (btn('view').disabled) return
-    closeSheet()
+    if (panel!=='debug') closeSheet(true)
     if (frame.seat) privateSeat=!privateSeat
     else god=!god
     // 只续播同一段公开发言。切换视角时立即清空旧视角的文字、席位反馈和音效。
@@ -518,12 +683,19 @@ const actions={
     const position=voice.currentTime
     render(frame,false,true)
     if (view.audio) {
-      if (position>0) voice.currentTime=position
+      if (position>0) {
+        clip.position=position
+        const index=view.cues?.findLastIndex(c=>c[0]<=position)
+        if (index>=0) {
+          part=index
+          publicLine(parts[index],index)
+        }
+      }
       if (resume || auto) playVoice()
     }
     notice(frame.seat?(privateSeat?'本席私屏 · 请勿共屏':'共屏 · 仅公开信息'):god?'上帝透视':'学生盲猜')
   },
-  setup:()=>{if (!stream) openPanel('setup')},log:()=>openPanel('log'),matrix:()=>openPanel('log',1),close:closeSheet,
+  setup:()=>{if (!stream) openPanel('setup')},log:()=>openPanel('log'),matrix:()=>openPanel('log',1),close:()=>closeSheet(),
   own:()=>openPanel('profile',view.seat.id),
   start:()=>{
     if (stream || validate(draft).errors.length) return
@@ -546,34 +718,44 @@ const actions={
   },
   scenes:()=>{if(!stream) openPanel('scenes')},send:decide
 }
-const keys={ArrowLeft:'back',ArrowRight:'next',' ':'auto',r:'replay',m:'mute',s:'setup',l:'log',h:'human',g:'view',i:'reflection',f:'full',Tab:'scenes'}
+const keys={ArrowLeft:'back',ArrowRight:'next',' ':'auto',r:'replay',m:'effects',v:'voice',d:'debug',b:'bright',s:'setup',l:'log',h:'human',g:'view',i:'reflection',f:'full',Tab:'scenes'}
 document.addEventListener('keydown',e=>{
   if (e.key==='Escape') {closeSheet();document.activeElement.blur();return}
-  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || /INPUT|TEXTAREA/.test(e.target.tagName)) return
+  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
+  if (/INPUT|TEXTAREA/.test(e.target.tagName) && (e.target.type!=='range' || e.key.startsWith('Arrow'))) return
   if (e.key==='Tab' && (panel || frame.seat?.turn || stream)) return
   if (e.key==='Enter' && e.target.id==='surface') return actions.replay()
   const action=keys[e.key.length===1?e.key.toLowerCase():e.key]
   if (action && frame) {
     e.preventDefault()
-    if (!e.repeat) {revealControls();actions[action]()}
+    if (!e.repeat) {revealControls();invoke(action)}
   }
 })
+function invoke(name) {
+  actions[name]()
+  if (['reflection','view','voice','effects','bright','pin','fold'].includes(name)) sound.touch()
+}
 stage.addEventListener('click',e=>{
   const b=e.target.closest('button')
-  if (b?.dataset.do && frame) actions[b.dataset.do]()
+  if (b?.dataset.speed) changeSpeed(+b.dataset.speed)
+  else if (b?.dataset.mark) {seekStep(+b.dataset.mark);sound.touch()}
+  else if (b?.dataset.do && frame) invoke(b.dataset.do)
   else if (!b && panel && !e.target.closest('#sheet')) closeSheet()
 })
 if (stream) {
   god=false
-  for(const action of ['setup','scenes','back','next','auto']) btn(action).hidden=true
+  for(const action of ['setup','scenes','debug','back','next','auto']) btn(action).hidden=true
   send=connect(stream,f=>{
     pending=false
-    if (frame?.game!==f.game || frame?.seat?.id!==f.seat?.id) {
+    if (frame?.game!==f.game || frame?.seat?.id!==f.seat?.id || (frame?.observer && !f.observer)) {
       god=false
-      closeSheet()
+      if (frame) closeSheet(true)
       privateSeat=false
     }
     render(f,true,!!f.seat || !f.observer)
     if (panel) refreshPanel()
   },notice)
-} else jump(scenes.findIndex(([name])=>name.startsWith('平票对决')),false)
+} else {
+  jump(scenes.findIndex(([name])=>name.startsWith('平票对决')),false)
+  if (query.get('debug')==='1') openPanel('debug')
+}

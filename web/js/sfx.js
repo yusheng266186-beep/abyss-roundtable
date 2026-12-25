@@ -3,18 +3,23 @@ export const flipTime=i=>1.05+i*.34
 export const finaleTime=n=>flipTime(n-1)+.84
 
 export function soundStage(voice) {
-  let ctx,main,bus,noise,analyser,signal,muted=false
+  let ctx,main,speech,bus,noise,analyser,signal,muted=false
   function unlock() {
     if (!window.AudioContext) return
     if (!ctx) {
       ctx=new AudioContext()
       main=ctx.createGain()
       main.gain.value=muted?0:.68
-      main.connect(ctx.createDynamicsCompressor()).connect(ctx.destination)
+      const output=ctx.createDynamicsCompressor()
+      output.connect(ctx.destination)
+      main.connect(output)
+      speech=ctx.createGain()
+      speech.gain.value=voice.muted?0:.68
+      speech.connect(output)
       analyser=ctx.createAnalyser()
       analyser.fftSize=256
       signal=new Uint8Array(analyser.frequencyBinCount)
-      ctx.createMediaElementSource(voice).connect(analyser).connect(main)
+      ctx.createMediaElementSource(voice).connect(analyser).connect(speech)
       noise=ctx.createBuffer(1,ctx.sampleRate*3,ctx.sampleRate)
       const data=noise.getChannelData(0)
       for (let i=0;i<data.length;i++) data[i]=Math.random()*2-1
@@ -22,16 +27,33 @@ export function soundStage(voice) {
     if (ctx.state==='suspended') ctx.resume()
   }
   function level() {
-    if (!analyser || voice.paused) return 0
+    if (!analyser || voice.paused || voice.muted) return 0
     analyser.getByteFrequencyData(signal)
     let sum=0
     for(let i=1;i<20;i++) sum+=signal[i]
     return sum/3200
   }
-  function mute(value) {
-    muted=value
+  function muteVoice(value) {
     voice.muted=value
+    if (speech) speech.gain.value=value?0:.68
+  }
+  function muteEffects(value) {
+    muted=value
+    if (value) stop()
     if (main) main.gain.value=value?0:.68
+  }
+  // 微声直接走环境轨，不打断本幕动作。
+  function touch(error=false) {
+    if (!ctx || muted) return
+    const t=ctx.currentTime, osc=ctx.createOscillator(), gain=ctx.createGain()
+    osc.frequency.setValueAtTime(error?185:610,t)
+    osc.frequency.exponentialRampToValueAtTime(error?87:825,t+.12)
+    gain.gain.setValueAtTime(0,t)
+    gain.gain.linearRampToValueAtTime(error?.108:.039,t+.014)
+    gain.gain.exponentialRampToValueAtTime(.0001,t+(error?.52:.24))
+    osc.connect(gain).connect(main)
+    osc.start(t)
+    osc.stop(t+.54)
   }
   function stop() {
     if (bus) bus.disconnect()
@@ -112,5 +134,5 @@ export function soundStage(voice) {
         chime(220,finaleTime(f.config.n))
     }
   }
-  return {unlock,level,play,stop,mute}
+  return {unlock,level,play,stop,touch,muteVoice,muteEffects,get effectsMuted(){return muted}}
 }

@@ -194,7 +194,8 @@ export function connect(stream,onFrame,onStatus) {
   source.onerror=()=>onStatus('等待裁判重连')
   source.onmessage=event=>{
     const frame=JSON.parse(event.data)
-    if ((frame.v??frame.version)!==2 || (frame.game===current?.game && frame.seq<=current.seq)) return
+    if ((frame.v??frame.version)!==2 || !Number.isSafeInteger(frame.seq) || frame.seq<1) return
+    if (frame.game===current?.game && frame.seq<=current.seq) return
     current=frame
     onFrame(frame)
   }
@@ -223,10 +224,11 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
   if (errors.length) throw Error(errors.join('，'))
   const {n}=config
   const {roles,game,queue}=deal
-  const s={config,day:1,alive:ids(n),heal:true,poison:true,badge:0,stage:[],order:[],queue}
+  const history=[]
+  const s={config,day:1,alive:ids(n),heal:true,poison:true,badge:0,stage:[],order:[],queue,history,checks:[]}
   const thoughts=[]
   let direction=deal.direction
-  let seq=0, first, quiet=0, night=false, ballots=[],history=[],records=[],recap=[]
+  let seq=0, first, quiet=0, night=false, ballots=[],records=[],recap=[]
   const own = id=>human===id
   const remember = text=>records.push('第 '+s.day+' 轮 · '+text)
   const prefix = ()=> '第 '+s.day+(night?' 夜':' 天')
@@ -347,6 +349,7 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
     const line=gone.length?numbers(gone)+(morning?'出局。':'被放逐。'):morning?'平安夜。':'平安日。'
     const title=morning?'黎明':'放逐'
     if (gone.length) quiet=0
+    else if (!morning && s.alive.length===s.start) quiet++
     publish(title,line,null,null,{gone})
     if (!morning && gone.length) recap.push(prefix()+' · '+line)
     yield frame(phase,prefix()+' · '+title,line,{gone})
@@ -364,9 +367,6 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
         recap.push(prefix()+' · '+text)
         yield frame('shot',prefix()+' · 猎人',text,{shot:[id,target],gone:[target]})
       }
-    }
-    if (!morning) {
-      quiet=s.alive.length===s.start?quiet+1:0
     }
     const result=verdict(roles,s.alive,goal,quiet)
     if (result) {
@@ -417,6 +417,7 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
       let line=label(choice)
       if (kind==='guard') s.guard=target
       if (kind==='check' && target) {
+        s.checks.push({id,target,day:s.day,result:roles[target]==='狼人'?'查杀':'金水'})
         line+='，'+(roles[target]==='狼人'?'狼人':'好人')
         if (own(id)) remember(line)
       }
