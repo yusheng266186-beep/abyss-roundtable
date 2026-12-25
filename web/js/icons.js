@@ -60,3 +60,14 @@ export function bottles(potions) {
       icon(full?name:state)+'<span>'+state+'</span></span>'
   }).join('')
 }
+
+// 外圈二十四道刻纹与内圈日月分层，存活弧只显示已公告的席数。
+export function astrolabe(day,dark,alive,n) {
+  const face=dark?marks.轮次:marks.bright
+  return '<span class="cycle"><svg viewBox="0 0 40 40" aria-hidden="true">'+
+    '<circle cx="20" cy="20" r="18.8"/><circle class="dial" cx="20" cy="20" r="16" pathLength="96" stroke-dasharray="1 3"/>'+
+    '<path transform="translate(8 8)" d="'+face+'"/></svg>第 '+day+(dark?' 夜':' 天')+'</span>'+
+    '<span class="alive"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="16"/>'+
+    '<circle cx="20" cy="20" r="16" pathLength="100" stroke-dasharray="'+alive*100/n+' 100" transform="rotate(-90 20 20)"/>'+
+    '<path transform="translate(8 8)" d="'+marks.在场+'"/></svg>存活 '+alive+'/'+n+'</span>'
+}

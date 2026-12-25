@@ -5,6 +5,8 @@ const assert=require('node:assert/strict')
 
 withPage(async page=>{
   const {scenes,highlight}=await import('../js/mock-director.js')
+  const {layout}=await import('../js/stage.js')
+  const manifest=require('../assets/art/manifest.json')
   const errors=[]
   page.setDefaultTimeout(6000)
   page.on('pageerror',e=>errors.push(e.message))
@@ -13,7 +15,35 @@ withPage(async page=>{
   // 从上传的图片追踪实际绘制的纹理，避免把透明度归零误判成停止绘制。
   await page.addInitScript(()=>{
     const gl=WebGL2RenderingContext.prototype
-    const {bindTexture,texImage2D,drawArrays,clear}=gl
+    const {bindTexture,texImage2D,drawArrays,clear,uniform1f,uniform4f,getUniformLocation}=gl
+    const keys=new WeakMap(),state={}
+    window.seenPoses=new Set()
+    window.decoded=new Set()
+    gl.getUniformLocation=function(program,key) {
+      const loc=getUniformLocation.call(this,program,key)
+      if (loc) keys.set(loc,key)
+      return loc
+    }
+    gl.uniform1f=function(loc,value) {
+      state[keys.get(loc)]=value
+      return uniform1f.call(this,loc,value)
+    }
+    gl.uniform4f=function(loc,...args) {
+      state[keys.get(loc)]=args
+      return uniform4f.call(this,loc,...args)
+    }
+    const decode=Image.prototype.decode
+    Image.prototype.decode=async function() {
+      await decode.call(this)
+      window.decoded.add(this.src.split('/').pop())
+    }
+    const pan=AudioContext.prototype.createStereoPanner
+    window.panners=[]
+    AudioContext.prototype.createStereoPanner=function() {
+      const node=pan.call(this)
+      window.panners.push(node)
+      return node
+    }
     const names=new WeakMap()
     let bound
     gl.bindTexture=function(target,texture) {
@@ -27,10 +57,17 @@ withPage(async page=>{
     }
     gl.clear=function(mask) {
       window.drawn=[]
+      window.sprites=[]
       return clear.call(this,mask)
     }
     gl.drawArrays=function(...args) {
-      if (names.has(bound)) window.drawn.push(names.get(bound))
+      const name=names.get(bound)
+      if (name) window.drawn.push(name)
+      if (/^(pose-|coat-|empty)/.test(name)) {
+        if (name.startsWith('pose-') && state.alpha>.99) window.seenPoses.add(name)
+        window.sprites.push({name,...state})
+      }
+      if (!name) window.camera={...state}
       bound=null
       return drawArrays.apply(this,args)
     }
@@ -61,6 +98,7 @@ withPage(async page=>{
   const button=el('[data-do="reflection"]')
   const hidden=async()=>{
     assert.deepEqual(await layers(),[])
+    assert.deepEqual(await page.evaluate(()=>window.drawn.filter(name=>/^pose-(wolf|seer|witch|guard)$/.test(name))),[])
     assert.equal(await button.getAttribute('aria-pressed'),'false')
     assert.equal(await button.isDisabled(),true)
     assert.equal(await el('#chapter .bottle, .plate [data-icon="狼人"]').count(),0)
@@ -71,6 +109,93 @@ withPage(async page=>{
   assert.equal(await el('#lake').getAttribute('data-renderer'),'webgl2')
   assert.equal(await el('.seat').count(),7)
   assert.match(await txt('#below'),/他全说中了/)
+  assert.deepEqual(await page.evaluate(()=>[...window.decoded].sort()),manifest.map(a=>a.file).sort())
+  // 从绘制时的着色器参数反算双靴，而不是用按钮的位置去验证按钮自身。
+  async function geometry() {
+    const stats=await page.evaluate(async art=>{
+      await new Promise(requestAnimationFrame)
+      const stage=document.querySelector('#stage'),lake=document.querySelector('#lake')
+      const rect=node=>node.getBoundingClientRect()
+      const unit=Math.min(innerWidth/1920,innerHeight/1080)
+      const issues=[]
+      const gl=lake.getContext('webgl2')
+      const sample=new Uint8Array(4)
+      for (const x of [0,lake.width-1]) for (const y of [0,lake.height-1]) {
+        gl.readPixels(x,y,1,1,gl.RGBA,gl.UNSIGNED_BYTE,sample)
+        if (sample[0]+sample[1]+sample[2]===0) issues.push('边角黑像素')
+      }
+      if (gl.getError()!==gl.NO_ERROR) issues.push('图形错误')
+      for (const node of [stage,lake,document.querySelector('#mist')]) {
+        const r=rect(node)
+        if (r.x || r.y || r.width!==innerWidth || r.height!==innerHeight) issues.push(node.id)
+        if (node!==stage && (node.width!==Math.min(Math.round(innerWidth*devicePixelRatio),3840) ||
+            node.height!==Math.min(Math.round(innerHeight*devicePixelRatio),2160))) issues.push('像素 '+node.id)
+      }
+      const bar=[...document.querySelectorAll('#bar button:not([hidden])')].map(rect)
+      if (bar.some((r,i)=>r.left<0 || r.right>innerWidth || r.bottom>innerHeight || r.top>=bar[0].bottom ||
+          r.bottom<=bar[0].top || (i && r.left<bar[i-1].right-.01))) issues.push('底栏')
+      const seats=[...document.querySelectorAll('.seat')]
+      for (const selector of ['.plate','b']) {
+        const boxes=seats.map(s=>rect(s.querySelector(selector)))
+        if (boxes.some((r,i)=>r.left<0 || r.right>innerWidth || (i && r.left<boxes[i-1].right))) issues.push(selector)
+      }
+      const summary=rect(document.querySelector('#summary')),surface=rect(document.querySelector('#surface'))
+      if (summary.right>surface.left || surface.right>innerWidth) issues.push('台词')
+      for (const {name,seed,mirror,bounds:[x,y,w,h]} of window.sprites) {
+        const meta=art.find(a=>a.file===name+'.webp')
+        const foot=(x+(.08+(mirror?1-meta.anchorX:meta.anchorX))*w/1.16)*unit
+        const seat=seats[seed-1],r=rect(seat)
+        if (Math.abs(foot-r.x-r.width/2)>.1 || y!==0 || Math.abs(w/1.16/h-meta.width/meta.height)>.001) issues.push(name)
+        if (document.elementFromPoint(foot,innerHeight*552/1080-12*unit)?.closest('.seat')!==seat) issues.push('命中 '+seed)
+        const header=r.x+r.width/2<innerWidth/2?summary:surface
+        if (header.bottom>r.top) issues.push('标题与席号 '+seed)
+      }
+      return {issues,zoom:window.camera.zoom,dimensions:lake.width+'×'+lake.height,sample:lake.dataset.sample}
+    },manifest)
+    assert.deepEqual(stats.issues,[],JSON.stringify(stats))
+    return stats
+  }
+  await page.waitForFunction(()=>window.camera.zoom>=1.03)
+  for (const [width,height] of [[393,852],[1024,1024],[1280,720],[1440,900],[2520,1080],[2560,1600],[3840,2160],[1920,1080]]) {
+    await page.setViewportSize({width,height})
+    await page.waitForFunction(()=>document.getElementById('lake').width===Math.min(3840,Math.round(innerWidth*devicePixelRatio)))
+    const stats=await geometry()
+    assert.ok(stats.zoom>=1.03 && stats.zoom<=1.07)
+    console.log('通过  全视口双画布、单行底栏、双靴与命中区',width+'×'+height,'画布',stats.dimensions,'湖面采样',stats.sample)
+  }
+  // 浏览器不提供驱动信息时覆盖原生采样路径。这里仍使用本机实际的光栅器。
+  if (process.argv.includes('--native')) {
+    const session=await page.context().newCDPSession(page)
+    await session.send('Emulation.setDeviceMetricsOverride',{width:1920,height:1080,deviceScaleFactor:2,mobile:false})
+    await page.addInitScript(()=>{
+      const gl=WebGL2RenderingContext.prototype,get=gl.getExtension
+      gl.getExtension=function(name) {
+        return name==='WEBGL_debug_renderer_info'?null:get.call(this,name)
+      }
+      const viewport=gl.viewport
+      gl.viewport=function(x,y,w,h) {
+        window.fullSurface=w+'×'+h
+        return viewport.call(this,x,y,w,h)
+      }
+    })
+    await page.reload()
+    await page.waitForFunction(()=>window.camera?.zoom>=1.03)
+    const {sample,dimensions}=await geometry()
+    assert.equal(sample,'3840×2160')
+    assert.equal(dimensions,sample)
+    assert.equal(await page.evaluate(()=>window.fullSurface),sample)
+    check()
+    console.log('通过  驱动信息不可用时，双倍像素密度全分辨率合成、四角非黑与锚点校验',sample)
+    return
+  }
+  for (const id of [1,2,3,4,5,6,7]) {
+    const x=await el('.seat[data-id="'+id+'"]').evaluate(b=>b.getBoundingClientRect().left+b.getBoundingClientRect().width/2)
+    await page.mouse.click(x,526)
+    assert.match(await txt('#sheet h2'),new RegExp('^'+id+' 号'))
+    await page.keyboard.press('Escape')
+  }
+  check()
+  console.log('通过  推镜下逐席点击打开对应档案')
   if (process.argv.includes('--fps')) {
     await page.waitForTimeout(4000)
     const samples=await page.evaluate(async()=>{
@@ -98,7 +223,7 @@ withPage(async page=>{
           }
           requestAnimationFrame(sample)
         })
-        rows.push([name,lake.width+'×'+lake.height,fps(steps),fps(steps.filter(t=>t-steps[0]>=1200))])
+        rows.push([name,lake.dataset.sample,fps(steps),fps(steps.filter(t=>t-steps[0]>=1200))])
       }
       return {renderer,rows}
     })
@@ -191,15 +316,17 @@ withPage(async page=>{
     await scene(i)
     const f=highlight(i).frame
     assert.equal(await effect(),f.observer?.fx || f.fx || f.phase,scenes[i][0])
-    await page.waitForTimeout(i===6?1300:i===4?1170:480)
+    await page.waitForTimeout(i===6?1300:i===4?1170:720)
     check()
     seen.push(scenes[i][0])
     const art={1:'wolf',2:'wolf',3:'guard',4:'witch',5:'seer',6:'seer',7:'witch',8:'witch',10:'witch',21:'hunter'}[i]
     if (art) assert.equal((await layers()).at(-1),art,scenes[i][0])
     if (i===1 || i===2) assert.deepEqual(await layers(),['wolf','wolf'])
+    if (i!==22 && i<24) await geometry()
     if (i===3 || i===23) {
       const coats=await page.evaluate(()=>window.drawn.filter(n=>n.startsWith('coat-')))
-      assert.equal(new Set(coats).size,8)
+      assert.equal(new Set(coats).size,i===3?7:8)
+      if (i===3) assert.ok(await page.evaluate(()=>window.drawn.includes('pose-guard')))
     }
     if (i===2) {
       await control('view')
@@ -227,6 +354,19 @@ withPage(async page=>{
       assert.equal(await el('#voice').evaluate(v=>v.muted),false)
       assert.equal(await el('[data-do=effects]').getAttribute('aria-pressed'),'false')
       await control('effects')
+    }
+    if (i===10) {
+      await control('back')
+      await page.waitForFunction(()=>window.sprites.some(s=>s.name==='pose-speak-scarlet' && s.alpha>.02 && s.alpha<.98))
+      await geometry()
+      await page.waitForFunction(()=>window.seenPoses.has('pose-speak-scarlet'))
+    }
+    if (i===20) {
+      await control('next')
+      await page.waitForFunction(()=>window.seenPoses.has('pose-last'))
+      await geometry()
+      await control('next')
+      await page.waitForFunction(()=>window.sprites.some(s=>s.name==='empty' && s.seed===3 && s.alpha>.99))
     }
     if (i===19) assert.match(await txt('#scores'),/2号改投3号/)
     if (i===22) {
@@ -260,6 +400,11 @@ withPage(async page=>{
       assert.equal(await txt('.declaration h2'),f.result)
     }
   }
+  assert.deepEqual(await page.evaluate(()=>[...window.seenPoses].sort()),
+    manifest.filter(a=>a.file.startsWith('pose-')).map(a=>a.file.split('.')[0]).sort())
+  const pans=await page.evaluate(()=>window.panners.map(p=>p.pan.value))
+  assert.ok(pans.some(x=>x<-.4) && pans.some(x=>x>.4) && pans.every(x=>Math.abs(x)<=.72))
+  console.log('通过  清单全部解码、九种姿态实际绘制、双侧席位声像')
   console.log('通过  六种倒影实际绘制、双狼同幕、八种背影、盲猜与真人共屏/私屏零身份纹理绘制')
   console.log('通过  '+seen.length+' 个场景逐一点击、语音翻句、静音、改票、真人点选与三次纠错、三种终局')
   await page.waitForFunction(()=>Number(getComputedStyle(document.querySelector('#report')).opacity)>.95)
@@ -400,7 +545,7 @@ withPage(async page=>{
   assert.equal(changes[0],changes[1])
   assert.ok(changes[2]<changes[0])
   await page.waitForTimeout(850)
-  assert.ok(await el('#seats [data-id="5"]').evaluate(b=>Math.abs(parseFloat(b.style.left)-724)<1))
+  assert.ok(Math.abs(await el('#seats [data-id="5"]').evaluate(b=>parseFloat(b.style.left))-layout(12)[4])<1)
   await page.keyboard.press('Escape')
   check()
   console.log('通过  调试直开、八局首夜与终局、拖动和节点、停靠与三档倍速、六身份试映、隔离审计')

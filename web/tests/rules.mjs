@@ -3,7 +3,9 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {simulations,story,annotate} from '../js/sim-scenarios.js'
 import {timeline,audit} from '../js/debug-studio.js'
-import {soundStage} from '../js/sfx.js'
+import {readFileSync} from 'node:fs'
+import {poseFor,cameraGoal,layout,viewport,spriteBounds} from '../js/stage.js'
+import {soundStage,seatPan} from '../js/sfx.js'
 import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,ACTIONS,match} from '../js/protocol.js'
 import {Director,scenes,examples,highlight} from '../js/mock-director.js'
 
@@ -463,4 +465,99 @@ test('裁判同源限制、序号丢弃、版本兼容与换局',t=>{
   emit({game:'甲',v:3,seq:6})
   emit({game:'乙',v:2,version:2,seq:1})
   assert.deepEqual(seen,[['甲',1],['甲',5],['乙',1]])
+})
+
+test('九姿态按行动者和公开轮次分配，竞选、点名、警徽及双人对峙朝向正确',()=>{
+  const seen=new Set()
+  for (const [mode] of simulations) {
+    for (const frame of new Director(mode).frames) {
+      const view=project(frame,true)
+      const actors=ids(view.config.n).filter(id=>poseFor(view,id).active)
+      for (const id of actors) seen.add(poseFor(view,id).asset)
+      if (view.phase==='night') {
+        const pose={plot:'wolf',knife:'wolf',inspect:'seer',save:'witch',clash:'witch',poison:'witch',guard:'guard'}[view.fx]
+        if (!pose) {assert.deepEqual(actors,[]);continue}
+        assert.deepEqual(new Set(actors),new Set(view.pack || [view.source]))
+        for (const id of actors) {
+          assert.equal(poseFor(view,id).asset,'pose-'+pose)
+          if (view.target && view.target!==id) assert.equal(poseFor(view,id).mirror,Number(id>view.target))
+        }
+      } else {
+        for (const id of ids(view.config.n)) assert.deepEqual(poseFor(view,id),poseFor(project(frame),id))
+        if (view.phase==='pk' || view.phase==='focus') {
+          const tied=view.pair || view.ballots.at(-1).leaders
+          assert.deepEqual(new Set(actors),new Set(tied))
+          for (const id of tied) assert.equal(poseFor(view,id).asset,'pose-duel')
+          if (tied.length===2) assert.deepEqual(actors.map(id=>poseFor(view,id).mirror),[0,1])
+        }
+        if (view.phase==='shot') {
+          const [id,target]=view.shot
+          assert.ok(!view.alive.includes(id))
+          assert.deepEqual(poseFor(view,id),{asset:'pose-hunter',active:true,mirror:Number(id>target)})
+        }
+        if (view.phase==='last') {
+          assert.ok(!view.alive.includes(view.speaker))
+          assert.equal(poseFor(view,view.speaker).asset,'pose-last')
+        }
+        if (view.phase==='waiting' || view.phase==='reveal') assert.deepEqual(actors,[])
+      }
+    }
+  }
+  assert.deepEqual(seen,new Set(['speak-noir','speak-scarlet','duel','last','wolf','witch','seer','guard','hunter'].map(k=>'pose-'+k)))
+  const f={...project(highlight(10).frame),phase:'campaign',speaker:2,links:[{from:2,to:1,cue:1}]}
+  assert.deepEqual(poseFor(f,2),{asset:'pose-speak-noir',active:true,mirror:0})
+  assert.equal(poseFor(f,2,1).mirror,1)
+  assert.equal(poseFor({...f,badge:2},2).asset,'pose-speak-scarlet')
+  assert.equal(poseFor({...f,speaker:3},3).asset,'pose-speak-scarlet')
+})
+
+test('盲猜、真人共屏与私屏整夜只站立或空衣，伪造私密字段也无法触发动作与跟焦',()=>{
+  for (const i of [1,2,3,4,5,6,7,8]) {
+    const frame=highlight(i).frame
+    const forged={...frame,...frame.observer,reflectionSeat:frame.observer.speaker,shot:[3,4]}
+    const human={...forged,human:2,seat:{id:2,role:'狼人'}}
+    for (const f of [project(forged),project(human,true),project(human,true,true),project(human,false,true),
+      project({...forged,human:1},true),project(forged,true,true)]) {
+      assert.equal(f.fx,'night')
+      for (const id of ids(f.config.n)) {
+        const pose=poseFor(f,id)
+        assert.equal(pose.active,false)
+        assert.match(pose.asset,f.alive.includes(id)?/^coat-[1-8]$/:/^empty$/)
+        assert.equal(pose.mirror,0)
+      }
+      assert.deepEqual(cameraGoal(f,layout(f.config.n),1920),{zoom:1,pan:0})
+    }
+  }
+})
+
+test('双靴锚点与原图比在镜像、不同倍率下不变，物理像素双轴封顶，声像随席位从左到右',()=>{
+  const manifest=JSON.parse(readFileSync(new URL('../assets/art/manifest.json',import.meta.url)))
+  assert.equal(manifest.length,26)
+  for (const asset of manifest) for (const mirror of [0,1]) for (const height of [87,168,211.6]) {
+    const {x,w,h}=spriteBounds(asset,317,height,mirror)
+    assert.ok(Math.abs(x+w*(mirror?1-asset.anchorX:asset.anchorX)-317)<1e-9)
+    assert.ok(Math.abs(w/h-asset.width/asset.height)<1e-9)
+  }
+  assert.deepEqual(viewport(1440,900,2).pixels,[2880,1800])
+  assert.deepEqual(viewport(2560,1080,2).pixels,[3840,2160])
+  assert.deepEqual(viewport(2160,800,2).pixels,[3840,1600])
+  assert.deepEqual(viewport(1000,1600,2).pixels,[2000,2160])
+  for (let n=5;n<=12;n++) {
+    const pan=ids(n).map(id=>seatPan(n,id))
+    assert.ok(pan.every((v,i)=>Math.abs(v)<=.72 && (!i || v>pan[i-1])))
+  }
+})
+
+test('首夜同批死者逐席遗言再退场，后续夜亡和枪下死者直接落为空衣',()=>{
+  const frames=new Director('extra').frames.map(f=>project(f))
+  const start=frames.findIndex(f=>f.phase==='dawn')
+  const [dawn,first,second,shot]=frames.slice(start,start+4)
+  for (const id of dawn.gone) assert.match(poseFor(dawn,id).asset,/^coat-/)
+  assert.equal(poseFor(first,first.speaker).asset,'pose-last')
+  assert.match(poseFor(first,second.speaker).asset,/^coat-/)
+  assert.equal(poseFor(second,first.speaker).asset,'empty')
+  assert.equal(poseFor(second,second.speaker).asset,'pose-last')
+  assert.equal(poseFor(shot,shot.shot[0]).asset,'pose-hunter')
+  assert.equal(poseFor(shot,shot.shot[1]).asset,'empty')
+  assert.equal(poseFor({...dawn,day:2},first.speaker).asset,'empty')
 })

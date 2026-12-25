@@ -143,6 +143,9 @@ const publicEvents = {
   waiting:'waiting',reveal:'reveal',dawn:'dawn',exile:'exile',shot:'shot',
   badge:'badge',end:'finale'
 }
+// 首夜与放逐的直接死者留遗言，枪下死者不再发言。
+export const hasLastWords=(phase,day)=>phase==='exile' || (phase==='dawn' && day===1)
+
 // 夜行取行动源，枪决取开枪者。不能根据目标、发言内容或亮票推断身份。
 function actor(frame,observer) {
   if (frame.phase==='night') return observer.source || observer.speaker
@@ -353,7 +356,7 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
     publish(title,line,null,null,{gone})
     if (!morning && gone.length) recap.push(prefix()+' · '+line)
     yield frame(phase,prefix()+' · '+title,line,{gone})
-    if (gone.length && (!morning || s.day===1)) {
+    if (gone.length && hasLastWords(phase,s.day)) {
       yield* speak('last',around(gone,deal.last.find(id=>gone.includes(id)),direction,n))
     }
     const hunter=deaths.find(d=>roles[d.id]==='猎人' && ['刀死','放逐'].includes(d.cause))

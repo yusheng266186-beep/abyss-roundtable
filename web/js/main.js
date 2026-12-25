@@ -1,8 +1,9 @@
 import {preset,validate,ids,numbers,project,isSpeech,label,connect,totals} from './protocol.js'
 import {studio,transport,timeline,updateStudio} from './debug-studio.js'
 import {Director,scenes,highlight} from './mock-director.js'
-import {mountLake,layout,raisedHeight,baseHeight} from './salt-lake-gl.js'
-import {icon,bottles} from './icons.js'
+import {mountLake} from './salt-lake-gl.js'
+import {layout} from './stage.js'
+import {icon,bottles,astrolabe} from './icons.js'
 import {soundStage,flipTime} from './sfx.js'
 import {safe,changes,profile,logPanel,highlights,setupPanel,validText,report,ceremony,finalDelay} from './panels.js'
 
@@ -27,12 +28,6 @@ function revealControls() {
   barTimer=setTimeout(()=>bar.classList.remove('shown'),2100)
 }
 for(const b of bar.querySelectorAll('button')) b.innerHTML=icon(b.dataset.do)+b.textContent
-function fit() {
-  const scale=Math.min(innerWidth/1920,innerHeight/1080)
-  stage.style.transform='scale('+scale+') translate(-50%,-50%)'
-}
-fit()
-addEventListener('resize',fit)
 function notice(message,ruling=false) {
   $('#notice').classList.toggle('ruling',ruling)
   $('#notice').textContent=message
@@ -56,6 +51,8 @@ export function pages(text) {
   return parts
 }
 const ruler=document.createElement('canvas').getContext('2d')
+const soundRibbon='<i class="ribbon" aria-hidden="true">'+Array.from({length:23},(_,i)=>
+  '<i style="height:'+(18+Math.round(80*Math.sin(i*.68)**2*Math.sin(i*Math.PI/22)))+'%;animation-delay:-'+i*.14+'s"></i>').join('')+'</i>'
 function caption(box,eyebrow,text,detail='') {
   if (!text) {box.replaceChildren();return}
   const lower=box.id==='below'
@@ -70,7 +67,7 @@ function caption(box,eyebrow,text,detail='') {
   part.className='caption'
   part.dataset.text=text
   const chars=Array.from(text)
-  const max=lower?135:141
+  const max=detail?108:lower?136:131
   let lines=[text]
   if (chars.length>14) {
     const mid=chars.length/2
@@ -85,9 +82,9 @@ function caption(box,eyebrow,text,detail='') {
   }
   ruler.font='900 100px '+getComputedStyle(box).fontFamily
   const width=Math.max(...lines.map(x=>ruler.measureText(x).width-x.length*1.5-(/[，。！？]$/.test(x)?44:0)))
-  const size=Math.floor(Math.min(max,lines.length===2?(lower?(detail?57:78):70):max,(lower?906:900)*100/width))
+  const size=Math.floor(Math.min(max,lines.length===2?(lower?(detail?57:77):68):max,(lower?876:852)*100/width))
   const format=x=>/[，。！？]$/.test(x)?safe(x.slice(0,-1))+'<span style="display:inline-block;width:.46em">'+safe(x.slice(-1))+'</span>':safe(x)
-  part.innerHTML='<h2>'+safe(eyebrow)+'</h2><p style="font-size:'+size+'px">'+lines.map(format).join('\n')+'</p>'+
+  part.innerHTML='<h2><span>'+safe(eyebrow)+'</span>'+soundRibbon+'</h2><p style="font-size:'+size/100+'rem">'+lines.map(format).join('\n')+'</p>'+
     (detail?'<small>'+safe(detail)+'</small>':'')
   box.append(part)
 }
@@ -260,17 +257,19 @@ dots.onclick=e=>{
 function standings(f) {
   const results=f.ballots || []
   const goal=validate(f.config).goal
-  const tag=(key,text)=>'<span>'+icon(key)+safe(text)+'</span>'
-  $('#chapter').innerHTML=tag('轮次','第 '+f.day+(f.phase==='night'?' 夜':' 天'))+
-    tag('在场','存活 '+f.alive.length+'/'+f.config.n)+tag(goal,goal)+
+  $('#chapter').innerHTML=astrolabe(f.day,f.phase==='night',f.alive.length,f.config.n)+
+    '<span class="goal">'+icon(goal)+goal+'</span>'+
     (f.quiet?'<strong>'+icon('空轮')+'空轮 '+f.quiet+'/2 · '+(f.quiet===2?'和局':'和局警戒')+'</strong>':'')+
-    (f.potions && f.config.gods.includes('女巫')?bottles(f.potions):'')
+    (f.potions && f.config.gods.includes('女巫')?'<span class="crystals">'+bottles(f.potions)+'</span>':'')
+  $('h1').style.removeProperty('font-size')
   $('h1').textContent=f.title.replace(/^第 \d+ [夜天] · /,'')
   if (f.clash) $('h1').textContent='同守同救 · 奶穿'
   if (f.inspectResult) $('h1').textContent='预言家 · '+f.inspectResult
   const seal=f.inspectResult || {clash:'奶穿',guard:'结界',save:'解药',poison:'毒药',
     shot:'猎人',badge:'警徽',transfer:'警徽',tear:'撕徽',plot:'狼人',knife:'狼人'}[f.fx]
-  if (seal) $('h1').insertAdjacentHTML('beforeend',icon(seal))
+  const emblem=seal || {pk:'改票',last:'遗言',campaign:'警徽',focus:'真人',waiting:'弃票',reveal:'改票',
+    speak:'voice',night:'轮次',dawn:'bright'}[f.phase] || goal
+  $('h1').insertAdjacentHTML('beforeend','<i class="brush"></i>'+icon(emblem))
   let html=''
   for (const b of results) {
     const prefix=results.length>1?(b.kind==='vote'?'初票　':'复票　'):''
@@ -278,8 +277,10 @@ function standings(f) {
   }
   if (results.at(-1)?.changes?.length) html+='<p class="changes">'+icon('改票')+safe(changes(results.at(-1)))+'</p>'
   $('#scores').innerHTML=html
-  for (const line of $('#scores').children) {
-    if (line.scrollWidth>880) line.style.fontSize=parseFloat(getComputedStyle(line).fontSize)*874/line.scrollWidth+'px'
+  $('#scores').classList.toggle('dense',results.length>1)
+  const unit=parseFloat(getComputedStyle(document.documentElement).fontSize)/100
+  for (const line of [$('h1'),...$('#scores').children]) {
+    if (line.scrollWidth>874*unit) line.style.fontSize=parseFloat(getComputedStyle(line).fontSize)*8.65/line.scrollWidth+'rem'
   }
   $('#order').innerHTML=f.phase==='speak'?(f.direction===1?'顺行':'逆行')+'　'+f.order.map(safe).join(' '+icon('next')):''
 }
@@ -293,7 +294,7 @@ function seats(f) {
   for (let i=count;i>n;i--) holder.lastElementChild.remove()
   xs.forEach((x,i)=>{
     const id=i+1,node=holder.children[i],alive=f.alive.includes(id),speaking=id===f.speaker
-    const raised=speaking || f.pair?.includes(id), role=f.roles?.[id]
+    const role=f.roles?.[id]
     const seat=f.config.seats[i],vote=f.phase==='reveal' && f.ballots.at(-1).votes.find(v=>v.id===id)
     const legal=options.filter(c=>c.target===id)
     const tip=legal.length?'点击'+legal.map(c=>actionName[c.action]||c.action).join('或')+' '+id+' 号':
@@ -301,14 +302,14 @@ function seats(f) {
     node.type='button'
     node.dataset.id=id
     node.setAttribute('aria-label',tip+' · '+seat.model)
-    node.className=['seat',!alive?'gone':'',speaking?'speaking':'',legal.length?'legal':'',
+    node.className=['seat',!alive?'gone':'',speaking || f.shot?.[0]===id?'speaking':'',legal.length?'legal':'',
       f.gone?.includes(id)?'dying':'',f.badge===id?'sheriff':''].join(' ')
-    node.style.left=x+'px'
     node.style.opacity=''
-    node.style.width=Math.min(214,1690/(n-1))+'px'
-    node.style.setProperty('--num',552-(raised?raisedHeight(n):baseHeight(n,i))-71+'px')
-    node.style.setProperty('--label',n>=10?'44px':'53px')
-    const mark=speaking?id+'号'+(f.phase==='last'?'遗言':f.phase==='night'?'行动':'发言'):id
+    const gap=Math.min(x-(xs[i-1]??0),(xs[i+1]??1920)-x)
+    node.style.width=Math.min(222,gap*.99)/100+'rem'
+    const space=Math.min(gap+18,(Math.min(x,1920-x)-52)*2)
+    node.style.setProperty('--label',Math.min(52,space/(id>9?5:4))/100+'rem')
+    const mark=f.shot?.[0]===id?id+'号开枪':speaking?id+'号'+(f.phase==='last'?'遗言':f.phase==='night'?'行动':'发言'):id
     const status=[f.badge===id?icon('警徽')+'警长':'',(f.human || f.seat?.id)===id?icon('真人')+'真人':'',
       !alive?icon(f.phase==='last' && speaking?'遗言':'离场')+'出局':''].filter(Boolean).join(' · ')
     const changed=vote && f.ballots.at(-1).changes?.some(v=>v.id===id)
@@ -319,16 +320,21 @@ function seats(f) {
       (role?'<span style="animation-delay:'+delay+'s" class="role '+(role==='狼人'?'wolf':role==='平民'?'':'god')+'">'+icon(role)+safe(role)+'</span>':
         f.phase==='reveal'?'<span class="state">'+state+'</span>':'')+'<span class="tip">'+safe(tip)+'</span>'
   })
-  // 先批量量字再落样式，避免切席时反复触发布局。
-  const plates=[...holder.querySelectorAll('.plate')]
-  const widths=plates.map(p=>p.offsetWidth)
-  const available=xs[1]-xs[0]-13
+  // 按席间净宽缩放过长的模型名与附注，保留两端推镜余量。
+  const plates=[...holder.querySelectorAll('.plate,.plate small,.state,.role,.tip')]
+  const unit=parseFloat(getComputedStyle(document.documentElement).fontSize)/100
+  const sizes=plates.map(p=>[p.offsetWidth,parseFloat(getComputedStyle(p).fontSize)])
   plates.forEach((p,i)=>{
-    if (widths[i]>available) p.style.fontSize=22*available/widths[i]+'px'
+    const id=Number(p.closest('button').dataset.id),x=xs[id-1]
+    const available=Math.min((xs[id]??Infinity)-x-12,x-(xs[id-2]??-Infinity)-12,
+      (Math.min(x,1920-x)-(n>9?47:62))*2)
+    const [width,size]=sizes[i]
+    if (width>available*unit) p.style.fontSize=size*available/(width*100)+'rem'
   })
 }
 function visual(f,reset=false) {
   stage.classList.toggle('night',f.phase==='night')
+  sound.ambience(f.phase==='night')
   stage.classList.toggle('ending',!!f.result)
   stage.classList.toggle('blood',f.result==='狼人胜')
   stage.dataset.fx=f.fx || f.phase
@@ -339,12 +345,9 @@ function visual(f,reset=false) {
   $('#report').innerHTML=report(f,stream)
   $('#report').scrollTop=0
   $('#report').style.animationDelay=f.result?finalDelay(f):'0s'
-  for (const a of stage.getAnimations()) a.cancel()
   if (f.result) {
     for (const a of $('#report').getAnimations()) a.startTime=document.timeline.currentTime
   }
-  if (f.shot) stage.animate([{translate:'0 0'},{translate:'-6px 3px'},{translate:'5px -2px'},{translate:'-2px 1px'},{translate:'0 0'}],
-    {duration:300,delay:490})
 }
 function render(next,speak=false,reset=false) {
   stop()

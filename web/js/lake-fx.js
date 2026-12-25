@@ -1,7 +1,7 @@
-// 与镜面着色器共用 1920 × 1080 世界坐标。所有粒子由事件年龄采样，跳幕不留残影。
+// 天象连续流动，动作粒子按事件年龄采样。与镜面共用同一水线与镜头。
 import {flipTime} from './sfx.js'
 
-const Y=552, TAU=Math.PI*2
+const TAU=Math.PI*2
 const red='#ed3527', gold='#ffcf7e', ice='#abefff', jade='#6fffd2', violet='#b566ee', pearl='#fff6de'
 const sat=t=>Math.min(1,Math.max(0,t))
 const rnd=i=>Math.abs(Math.sin(i*985.36+4.9)*5743.86)%1
@@ -10,14 +10,11 @@ const colors=new Map()
 export function paintLake(c,f,v,xs,ui) {
   const {time:t,age:a}=v, x=id=>xs[id-1], p=x(f.target), actor=x(f.speaker), fx=f.fx
   const pulse=.68+.27*Math.sin(t*3.6)
-  // 光弦与常驻水线只更新岸边区域，跨幕时再清除整个特效层。
-  if (ui.lastFrame!==f || ['guard','clash','badge','finale'].includes(fx)) c.clearRect(0,0,1920,1080)
-  else if (fx==='inspect') {
-    // 星瞳光束只覆盖被验席，横向仅需更新脚下光晕和鼠标涟漪。
-    c.clearRect(p-170,0,340,852)
-    c.clearRect(0,Y-55,1920,238)
-  } else c.clearRect(0,210,1920,555)
-  ui.lastFrame=f
+  const {w:W,h:H,y:Y,zoom,pan}=v
+  const sx=c.canvas.width/W,sy=c.canvas.height/H
+  c.resetTransform()
+  c.clearRect(0,0,c.canvas.width,c.canvas.height)
+  c.setTransform(sx*zoom,0,0,sy*zoom,sx*(W/2*(1-zoom)+pan),sy*Y*(1-zoom))
   function glow(cx,y,w,h,col,alpha) {
     if (alpha<=0) return
     if (!colors.has(col)) {
@@ -77,10 +74,10 @@ export function paintLake(c,f,v,xs,ui) {
     }
   }
   // 弧线的亮头和余辉按相同二次曲线取样。揭票使用统一的起止时刻。
-  function arc(from,to,height,col,age,weight=1,offset=0,hold=false) {
+  function arc(from,to,height,col,age,weight=1,offset=0,hold=false,shoulder=0) {
     const u=sat(age), tail=hold?0:sat(age-1.1)
     if (age<0 || tail>=1) return
-    const pos=k=>[from+(to-from)*k,Y-4-height*4*k*(1-k)+offset]
+    const pos=k=>[from+(to-from)*k,Y-4-height*4*k*(1-k)+offset-shoulder*(1-k)]
     c.beginPath()
     c.moveTo(...pos(tail))
     for(let j=1;j<=34;j++) c.lineTo(...pos(tail+(u-tail)*j/34))
@@ -97,6 +94,50 @@ export function paintLake(c,f,v,xs,ui) {
     }
   }
 
+  // 每颗微尘有固定的深度、速度和相位，切幕不会重置风场。
+  const sunrise=v.finale===1?v.closing:0, blood=v.finale===-1?v.closing:0
+  const stars=v.night*(1-v.closing*Number(!!v.finale))
+  const count=Math.ceil(W*H/12700)
+  for (let i=0;i<count;i++) {
+    const depth=rnd(i+91),seed=rnd(i),x0=rnd(i+34)
+    if (stars>.005) {
+      const x=x0*W,y=seed*Y*.78
+      const flicker=stars*(.58+.34*Math.sin(t*(.5+depth)+i))
+      dot(x,y,.8+depth*1.65,pearl,flicker)
+      if (i%9===0) glow(x,y,5,5,ice,flicker*.55)
+    }
+    if (stars>.995) continue
+    const u=(x0+t*(.002+depth*.006))%1
+    const k=(seed+t*(.008+.014*depth))%1
+    const attenuation=(1-stars)*Math.sin(k*Math.PI)*Math.sin(u*Math.PI)
+    const x=W*u+5*Math.sin(t*.5+i),y=k*(Y+68)
+    const size=.75+depth*2.4
+    dot(x,y,size,sunrise?gold:pearl,attenuation*(.46+sunrise*.44)*(1-blood))
+    if (sunrise && i%4===0) glow(x,y,8,8,'#ffdf9b',attenuation*sunrise*.55)
+    if (blood) {
+      const age=(seed+t*(.045+depth*.071))%1
+      const heat=Math.sin(age*Math.PI)*blood
+      const bx=x+16*Math.sin(i+age*7),by=Y-age*(90+depth*375)
+      glow(bx,by,5,9,red,.52*heat)
+      dot(bx,by,size,i%3?gold:red,heat)
+    }
+  }
+  if (stars>.01) {
+    const u=(t+10)%18
+    if (u<1.25) {
+      const x=W*(.36+.36*rnd(Math.floor((t+10)/18)))-u*260,y=26+u*118
+      const tail=c.createLinearGradient(x,y,x+136,y-62)
+      tail.addColorStop(0,ice);tail.addColorStop(1,'#abefff00')
+      c.beginPath();c.moveTo(x,y);c.lineTo(x+136,y-62)
+      const intensity=stars*Math.sin(u*Math.PI/1.25)
+      stroke(tail,1.3,intensity)
+      glow(x,y,6,6,pearl,intensity)
+    }
+    for (let i=0;i<6;i++) {
+      const pos=(rnd(i)+t*.009)%1
+      glow(W*pos,Y-26-14*Math.sin(i+t*.3),360,31,ice,stars*.095*Math.sin(pos*Math.PI))
+    }
+  }
   if (ui.hover) ripple(x(ui.hover),(t-ui.since)%2,pearl,104)
   if (ui.invalid) {
     const age=t-ui.warningAt
@@ -241,6 +282,7 @@ export function paintLake(c,f,v,xs,ui) {
     dust(p,jade,52,162,204,t,.55)
   }
   if (fx==='waiting') for(const id of f.voters) {
+    glow(x(id),Y-v.heights[id-1]*.8,25,16,gold,pulse*.42)
     glow(x(id),Y,61,16,gold,pulse)
     glow(x(id),Y,9,9,pearl,1)
     ring(x(id),42+pulse*11,pearl,pulse*.72)
@@ -256,8 +298,8 @@ export function paintLake(c,f,v,xs,ui) {
         dust(from,'#ced1cf',18,68,92,a,.83,true)
         continue
       }
-      const h=39+Math.abs(to-from)*.096+id*4
-      for (const offset of weight>1?[-4,4]:[0]) arc(from,to,h,col,(a-.13)/.65,weight,offset)
+      const h=24+Math.abs(to-from)*.070+id*3
+      for (const offset of weight>1?[-4,4]:[0]) arc(from,to,h,col,(a-.13)/.65,weight,offset,false,v.heights[id-1]*.8)
       if (a>.78) {
         ripple(to,a-.78,col,103+id*9)
         glow(to,Y,120,40,col,change?.55+.45*Math.sin(t*18):sat(1.7-a))
@@ -265,13 +307,16 @@ export function paintLake(c,f,v,xs,ui) {
     }
   }
   if (fx==='shot') {
-    const [from,to]=f.shot.map(x)
+    const [gun,to]=f.shot.map(x)
+    const height=v.heights[f.shot[0]-1]
+    const from=gun+Math.sign(to-gun)*height*.41
     const u=sat((a-.3)/.19),end=from+(to-from)*u
     if (a>=.3) {
       c.beginPath()
-      c.moveTo(from,Y-13);c.lineTo(end,Y-52*u-13)
+      const y=Y-height*.88,hit=y+(Y-v.heights[f.shot[1]-1]*.67-y)*u
+      c.moveTo(from,y);c.lineTo(end,hit)
       stroke(red,19,sat(1.3-a)*.32); stroke(red,7,sat(1.3-a));stroke(pearl,2,sat(1.3-a))
-      glow(end,Y-52*u-13,154,66,'#ffb66e',sat(1.2-a))
+      glow(end,hit,154,66,'#ffb66e',sat(1.2-a))
       dust(to,gold,200,498,258,a-.49,1,true)
       ripple(to,a-.49,red,590)
     }
@@ -294,15 +339,15 @@ export function paintLake(c,f,v,xs,ui) {
     dust(x(id),col,55,149,217,age,.86,true)
     glow(x(id),Y,86,24,col,.6)
   })
-  for(const id of f.gone || []) {
-    const d=a-(fx==='shot'?.49:.29)
+  for(const id of v.departures) {
+    const d=a-(fx==='shot'?.49:.21)
     if (d<0 || d>2.9) continue
     ripple(x(id),d,ice,315)
     for(let i=0;i<314;i++) {
       const k=sat((d-rnd(i)*.63)*.58)
       if (k<=0 || k>=1) continue
       const u=x(id)+(rnd(i+36)-.6)*67-k*(36+201*rnd(i+82))
-      const y=Y-rnd(i+13)*158-k*107+15*Math.sin(k*8+i)
+      const y=Y-(1-k)*(rnd(i+13)*158+k*242)+9*Math.sin(k*8+i)
       dot(u,y,1+4*rnd(i+52),i%6?'#25373b':'#af8567',Math.sin(k*Math.PI))
     }
   }
