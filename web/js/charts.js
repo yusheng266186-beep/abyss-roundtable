@@ -1,4 +1,5 @@
 // 图表只接收 project 的结果。身份、私屏密录和公开点名分轨，发言永不充当选票。
+import {accordion,roundMenu} from './controls.js'
 import {validate,numbers} from './protocol.js'
 import {safe,glyph,icon,bottles} from './icons.js'
 
@@ -93,8 +94,7 @@ export function constellationGraph(view,day) {
   }).join('')
   const dial=[62,117,170,207,216,226,260].map(r=>circle(r)).join('')+
     Array.from({length:72},(_,i)=>`<path transform="rotate(${i*5})" d="M0 -260v${i%6?5:15}${i%6?'':'M0 -201V-64'}"/>`).join('')
-  const selector=days.length>1?`<select aria-label="关系轮次" data-round>${days.map(d=>
-    `<option value="${d}" ${day===d?'selected':''}>第 ${d} 轮</option>`).join('')}</select>`:'第 '+day+' 轮'
+  const selector=roundMenu(days,day)
   return `<section class="star-map"><header>${icon('星盘')}关系星盘 <small>点席号看档案 · 点图例筛选</small>${selector}</header>
     <svg class="constellation" viewBox="-292 -280 584 566" aria-label="第 ${day} 轮关系星盘">
       <g class="orbit">${dial}</g><g class="axis">${glyph(goal,0,-14,38)}<text y="30">${goal}</text></g>${links}${nodes}</svg>
@@ -124,12 +124,12 @@ export function voteBars(b,view) {
     '<p>'+icon('弃票')+(b.votes.length?'全员弃票':'无人有票权')+'</p>'}
     <div class="chips">${stamp('弃票',b.votes.filter(v=>!v.target).map(v=>v.id))}${stamp('无票权',b.excluded)}${changes}
     ${b.votes.filter(v=>v.weight===1.5).map(v=>`<span>${icon('警徽')}${v.id}号 ×1.5</span>`).join('')}</div>
-    <details><summary>${icon('亮票')}逐席明细</summary><table><thead><tr><th>席位</th><th>去向</th><th>权重</th><th>得票</th></tr></thead><tbody>
+    ${accordion(icon('亮票')+'逐席明细',`<table><thead><tr><th>席位</th><th>去向</th><th>权重</th><th>得票</th></tr></thead><tbody>
     ${view.config.seats.map(({id})=>{
       const v=b.votes.find(x=>x.id===id)
       return `<tr><th>${icon(face(view,id))}${id}</th><td>${v?v.target || '弃票':b.excluded.includes(id)?'无票权':'离场'}</td>
         <td>${v?.weight??'—'}</td><td>${b.totals[id] || 0}</td></tr>`
-    }).join('')}</tbody></table></details></div>`
+    }).join('')}</tbody></table>`,'breakdown')}</div>`
 }
 
 export function seatRadar(view,id) {

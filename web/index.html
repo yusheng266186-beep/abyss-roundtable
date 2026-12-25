@@ -12,12 +12,12 @@
   <canvas id="lake"></canvas>
   <canvas id="mist"></canvas>
   <section id="summary">
-    <div id="chapter"></div>
+    <div class="context"><div id="chapter"></div><button id="script" data-do="hall" title="进入剧场大厅换局"></button></div>
     <h1></h1>
     <div id="scores"></div>
     <div id="order"></div>
   </section>
-  <section id="surface" aria-live="polite" role="button" tabindex="0"></section>
+  <section id="surface" aria-live="polite"></section>
   <div id="parts" aria-label="分句回看"></div>
   <section id="below"></section>
   <section id="seats" aria-label="湖岸席位"></section>
@@ -27,25 +27,18 @@
   <aside id="human" hidden></aside>
   <aside id="sheet" hidden></aside>
   <aside id="dock" hidden></aside>
+  <aside id="popover" aria-label="声画与显示" hidden></aside>
   <nav id="bar" aria-label="导演控制">
-    <button data-do="auto"></button>
+    <button data-do="auto" title="自动演播或暂停（空格）"></button>
     <button data-do="back" title="上一步（←）">上一步</button>
     <button data-do="next" title="下一步（→）">下一步</button>
     <i></i>
-    <button data-do="replay" title="重播语音与演出（R）">重播</button>
-    <button data-do="voice" title="人声语音（V）"></button>
-    <button data-do="effects" title="环境音效（M）"></button>
-    <i></i>
     <button data-do="view" title="切换视角（G）"></button>
-    <button data-do="reflection" title="身份倒影（I）"></button>
-    <button data-do="bright" title="强光白板增强（B）">强光增强</button>
-    <button data-do="log" title="战局与票型（L）">战局与票型</button>
-    <button data-do="setup" title="组局与选座（S）">组局选座</button>
-    <button data-do="scenes" title="高光场景（Tab）">高光场景</button>
-    <button data-do="debug" title="调试演练（D）">调试演练</button>
+    <button data-do="log" title="战局卷宗（L）">战局卷宗</button>
+    <button data-do="setup" title="剧场大厅（S）">剧场大厅</button>
     <i></i>
-    <button data-do="full" title="全屏（F）">全屏</button>
-    <button data-do="fold" aria-label="折叠操控条" title="折叠操控条"></button>
+    <button data-do="settings" aria-expanded="false" aria-controls="popover">声画与显示</button>
+    <button data-do="fold" aria-label="收起操控条" title="收起操控条">收起</button>
   </nav>
   <button id="unfold" data-do="fold" hidden>展开操控</button>
   <output id="notice" role="status"></output>

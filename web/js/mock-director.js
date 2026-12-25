@@ -170,6 +170,14 @@ export class Director {
   }
 }
 
+// 开局视角属于本地观演偏好，不传入板子。看过透视后切回盲猜也不能接管。
+export function startCustom(config,assigned=0,perspective='god') {
+  const director=new Director('custom',config,assigned)
+  const god=!assigned && perspective==='god'
+  director.exposed=god
+  return {director,god}
+}
+
 // 高光只索引真实回合，演出与复盘都来自这场对局。
 export const scenes=[
   ['开局入夜','classic',f=>f.fx==='night'],

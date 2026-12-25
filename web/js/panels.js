@@ -2,6 +2,7 @@ import {ACTIONS,SELF,GODS,JUDGE_VOICE,validate,ids,numbers,totals} from './proto
 import {icon,bottles,safe,corners,spirit,wave} from './icons.js'
 import {constellationGraph,voteBars,factionRings,seatRadar,finaleTimeline,finaleAwards,face,mentions} from './charts.js'
 import {idlePose} from './stage.js'
+import {accordion,toggle} from './controls.js'
 import {scenes} from './mock-director.js'
 import {finaleTime} from './sfx.js'
 
@@ -76,8 +77,12 @@ export function journal({seat}) {
 }
 
 function matrix(f) {
-  const list=ballots(f).reverse().map(h=>`<article class="ballot">
-    <header>${icon(eventIcon(h))}${safe(h.title)}</header>${voteBars(h.ballot,f)}</article>`)
+  const list=ballots(f).reverse().map(({title,ballot:b},i)=>{
+    const leaders=b.leaders.length?numbers(b.leaders)+' · '+b.totals[b.leaders[0]]+'票':b.votes.length?'全弃':'无票权'
+    const changed=b.changes?.length?`<em>${icon('改票')}改票 ${b.changes.length}</em>`:''
+    const label=`<strong>${safe(title)}</strong><span title="${safe(leaders)}">${safe(leaders)}</span>${changed}`
+    return accordion(label,voteBars(b,f),'ballot',i===0)
+  })
   return `<div class="atlas">${constellationGraph(f)}<section><h3>${icon('亮票')}历轮票型</h3>
     ${list.join('') || empty('尚未揭票。所有有效选票将一次公布。')}</section></div>`
 }
@@ -95,19 +100,30 @@ function museum(f) {
 }
 export function logPanel(f,tab=1) {
   const tabs=[[1,'星盘','关系星盘与票型'],[0,'对话','对话卷宗流'],[2,'天平','规则与道具馆']]
-  return heading('log','战局与票型',f.result?'终局复盘':f.identities?'上帝透视':'公开记录')+factionRings(f)+
+  return heading('log','战局卷宗',f.result?'终局复盘':f.identities?'上帝透视':'公开记录')+factionRings(f)+
     '<div class="tabs">'+tabs.map(([i,key,name])=>`<button data-tab="${i}" class="${tab===i?'selected':''}">${icon(key)}${name}</button>`).join('')+
     '</div><div id="scroll">'+(tab===1?matrix(f):tab===2?museum(f):f.history.length?thread(f.history.map(h=>record(f,h))):empty('全员落座，等待入夜。'))+'</div>'
 }
 
 const sceneMarks=['轮次','狼人','查杀','守卫','奶穿','金水','预言家','解药','毒药','bright','voice','对质','警徽','冠','警徽','撕徽',
   '密录','亮票','对质','改票','放逐','枪决','真人','星盘','bright','轮次','空轮']
+export const hallTabs=[['setup','自由组局','S'],['debug','模拟剧场','D'],['scenes','高光与审计','Tab']]
+export function hall() {
+  return corners+`<div class="sheet-title">${stamp('setup')}<h2>剧场大厅</h2>
+    <div class="tabs" role="tablist" aria-label="剧场大厅">${hallTabs.map(([key,name,shortcut])=>
+      `<button id="tab-${key}" role="tab" data-hall="${key}" aria-controls="hall-body"
+        title="${name}（${shortcut}）">${icon(key)}${name}</button>`).join('')}</div>${closeButton}</div>
+    <div id="hall-body" role="tabpanel"></div>`
+}
+
 export function highlights(current) {
-  return heading('scenes','高光场景','独立演练 · 切换场景将离开本局')+'<div id="scenes">'+scenes.map(([name],i)=>{
-    const group=i<9?'夜行':i<16?'白昼':i<22?'票决':i<24?'席位':'终局'
-    return `<button data-scene="${i}" data-group="${group}" class="${current===i?'selected':''}">
-      <em>${String(i+1).padStart(2,'0')}</em><small>${icon(sceneMarks[i])}${group}</small>${safe(name)}</button>`
-  }).join('')+'</div>'
+  const groups=[['夜行',0,9],['白昼',9,16],['票决',16,22],['席位',22,24],['终局',24,27]]
+  return '<div id="scenes">'+groups.map(([group,from,to])=>
+    `<div class="scene-group" data-group="${group}"><strong>${group}</strong>${scenes.slice(from,to).map(([name],offset)=>{
+      const i=from+offset
+      const short=name.replace(' · 3 号与 5 号','').replace('真人点选纠错 · 私屏','私屏纠错')
+      return `<button data-scene="${i}" title="${safe(name)}" class="${current===i?'selected':''}">${icon(sceneMarks[i])}${safe(short)}</button>`
+    }).join('')}</div>`).join('')+'</div>'
 }
 export function validText(d) {
   const {errors,goal}=validate(d)
@@ -125,21 +141,31 @@ export function balance(d) {
       return segment
     }).join('')}</svg><span>${counts.map((n,i)=>'<b>'+['狼','神','民'][i]+' '+n+'</b>').join('')}</span><em>${icon(goal)}${goal}</em>`
 }
-export function setupPanel(d,assigned) {
-  const opt=(key,v,selected,text=v)=>`<button class="${selected?'selected':''}" data-key="${key}" data-value="${v}" aria-pressed="${selected}">${text}</button>`
+function stepper(key,label,n,max) {
+  const step=(by,text,mark)=>`<button data-step="${by}" aria-label="${text}${label}" ${(by<0?n<=1:n>=max)?'disabled':''}>${icon(mark)}</button>`
+  return `<strong>${label}</strong><div class="stepper" data-count="${key}" data-max="${max}">
+    ${step(-1,'减少','减')}<output>${n}</output>${step(1,'增加','加')}</div>`
+}
+export function setupPanel(d,assigned,perspective='god') {
+  const locked='真人对局默认共屏，身份倒影已为公平锁定'
+  const opt=(key,v,selected,text=v)=>`<button class="${selected?'selected':''}" data-key="${key}" data-value="${v}" aria-pressed="${selected}"
+    ${key==='perspective' && assigned?'aria-disabled="true" title="'+locked+'"':''}>${text}</button>`
   const skills=['逐夜查验','救治与毒杀','离场反击','守护一席']
-  return heading('setup','组局选座','点选接管，再点取消。真人默认共屏，请在独立设备切入私屏。　法官 · '+(d.judgeVoice || JUDGE_VOICE))+
-    `<div class="setup-body"><div class="ruleset">
-      <div class="row"><strong>席数</strong>${ids(8).map(i=>opt('n',i+4,d.n===i+4)).join('')}
-      <strong>狼人</strong><input aria-label="狼人" type="number" data-count="wolves" min="1" max="4" value="${d.wolves}">
-      <strong>平民</strong><input aria-label="平民" type="number" data-count="villagers" min="1" max="6" value="${d.villagers}"></div>
-      <div class="row"><strong>女巫自救</strong>${SELF.map(x=>opt('self',x,d.self===x)).join('')}
-      <strong>可选规则</strong>${opt('focus',1,d.focus,'焦点对质')}${opt('sheriff',1,d.sheriff,'警长')}</div>
+  const see=!assigned && perspective==='god'
+  return `<div class="setup-body"><div class="ruleset">
+      <div class="row"><strong>人数</strong><div class="segments">${ids(8).map(i=>opt('n',i+4,d.n===i+4)).join('')}</div>
+      ${stepper('wolves','狼人',d.wolves,4)}${stepper('villagers','平民',d.villagers,6)}</div>
+      <div class="row"><strong>女巫自救</strong><div class="segments">${SELF.map(x=>opt('self',x,d.self===x)).join('')}</div>
+      ${toggle('focus','焦点对质',d.focus,true)}${toggle('sheriff','警长',d.sheriff,true)}</div>
+      <div class="row"><strong>开局视角</strong><div class="segments">${opt('perspective','god',see,'上帝透视')}${opt('perspective','blind',!see,'盲猜观战')}</div>
+        <small class="view-hint">${assigned?icon('锁定')+locked:'盲猜观战支持中途点人接管'}</small></div>
       <div id="balance">${balance(d)}</div></div>
       <div class="altars">${GODS.map((x,i)=>opt('gods',x,d.gods.includes(x),watermark(x)+icon(x)+'<b>'+x+'</b><small>'+skills[i]+'</small>')).join('')}</div></div>
+      <div class="cast-title"><strong>${icon('真人')}真人接管</strong><small>点选一席，再点取消 · 未选时全员由模型扮演</small>
+        <small>法官 · ${safe(d.judgeVoice || JUDGE_VOICE)}</small></div>
       <div id="cast-list">${d.seats.map(({id,model,voice})=>opt('seat',id,assigned===id,
         `<em class="coin">${id}</em><span>${assigned===id?icon('真人')+'真人接管':safe(model)}</span><small>${safe(voice)}${wave}</small>`)).join('')}</div>
-      <div class="row start"><span id="valid">${validText(d)}</span><button class="submit" data-do="start" ${validate(d).errors.length?'disabled':''}>开启新局 ${icon('next')}</button></div>`
+      <div class="row start"><span id="valid" role="status">${validText(d)}</span><button class="submit" data-do="start" ${validate(d).errors.length?'disabled':''}>开启新局 ${icon('next')}</button></div>`
 }
 
 export function report(f,stream) {

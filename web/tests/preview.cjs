@@ -4,7 +4,7 @@ const path=require('node:path')
 const assert=require('node:assert/strict')
 
 withPage(async page=>{
-  const {scenes,highlight}=await import('../js/mock-director.js')
+  const {scenes,highlight,Director}=await import('../js/mock-director.js')
   const {layout}=await import('../js/stage.js')
   const manifest=require('../assets/art/manifest.json')
   const errors=[]
@@ -14,6 +14,13 @@ withPage(async page=>{
   await page.setViewportSize({width:1920,height:1080})
   // 从上传的图片追踪实际绘制的纹理，避免把透明度归零误判成停止绘制。
   await page.addInitScript(()=>{
+    const native='select,input[type=number]'
+    window.nativeControls=[]
+    new MutationObserver(records=>{
+      for (const r of records) for (const n of r.addedNodes) {
+        if (n.matches?.(native) || n.querySelector?.(native)) window.nativeControls.push(n.nodeName)
+      }
+    }).observe(document,{childList:true,subtree:true})
     const gl=WebGL2RenderingContext.prototype
     const {bindTexture,texImage2D,drawArrays,clear,uniform1f,uniform4f,getUniformLocation}=gl
     const keys=new WeakMap(),state={}
@@ -75,21 +82,43 @@ withPage(async page=>{
   const base='http://salt.test/'
   let submitted
   const turn=highlight(22).frame
+  const speech=new Director('classic',undefined,3).frames.at(-1)
+  const {project}=await import('../js/protocol.js')
+  const shared=project(highlight(1).frame,false)
+  delete shared.observer
+  const streams={'/game/events':turn,'/game/speech':speech,'/game/public':shared}
   await page.route(base+'**',route=>{
     const req=route.request(),pathname=new URL(req.url()).pathname
-    if(pathname==='/game/events') {
+    if(streams[pathname]) {
       if(req.method()==='POST') {
         submitted=req.postDataJSON()
         return route.fulfill({status:204})
       }
-      return route.fulfill({contentType:'text/event-stream',body:'data: '+JSON.stringify(turn)+'\n\n'})
+      return route.fulfill({contentType:'text/event-stream',body:'data: '+JSON.stringify(streams[pathname])+'\n\n'})
     }
     const file=path.resolve(__dirname,'..','.'+(pathname==='/'?'/index.html':pathname))
     return route.fulfill({path:file})
   })
   const el=s=>page.locator(s)
   const click=s=>el(s).first().click()
-  const control=key=>click('[data-do="'+key+'"]')
+  // 自动点击会跳过 aria-disabled，白板触摸仍须命中并说明锁定原因。
+  const clickLocked=async selector=>{
+    const node=el(selector)
+    assert.equal(await node.getAttribute('aria-disabled'),'true')
+    assert.equal(await node.evaluate(b=>b.disabled),false)
+    const r=await node.boundingBox()
+    await page.mouse.click(r.x+r.width/2,r.y+r.height/2)
+    assert.equal(await txt('#notice'),await node.getAttribute('title'))
+  }
+  const control=async key=>{
+    if (['debug','scenes'].includes(key)) {
+      if (!await el('#sheet.hall:not([inert])').count()) await click('#bar [data-do=setup]')
+      return click('[data-hall="'+key+'"]')
+    }
+    if (['reflection','voice','effects','full','bright','replay'].includes(key) && await el('#popover').isHidden())
+      await click('[data-do=settings]')
+    return click((key==='setup'?'#bar ':'')+'[data-do="'+key+'"]')
+  }
   const seat=id=>click('#seats [data-id="'+id+'"]')
   const txt=s=>el(s).innerText()
   const scene=async i=>{await control('scenes');await click('[data-scene="'+i+'"]')}
@@ -99,21 +128,42 @@ withPage(async page=>{
   const hidden=async()=>{
     assert.deepEqual(await layers(),[])
     assert.deepEqual(await page.evaluate(()=>window.drawn.filter(name=>/^pose-(wolf|seer|witch|guard)$/.test(name))),[])
-    assert.equal(await button.getAttribute('aria-pressed'),'false')
-    assert.equal(await button.isDisabled(),true)
+    assert.equal(await button.getAttribute('aria-checked'),'false')
+    assert.equal(await button.getAttribute('aria-disabled'),'true')
+    assert.ok(await button.getAttribute('title'))
     assert.equal(await el('#chapter .bottle, .plate [data-icon="狼人"]').count(),0)
   }
   const check=()=>assert.deepEqual(errors,[])
+  const customOnly=async()=>{
+    assert.deepEqual(await page.evaluate(()=>window.nativeControls),[])
+    assert.equal(await el('select,input[type=number]').count(),0)
+  }
+  async function checkBar(live=false) {
+    const keys=await el('#bar').evaluate(bar=>{
+      const buttons=[...bar.querySelectorAll('button:not([hidden])')]
+      const boxes=buttons.map(b=>b.getBoundingClientRect())
+      const y=boxes[0].top+boxes[0].height/2
+      return buttons.map((b,i)=>{
+        const r=boxes[i]
+        return r.left>=0 && r.right<=innerWidth && r.bottom<=innerHeight && r.height>0 &&
+          r.top<=y && y<=r.bottom && (!i || boxes[i-1].right<=r.left+.01) && b.scrollWidth<=b.clientWidth+1?
+          b.dataset.do:'溢出 '+b.dataset.do
+      })
+    })
+    assert.deepEqual(keys,live?['view','log','settings','fold']:['auto','back','next','view','log','setup','settings','fold'])
+    await customOnly()
+  }
   // 实测固定边界、内部滚动区与矢量文字。长卷允许纵向回看，不能压到导演条。
   async function panelFits(selector) {
     const issues=await el(selector).evaluate(async root=>{
       await Promise.all(root.getAnimations().map(a=>a.finished))
+      await Promise.allSettled(root.getAnimations({subtree:true}).filter(a=>a instanceof CSSTransition).map(a=>a.finished))
       const rect=node=>node.getBoundingClientRect()
       const r=rect(root),bar=rect(document.querySelector('#bar')),errors=[]
       if (r.top<0 || r.bottom>bar.top || r.left<0 || r.right>innerWidth || !r.height) errors.push('面板边界')
       if (root.scrollHeight>root.clientHeight+1) errors.push('面板整体溢出')
       if (root.querySelectorAll('.corners>svg').length!==4) errors.push('四角缺失')
-      const blocks='#scroll,.atlas,.entry,.chips,.metrics,.overview,.portrait,.directions,.museum,.ruleset,.altars,#cast-list,#scenes,.simulations,.lamps,.recap,.columns,.medal,.choices,button,table'
+      const blocks='#hall-body,.row,.scene-group,.transport,.segments,summary,#scroll,.atlas,.entry,.chips,.metrics,.overview,.portrait,.directions,.museum,.ruleset,.altars,#cast-list,#scenes,.simulations,.lamps,.recap,.columns,.medal,.choices,button,table'
       for (const node of [root,...root.querySelectorAll(blocks)]) {
         if (node.clientWidth && node.scrollWidth>node.clientWidth+1) errors.push((node.id || node.className || node.tagName)+' 超宽 '+(node.scrollWidth-node.clientWidth))
       }
@@ -127,6 +177,7 @@ withPage(async page=>{
       }
       return errors
     })
+    await customOnly()
     assert.deepEqual(issues,[],selector+' '+JSON.stringify(issues))
     check()
   }
@@ -149,12 +200,31 @@ withPage(async page=>{
       await click('[data-filter="changed"]')
       assert.equal(await el('.flow.filtered').count(),0)
       assert.equal(await el('.vote-bars').count(),3)
-      await click('.ballot summary')
+      assert.equal(await el('.ballot[open]').count(),1)
+      assert.match(await txt('.ballot[open]>summary'),/第 2 天.*复票.*3号.*改票/s)
+      assert.equal(await el('.ballot:not([open])>summary').count(),2)
+      await click('.ballot[open] .breakdown summary')
       assert.equal(await el('.ballot details[open] tbody tr').count(),7)
+      await click('.ballot:not([open])>summary')
+      assert.equal(await el('.ballot[open]').count(),2)
       await panelFits('#sheet.log')
-      await el('[data-round]').selectOption('1')
+      await click('[data-round]')
+      await page.keyboard.press('Escape')
+      assert.ok(await el('#rounds').isHidden())
+      assert.ok(await el('#sheet.log').isVisible())
+      await click('[data-round]')
+      await click('.overview')
+      assert.ok(await el('#rounds').isHidden())
+      await click('[data-round]')
+      await page.keyboard.press('ArrowUp')
+      await page.keyboard.press('Enter')
+      assert.match(await txt('[data-round]'),/第 1 轮/)
       assert.equal(await el('.flow.changed').count(),0)
-      await el('[data-round]').selectOption('2')
+      await click('[data-round]')
+      await page.keyboard.press('ArrowDown')
+      assert.equal(await el('[data-day="2"]:focus').count(),1)
+      await click('[data-day="2"]')
+      assert.match(await txt('[data-round]'),/第 2 轮/)
       await click('.constellation [data-profile="3"]')
       await panelFits('#sheet.profile')
       assert.match(await el('.portrait img').getAttribute('src'),/wolf\.webp$/)
@@ -181,10 +251,24 @@ withPage(async page=>{
       assert.doesNotMatch(await el('#sheet').innerHTML(),/他全说中了|心声|私下标记/)
       assert.match(await el('.portrait img').getAttribute('src'),/coat-3\.webp$/)
       await control('view')
-      await control('setup')
+      await click('#script')
+      assert.equal(await el('[data-hall]').count(),3)
       await click('[data-key=n][data-value="12"]')
+      assert.ok(await el('[data-count=wolves] [data-step="1"]').isDisabled())
+      await click('[data-count=wolves] [data-step="-1"]')
+      assert.equal(await txt('[data-count=wolves] output'),'3')
+      assert.match(await txt('#balance'),/狼 3/)
+      assert.ok(await el('[data-do=start]').isDisabled())
+      await click('[data-count=wolves] [data-step="1"]')
+      await click('[data-count=villagers] [data-step="1"]')
+      assert.match(await txt('#valid'),/民数/)
+      await click('[data-count=villagers] [data-step="-1"]')
+      assert.ok(await el('[data-do=start]').isEnabled())
       await click('#cast-list [data-value="12"]')
       await panelFits('#sheet.setup')
+      assert.match(await txt('.view-hint'),/真人对局默认共屏，身份倒影已为公平锁定/)
+      await clickLocked('[data-key=perspective][data-value=god]')
+      assert.match(await txt('#notice'),/公平锁定/)
       assert.equal(await el('.altars .selected img').count(),4)
       assert.equal(await el('#balance rect').count(),3)
       assert.equal(await el('#cast-list .coin').count(),12)
@@ -196,10 +280,12 @@ withPage(async page=>{
       await panelFits('#sheet.log')
       assert.equal(await el('.star-seat').count(),12)
       await control('debug')
-      await click('#audit summary')
       await panelFits('#sheet.debug')
       assert.equal(await el('[data-sim] [data-end]').count(),8)
-      assert.equal(await el('#audit .lamps .pass').count(),7)
+      await control('scenes')
+      await click('.audit summary')
+      await panelFits('#sheet.scenes')
+      assert.equal(await el('.audit .lamps .pass').count(),7)
       await click('#sheet [data-scene="22"]')
       await panelFits('#human')
       await click('#human [data-option="1"]')
@@ -215,10 +301,11 @@ withPage(async page=>{
       assert.equal(await el('#human img,#sheet img').count(),0)
       await control('log')
       await clean('#sheet')
-      await control('debug')
+      await control('scenes')
       await click('#sheet [data-scene="24"]')
       await panelFits('#report')
       assert.ok(await el('.trend svg circle').count()>=5)
+      assert.ok(await el('.role').evaluateAll(nodes=>nodes.length>0 && nodes.every(n=>Number(getComputedStyle(n).opacity)>.9)))
       assert.equal(await el('.medal').count(),3)
       const overlap=await page.evaluate(()=>{
         const top=document.querySelector('#report').getBoundingClientRect().top
@@ -236,10 +323,104 @@ withPage(async page=>{
       await click('#report [data-do="matrix"]')
       await panelFits('#sheet.log')
       assert.ok(await el('.constellation [data-icon="狼人"]').count())
-      console.log('通过  '+width+'×'+height+' 星盘跳档案、票型与卷宗、道具、组局、高光、演练审计、真人私屏、终局趋势与勋章，面板溢出 0，盲猜泄密 0')
+      console.log('通过  '+width+'×'+height+' 星盘跳档案、票型与卷宗、道具、步进器、三页大厅、轮次菜单与手风琴、投影审计、真人私屏、终局趋势与勋章，面板溢出 0，盲猜泄密 0')
     }
     await page.setViewportSize({width:1920,height:1080})
   }
+  async function previewViews() {
+    await page.goto(base)
+    await el('.seat.speaking').waitFor()
+    const hierarchy=await page.evaluate(()=>{
+      const size=s=>parseFloat(getComputedStyle(document.querySelector(s)).fontSize)
+      const mid=s=>{const r=document.querySelector(s).getBoundingClientRect();return r.y+r.height/2}
+      return size('#below p')<size('#surface p')*.7 && Math.abs(mid('#surface h2 span')-mid('#parts'))<1
+    })
+    assert.ok(hierarchy)
+    for (let n=5;n<=12;n++) {
+      await page.keyboard.press('s')
+      await click('[data-key=n][data-value="'+n+'"]')
+      assert.equal(await el('[data-key=perspective][aria-pressed=true]').getAttribute('data-value'),'god')
+      await control('start')
+      assert.equal(await el('.seat').count(),n)
+      assert.match(await txt('#script'),new RegExp(n+'人 · 自定义局'))
+      assert.match(await txt('[data-do=view]'),/上帝透视/)
+      assert.equal(await button.getAttribute('aria-disabled'),'false')
+      await control('next')
+      assert.equal(await effect(),'night')
+      await control('next')
+      await page.waitForFunction(()=>window.drawn.includes('wolf'))
+      await page.keyboard.press('i')
+      assert.deepEqual(await layers(),[])
+      await page.keyboard.press('i')
+      await page.waitForFunction(()=>window.drawn.includes('wolf'))
+    }
+    await control('view')
+    await hidden()
+    await seat(3)
+    assert.equal(await el('[data-join]').count(),0)
+    await page.keyboard.press('s')
+    await click('[data-key=perspective][data-value=blind]')
+    await control('debug')
+    await page.keyboard.press('ArrowRight')
+    assert.equal(await el('[data-hall=scenes]').getAttribute('aria-selected'),'true')
+    await click('[data-hall=setup]')
+    assert.equal(await el('[data-key=perspective][aria-pressed=true]').getAttribute('data-value'),'blind')
+    await control('start')
+    await hidden()
+    await control('settings')
+    await panelFits('#popover')
+    await clickLocked('#popover [data-do=reflection]')
+    assert.equal(await txt('#notice'),'当前为学生盲猜，切回上帝透视（G）即可开启身份倒影')
+    await click('#popover [data-do=pin]')
+    assert.ok(await el('#dock').isVisible())
+    assert.equal(await el('#dock .track input').getAttribute('max'),'1')
+    await click('#popover [data-do=pin]')
+    await page.keyboard.press('Escape')
+    await control('next')
+    assert.equal(await effect(),'night')
+    await control('next')
+    assert.equal(await effect(),'dawn')
+    await hidden()
+    await click('.seat:not(.gone)')
+    assert.ok(await el('[data-join]').isVisible())
+    await page.keyboard.press('s')
+    await click('#cast-list [data-value="2"]')
+    await control('start')
+    assert.match(await txt('[data-do=view]'),/共屏 · 进入私屏/)
+    await hidden()
+    await control('settings')
+    await panelFits('#popover')
+    await clickLocked('#popover [data-do=reflection]')
+    assert.equal(await txt('#notice'),'真人对局为保公平已锁定隐藏身份倒影')
+    await control('view')
+    await hidden()
+    await checkBar()
+    check()
+    console.log('通过  5–12 人默认透视、倒影开关、盲猜中途接管资格、真人共屏和私屏锁定提示')
+    await page.goto(base+'?stream=/game/public')
+    await el('.seat').first().waitFor()
+    await checkBar(true)
+    await clickLocked('#bar [data-do=view]')
+    assert.match(await txt('#notice'),/公开观战流/)
+    await control('settings')
+    await panelFits('#popover')
+    await clickLocked('#popover [data-do=reflection]')
+    await hidden()
+    await page.goto(base+'?stream=/game/speech')
+    await el('.seat').first().waitFor()
+    await control('view')
+    await el('#human textarea').fill('白板私屏')
+    await el('#note').fill('本席私记样本')
+    assert.equal(await txt('.speech-card output'),'4 字')
+    await panelFits('#human')
+    await control('view')
+    assert.equal(await el('#human textarea,#note').count(),0)
+    await hidden()
+    await customOnly()
+    check()
+    console.log('通过  线上公开流、权限提示、私屏字数与私记清除，全程原生下拉和数字框 0')
+  }
+  if (process.argv.includes('--views')) return previewViews()
   if (process.argv.includes('--panels')) return previewPanels()
   await page.goto(base)
   await el('.seat.speaking').waitFor()
@@ -297,8 +478,17 @@ withPage(async page=>{
     await page.setViewportSize({width,height})
     await page.waitForFunction(()=>document.getElementById('lake').width===Math.min(3840,Math.round(innerWidth*devicePixelRatio)))
     const stats=await geometry()
+    await checkBar()
+    await control('settings')
+    await click('#popover summary')
+    await panelFits('#popover')
+    assert.equal(await el('#popover [role=switch]').count(),5)
+    assert.equal(await el('#popover [data-speed]').count(),3)
+    await click('#popover summary')
+    await page.keyboard.press('Escape')
+    assert.ok(await el('#popover').isHidden())
     assert.ok(stats.zoom>=1.03 && stats.zoom<=1.07)
-    console.log('通过  全视口双画布、单行底栏、双靴与命中区',width+'×'+height,'画布',stats.dimensions,'湖面采样',stats.sample)
+    console.log('通过  全视口双画布、7 项主控单行与声画浮卡、双靴与命中区',width+'×'+height,'画布',stats.dimensions,'湖面采样',stats.sample)
   }
   // 浏览器不提供驱动信息时覆盖原生采样路径。这里仍使用本机实际的光栅器。
   if (process.argv.includes('--native')) {
@@ -347,7 +537,8 @@ withPage(async page=>{
           function sample(t) {
             if (!steps.length) {
               if (typeof i==='number') {
-                button('scenes')
+                document.querySelector('#bar [data-do=setup]').click()
+                document.querySelector('[data-hall=scenes]').click()
                 document.querySelector('[data-scene="'+i+'"]').click()
               } else button(i)
             }
@@ -484,12 +675,12 @@ withPage(async page=>{
       assert.ok(await el('#voice').evaluate(v=>v.currentTime<1.5))
       await page.keyboard.press('v')
       assert.equal(await el('#voice').evaluate(v=>v.muted),true)
-      assert.equal(await el('[data-do=effects]').getAttribute('aria-pressed'),'true')
+      assert.equal(await el('[data-do=effects]').getAttribute('aria-checked'),'true')
       await page.keyboard.press('m')
-      assert.equal(await el('[data-do=effects]').getAttribute('aria-pressed'),'false')
+      assert.equal(await el('[data-do=effects]').getAttribute('aria-checked'),'false')
       await control('voice')
       assert.equal(await el('#voice').evaluate(v=>v.muted),false)
-      assert.equal(await el('[data-do=effects]').getAttribute('aria-pressed'),'false')
+      assert.equal(await el('[data-do=effects]').getAttribute('aria-checked'),'false')
       await control('effects')
     }
     if (i===10) {
@@ -504,6 +695,11 @@ withPage(async page=>{
       await geometry()
       await control('next')
       await page.waitForFunction(()=>window.sprites.some(s=>s.name==='empty' && s.seed===3 && s.alpha>.99))
+    }
+    if (i===17) {
+      assert.equal(await el('.sheriff .plate [data-icon=冠]').count(),1)
+      assert.match(await txt('.sheriff .state'),/→ .*号 ×1.5/)
+      await page.waitForFunction(()=>Number(getComputedStyle(document.querySelector('.sheriff .state')).opacity)>.95)
     }
     if (i===19) assert.match(await txt('#scores'),/2号改投3号/)
     if (i===22) {
@@ -558,6 +754,8 @@ withPage(async page=>{
   await click('[data-key="n"][data-value="8"]')
   await click('[data-key="sheriff"]')
   await click('[data-key="focus"]')
+  assert.equal(await el('[data-key=focus]').getAttribute('aria-checked'),'true')
+  await click('[data-key=perspective][data-value=blind]')
   await control('start')
   await seat(5)
   await click('[data-join="5"]')
@@ -571,28 +769,32 @@ withPage(async page=>{
   console.log('通过  终局画卷、原局重演、自动推进与暂停、板子校验、接管与本席私屏')
   await page.goto(base+'?debug=1')
   await el('#sheet.debug [data-sim]').first().waitFor()
-  const fits=()=>el('#bar').evaluate(bar=>{
-    const buttons=[...bar.querySelectorAll('button:not([hidden])')].map(b=>b.getBoundingClientRect())
-    return buttons.every(r=>r.left>=0 && r.right<=1920 && r.top<1050 && r.bottom>1050 && r.bottom<=1080)
-  })
-  assert.ok(await fits())
+  await checkBar()
   assert.equal(await el('[data-sim]').count(),8)
-  await click('#audit summary')
+  await control('scenes')
+  await click('.audit summary')
   await page.keyboard.press('g')
-  assert.match(await txt('#audit'),/绝对隔离通过/)
-  assert.equal(await el('#audit .fail').count(),0)
+  assert.match(await txt('.audit'),/绝对隔离通过/)
+  assert.equal(await el('.audit .fail').count(),0)
+  assert.equal(await el('#sheet [data-role][aria-disabled=true]').count(),6)
+  await clickLocked('[data-role="狼人"]')
+  assert.match(await txt('#notice'),/学生盲猜/)
+  await control('debug')
   assert.equal(await el('#sheet [data-event="入夜"]').count(),3)
-  assert.equal(await el('#sheet [data-role]:disabled').count(),6)
   await page.keyboard.press('g')
   await page.keyboard.press('b')
   assert.ok(await el('#stage').evaluate(b=>b.classList.contains('bright-board')))
   await control('bright')
   assert.ok(!await el('#stage').evaluate(b=>b.classList.contains('bright-board')))
+  await click('#popover [data-speed="2"]')
+  assert.equal(await el('#voice').evaluate(v=>v.playbackRate),2)
+  await page.keyboard.press('d')
   for (const value of [.5,1,2]) {
     await click('#sheet [data-speed="'+value+'"]')
     assert.equal(await el('#voice').evaluate(v=>v.playbackRate),value)
   }
   await click('#sheet [data-do=pin]')
+  await control('scenes')
   await click('#sheet [data-scene="10"]')
   await page.waitForFunction(()=>!document.querySelector('#voice').paused)
   assert.equal(await el('#voice').evaluate(v=>v.playbackRate),2)
@@ -603,7 +805,6 @@ withPage(async page=>{
   await el('#dock').waitFor()
   await control('debug')
   const {simulations}=await import('../js/sim-scenarios.js')
-  const {Director}=await import('../js/mock-director.js')
   for (const [i,[mode]] of simulations.entries()) {
     await click('[data-sim="'+mode+'"]')
     assert.equal(await el('.seat').count(),i+5)
@@ -612,6 +813,16 @@ withPage(async page=>{
     if (mode==='split') await page.waitForFunction(()=>document.querySelector('#stage').dataset.fx==='plot')
     await page.keyboard.press('d')
     assert.equal(await el('#sheet .transport input').getAttribute('max'),String(new Director(mode).frames.length))
+    if (mode==='full') {
+      const reveal=new Director(mode).frames.find(f=>f.phase==='reveal' && f.kind==='vote')
+      await el('#sheet .track input').fill(String(reveal.seq))
+      await page.waitForFunction(()=>Number(getComputedStyle(document.querySelector('.seat .state:not(:empty)')).opacity)>.95)
+      const clear=await page.evaluate(()=>['.plate','.state:not(:empty)'].every(selector=>{
+        const boxes=[...document.querySelectorAll('.seat '+selector)].map(n=>n.getBoundingClientRect())
+        return boxes.length && boxes.every((r,i)=>r.left>=0 && r.right<=innerWidth && (!i || boxes[i-1].right<=r.left))
+      }))
+      assert.ok(clear)
+    }
     if (mode==='clash') {
       const long=new Director(mode).frames.find(f=>f.phase==='speak' && f.line.length>38)
       await el('#sheet .track input').fill(String(long.seq))
@@ -635,24 +846,27 @@ withPage(async page=>{
   await page.mouse.up()
   const pos=Number(await slider.inputValue())
   assert.ok(pos>25 && pos<32)
-  assert.match(await txt('#audit summary'),/上帝透视/)
+  assert.ok(await slider.evaluate(el=>parseFloat(el.style.getPropertyValue('--progress'))>30))
+  assert.match(await txt('#sheet .preview'),/第 \d+ 幕 · .+/)
   await click('#sheet [data-event="开枪"]')
   assert.equal(await effect(),'shot')
   await click('#sheet [data-do=pin]')
   await page.keyboard.press('i')
-  assert.match(await txt('.mirror-state'),/已关闭/)
+  assert.equal(await button.getAttribute('aria-checked'),'false')
+  await control('scenes')
   for (const [role,asset] of Object.entries({狼人:'wolf',预言家:'seer',女巫:'witch',猎人:'hunter',守卫:'guard',平民:'villager'})) {
     await click('#sheet [data-role="'+role+'"]')
     await page.waitForFunction(asset=>window.drawn.includes(asset),asset)
-    await page.keyboard.press('d')
+    await el('#sheet').waitFor({state:'hidden'})
+    await page.keyboard.press('Tab')
   }
   await click('#sheet [data-scene="22"]')
   await page.keyboard.press('g')
-  assert.ok(await fits())
-  await page.keyboard.press('d')
-  await click('#audit summary')
-  assert.match(await txt('#audit summary'),/真人共屏.*绝对隔离通过/)
-  assert.equal(await el('#audit .fail').count(),0)
+  await checkBar()
+  await control('scenes')
+  await click('.audit summary')
+  assert.match(await txt('.audit summary'),/真人共屏.*绝对隔离通过/)
+  assert.equal(await el('.audit .fail').count(),0)
   await page.keyboard.press('Escape')
   await el('#sheet').waitFor({state:'hidden'})
   await page.keyboard.press('l')
@@ -685,8 +899,9 @@ withPage(async page=>{
   assert.ok(Math.abs(await el('#seats [data-id="5"]').evaluate(b=>parseFloat(b.style.left))-layout(12)[4])<1)
   await page.keyboard.press('Escape')
   check()
-  console.log('通过  调试直开、八局首夜与终局、拖动和节点、停靠与三档倍速、六身份试映、隔离审计')
+  console.log('通过  模拟剧场直开、八局首夜与终局、拖动和节点、停靠与三档倍速、六身份试映、隔离审计')
   console.log('通过  强光白板、双轨静音、分句回听、底栏单行、抽屉进退与快速连切、五至十二席重排')
+  await previewViews()
   await previewPanels()
   await page.goto(base+'?stream=/game/events&debug=1')
   await el('.seat').first().waitFor()
@@ -695,7 +910,9 @@ withPage(async page=>{
   await seat(5)
   await control('send')
   await page.waitForTimeout(250)
-  assert.ok(await el('#bar [data-do=debug]').isHidden())
+  await checkBar(true)
+  assert.ok(await el('#script').isHidden())
+  assert.equal(await el('#popover [data-speed],#popover [data-do=pin]').count(),0)
   assert.ok(await el('#sheet').isHidden())
   assert.deepEqual(submitted.choice,{action:'守',target:5})
   assert.equal(submitted.turn,turn.seat.turn.id)

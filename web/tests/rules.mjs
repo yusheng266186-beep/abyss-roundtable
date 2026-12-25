@@ -9,7 +9,8 @@ import {readFileSync} from 'node:fs'
 import {poseFor,cameraGoal,layout,viewport,spriteBounds} from '../js/stage.js'
 import {soundStage,seatPan} from '../js/sfx.js'
 import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,ACTIONS,match} from '../js/protocol.js'
-import {Director,scenes,examples,highlight} from '../js/mock-director.js'
+import {locks} from '../js/controls.js'
+import {Director,scenes,examples,highlight,startCustom} from '../js/mock-director.js'
 
 test('全部预设与自定义边界',()=>{
   for (let n=5;n<=12;n++) {
@@ -659,4 +660,58 @@ test('席位名、公开原话与私记不能注入图表标签',()=>{
   f.config.seats[0].model='"><script>'
   f.history=[...f.history,{day:2,speaker:1,title:'发言',line:'<script>'}]
   assert.doesNotMatch(logPanel(f,0)+profile(f,1)+charts(f),/<script>/)
+})
+
+test('全模型组局默认上帝透视，五至十二人可开倒影，切回盲猜也不能再接管',()=>{
+  for (let n=5;n<=12;n++) {
+    const {director,god}=startCustom(preset(n))
+    assert.equal(god,true)
+    assert.equal(director.canJoin,false)
+    assert.equal(locks(director.frame,god).reflection,'')
+    const plot=director.seek(director.frames.findIndex(f=>f.observer.fx==='plot'))
+    assert.equal(project(plot,god).reflectionRole,'狼人')
+    assert.ok(locks(plot,false).reflection.includes('上帝透视（G）'))
+    director.seek(director.frames.findIndex(f=>f.phase==='speak'))
+    assert.equal(director.takeOver(director.frame.speaker),undefined)
+  }
+})
+
+test('选择盲猜观战只回看已到达的公开幕，最新结算边界可接管活席',()=>{
+  for (let n=5;n<=12;n++) {
+    const {director,god}=startCustom(preset(n),0,'blind')
+    assert.equal(god,false)
+    const pos=director.frames.findIndex(f=>f.phase==='speak')
+    const f=director.seek(pos)
+    const steps=timeline(director,god)
+    assert.equal(steps.at(-1).index,pos)
+    assert.equal(steps.filter(s=>s.mark==='入夜').length,1)
+    assert.equal(director.canJoin,true)
+    const seat=director.takeOver(f.speaker)
+    assert.equal(seat.seat.id,f.speaker)
+    assert.deepEqual(seat.history,f.history)
+    assert.equal(director.canJoin,false)
+  }
+})
+
+test('盲猜和真人开局不泄露心声、倒影或夜行，选座优先于透视偏好',()=>{
+  for (const perspective of ['god','blind']) {
+    const {director,god}=startCustom(preset(12),8,perspective)
+    assert.equal(god,false)
+    for (const f of director.frames) {
+      assert.ok(audit(f,project(f,true)).isolated)
+      assert.match(locks(f,true).reflection,/真人对局/)
+      assert.equal(locks(f,true).view,'')
+      const own=project(f,true,true)
+      assert.equal(own.seat.id,8)
+      assert.equal(own.reflectionRole,null)
+      assert.equal(own.identities,undefined)
+      assert.equal(own.quote,undefined)
+    }
+  }
+  const {director,god}=startCustom(preset(12),0,'blind')
+  for (const f of director.frames) assert.ok(audit(f,project(f,god)).isolated)
+  const publicOnly=project(director.frame,false)
+  delete publicOnly.observer
+  assert.match(locks(publicOnly,false).view,/公开观战流/)
+  assert.match(locks(publicOnly,false).reflection,/未获身份倒影权限/)
 })
