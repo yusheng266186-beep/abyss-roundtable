@@ -1,8 +1,8 @@
 // 从仓库根目录运行 node --test web/tests/rules.mjs，无额外依赖。
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,ACTIONS} from '../js/protocol.js'
-import {Director} from '../js/mock-director.js'
+import {preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,ACTIONS,match} from '../js/protocol.js'
+import {Director,scenes,examples,highlight} from '../js/mock-director.js'
 
 test('全部预设与自定义边界',()=>{
   for (let n=5;n<=12;n++) {
@@ -139,4 +139,89 @@ test('自定义局只在未透视的最新结算边界接手并完整继承',()=
   other.exposed=true
   other.seek(other.index+1)
   assert.equal(other.canJoin,false)
+})
+
+test('全部剧本夜间仅有同一公开幕，额外字段不能泄露动效或私密音频',()=>{
+  for(const mode of Object.keys(examples)) {
+    const nights=new Map()
+    for(const f of new Director(mode).frames) {
+      assert.equal(f.version,2)
+      if (f.phase!=='night') continue
+      const {seq,...pub}=project({...f,...f.observer,fx:'poison',links:[{from:1,to:2}],
+        nightEffect:'击杀',audio:'密谋',locked:[1],roles:{1:'狼人'},recap:['私记']},false)
+      assert.equal(pub.fx,'night')
+      for (const key of ['speaker','wolf','identities','thoughts','potions','quote','pack','locked',
+        'source','target','clash','links','inspectResult','nightEffect','audio','roles','recap']) assert.ok(!(key in pub),key)
+      if (nights.has(pub.day)) assert.deepEqual(pub,nights.get(pub.day))
+      nights.set(pub.day,pub)
+    }
+  }
+})
+
+test('所有高光均来自裁判，奶穿、余药、查杀和改票都有结算依据',()=>{
+  const frames=scenes.map(([,mode,match],i)=>{
+    const f=highlight(i).frame
+    assert.ok(match(f),mode)
+    return project(f,true)
+  })
+  const effects=frames.map(f=>f.fx)
+  for(const name of ['night','plot','knife','guard','clash','inspect','save','poison','dawn','speech',
+    'duel','badge','transfer','tear','waiting','reveal','exile','shot','finale']) assert.ok(effects.includes(name),name)
+  assert.deepEqual(frames.filter(f=>f.inspectResult).map(f=>f.inspectResult),['金水','查杀'])
+  const clash=frames.find(f=>f.clash)
+  assert.equal(clash.target,6)
+  assert.deepEqual(clash.potions,{heal:false,poison:true})
+  assert.deepEqual(new Director('clash').frames.find(f=>f.phase==='dawn').gone,[6])
+  const b=frames.find(f=>f.kind==='revote').ballots.at(-1)
+  assert.deepEqual(b.changes,[{id:2,target:3,weight:1}])
+  assert.deepEqual(frames.filter(f=>f.result).map(f=>f.result),['好人胜','狼人胜','和局'])
+  assert.equal(frames.at(-1).quiet,2)
+})
+
+test('真人私屏只继承本人资料，共屏与暗投不透露目标、纠错、余药和提交状态',()=>{
+  const d=highlight(scenes.findIndex(s=>s[3]===8))
+  const f=d.frame
+  const choices=f.seat.turn.choices
+  assert.ok(!choices.some(c=>c.target===4))
+  for (let i=1;i<=2;i++) {
+    assert.equal(d.decide({action:'守',target:4}).attempts,i)
+    const mixed={...f,observer:{wolf:true,fx:'knife',target:6}}
+    for (const god of [true,false]) {
+      const shared=project(mixed,god)
+      assert.ok(!shared.seat && !shared.wolf && !shared.target)
+      assert.equal(shared.fx,'night')
+      const own=project(mixed,god,true)
+      assert.equal(own.seat.turn.attempts,i)
+      assert.deepEqual(own.seat.turn.choices,choices)
+      assert.equal(own.fx,'night')
+      assert.ok(!own.wolf)
+    }
+  }
+  assert.deepEqual(d.decide({action:'守',target:4}),{choice:{action:'空守'},fallback:true})
+  const waiting=new Director('extra').frames.find(f=>f.phase==='waiting')
+  for(const god of [true,false]) {
+    const projected=project({...waiting,target:3,locked:[1],observer:{locked:[1],links:[{from:1,to:3}]}},god)
+    assert.ok(!projected.locked && !projected.target && !projected.links)
+  }
+})
+
+test('同批奶穿或中毒的猎人均无枪，复盘包含实际死因，遗言按序保留',()=>{
+  const config=preset(10)
+  const roles=['猎人','守卫','女巫','预言家','狼人','狼人','狼人','平民','平民','平民']
+  const all=roles.map((_,i)=>i+1)
+  const deal={game:'批次',roles:Object.fromEntries(all.map(id=>[id,roles[id-1]])),
+    queue:[5,6,7],first:all,last:all,direction:1}
+  for (const action of ['救','毒']) {
+    const frames=[...match(config,{deal,annotate:()=>({}),decide:(kind,id,s,options)=>{
+      const verb={knife:'刀',medicine:action,guard:'守'}[kind]
+      return s.day===1 && verb?options.find(c=>c.action===verb && c.target===1):options[0]
+    }})]
+    assert.equal(frames.filter(f=>f.phase==='shot').length,0)
+    const index=frames.findIndex(f=>f.phase==='dawn')
+    assert.deepEqual(frames[index].gone,[1])
+    assert.equal(frames[index+1].phase,'last')
+    assert.match(frames.at(-1).recap[0],action==='救'?/奶穿死/:/毒死/)
+    assert.equal(frames.at(-1).day,3)
+    assert.equal(frames.at(-1).quiet,2)
+  }
 })

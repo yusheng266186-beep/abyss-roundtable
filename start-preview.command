@@ -13,7 +13,7 @@ httpd = ReuseTCPServer(('127.0.0.1', 0), http.server.SimpleHTTPRequestHandler)
 port = httpd.server_address[1]
 url = f'http://127.0.0.1:{port}/'
 print(f'已启动本地预览：{url}', flush=True)
-print('快捷键：Space 下一幕 | R 播放Ming-3.0语音 | G 上帝/盲猜 | Tab 切13个场景 | S 组局(5~12人) | H 真人纠错 | F 全屏', flush=True)
+print('快捷键：空格 演播或暂停 | R 重播 | G 切换视角 | Tab 高光场景 | S 组局选座 | L 战局与票型 | F 全屏', flush=True)
 threading.Timer(0.4, lambda: webbrowser.open(url)).start()
 httpd.serve_forever()
 "

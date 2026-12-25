@@ -1,18 +1,34 @@
-import {preset,validate,SELF,GODS,ids,numbers,project,isSpeech,label,connect,totals,describeBallot} from './protocol.js'
-import {Director,examples,arrange} from './mock-director.js'
-import {mountLake,layout,raisedHeight} from './salt-lake-gl.js'
+import {preset,validate,ids,numbers,project,isSpeech,label,connect,totals} from './protocol.js'
+import {Director,arrange,scenes,highlight} from './mock-director.js'
+import {mountLake,layout,raisedHeight,baseHeight} from './salt-lake-gl.js'
+import {soundStage,flipTime} from './sfx.js'
+import {safe,changes,profile,logPanel,highlights,setupPanel,validText,report,ceremony,finalDelay} from './panels.js'
 
 const $=selector=>document.querySelector(selector)
-const stage=$('#stage'), sheet=$('#sheet'), voice=$('#voice'), human=$('#human')
+const stage=$('#stage'),sheet=$('#sheet'),voice=$('#voice'),human=$('#human'),bar=$('#bar')
 const stream=new URLSearchParams(location.search).get('stream')
-const lake=await mountLake($('#lake'),$('#mist'))
-let director,frame,view,god=true,panel='',pending=false,send,scale=1
-let draft,assigned=0,noticeTimer,hideTimer,captionTimer
-const safe=text=>String(text).replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]))
-const shortList=list=>list.join('、')
-const prefersBlind=()=>frame?.seat || !god
+const sound=soundStage(voice)
+const lake=await mountLake($('#lake'),$('#mist'),sound.level)
+let director,frame,view,god=true,privateSeat=false,panel='',pending=false,send
+let draft,assigned=0,noticeTimer,tab=0,inspected=0,currentScene,selected,invalid
+let auto=false,timer,due=0,remaining=0,part=0,parts=[],paused=false
+const btn=name=>bar.querySelector('[data-do="'+name+'"]')
+const paths={
+  auto:'M7 4 20 12 7 20Z',pause:'M8 5v14 M16 5v14',
+  back:'M20 12H4m7-7-7 7 7 7',next:'M4 12h16m-7-7 7 7-7 7',
+  replay:'M4 11a8 8 0 1 1 2 6M4 5v6h6',
+  mute:'M3 9v6h4l5 4V5L7 9ZM16 9q3 3 0 6M19 5q6 7 0 14',
+  muted:'M3 9v6h4l5 4V5L7 9ZM16 9l6 6m0-6-6 6',
+  view:'M2 12Q12-4 22 12 12 28 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  log:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+  setup:'M4 6h16M4 12h16M4 18h16M8 4v4M16 10v4M10 16v4',
+  scenes:'M11 3q0 9 9 9-9 0-9 10 0-10-9-10 9 0 9-9ZM19 2v6m-3-3h6',
+  full:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',fold:'M5 9l7 7 7-7'
+}
+const icon=key=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[key]+'"/></svg>'
+for(const b of bar.querySelectorAll('button')) b.innerHTML=icon(b.dataset.do)+b.textContent
 function fit() {
-  scale=Math.min(innerWidth/1920,innerHeight/1080)
+  const scale=Math.min(innerWidth/1920,innerHeight/1080)
   stage.style.transform='scale('+scale+') translate(-50%,-50%)'
 }
 fit()
@@ -21,8 +37,10 @@ function notice(message) {
   $('#notice').textContent=message
   $('#notice').classList.add('show')
   clearTimeout(noticeTimer)
-  noticeTimer=setTimeout(()=>$('#notice').classList.remove('show'),2100)
+  noticeTimer=setTimeout(()=>$('#notice').classList.remove('show'),2500)
 }
+document.addEventListener('pointerdown',sound.unlock)
+document.addEventListener('keydown',sound.unlock)
 
 // 在语义停顿处分镜，正文与历史记录不截断。镜头只翻字幕，不推进回合。
 export function pages(text) {
@@ -37,14 +55,13 @@ export function pages(text) {
   return parts
 }
 const ruler=document.createElement('canvas').getContext('2d')
-function caption(box,eyebrow,text,detail='',immediate=false) {
+function caption(box,eyebrow,text,detail='') {
   if (!text) {box.replaceChildren();return}
   const lower=box.id==='below'
   box.classList.toggle('detailed',!!detail)
   const old=box.querySelector('.caption:not(.past)')
   if (old?.dataset.text===text && old.querySelector('h2').textContent===eyebrow && !detail) return
-  if (immediate) box.replaceChildren()
-  else if (old) {
+  if (old) {
     old.classList.add('past')
     old.addEventListener('animationend',()=>old.remove(),{once:true})
   }
@@ -52,7 +69,7 @@ function caption(box,eyebrow,text,detail='',immediate=false) {
   part.className='caption'
   part.dataset.text=text
   const chars=Array.from(text)
-  const max=lower?159:152
+  const max=lower?135:141
   let lines=[text]
   if (chars.length>14) {
     const mid=chars.length/2
@@ -67,347 +84,449 @@ function caption(box,eyebrow,text,detail='',immediate=false) {
   }
   ruler.font='900 100px '+getComputedStyle(box).fontFamily
   const width=Math.max(...lines.map(x=>ruler.measureText(x).width-x.length*1.5-(/[，。！？]$/.test(x)?44:0)))
-  const size=Math.floor(Math.min(max,lines.length===2?(lower?(detail?68:98):73):max,(lower?906:900)*100/width))
+  const size=Math.floor(Math.min(max,lines.length===2?(lower?(detail?57:78):70):max,(lower?906:900)*100/width))
   const format=x=>/[，。！？]$/.test(x)?safe(x.slice(0,-1))+'<span style="display:inline-block;width:.46em">'+safe(x.slice(-1))+'</span>':safe(x)
   part.innerHTML='<h2>'+safe(eyebrow)+'</h2><p style="font-size:'+size+'px">'+lines.map(format).join('\n')+'</p>'+
     (detail?'<small>'+safe(detail)+'</small>':'')
   box.append(part)
 }
-function publicLine(text) {
-  const eyebrow=view.phase==='night' && view.speaker?'仅导演':view.result?'胜负':view.speaker?'公开':'公告'
-  caption($('#surface'),eyebrow,text,'',!!prefersBlind() && view.phase==='night')
+function publicLine(text,index=0) {
+  const eyebrow=view.phase==='night' && view.speaker?'仅导演':view.speaker?'公开':'公告'
+  caption($('#surface'),eyebrow,text)
+  lake.cue(index)
+}
+function controls() {
+  btn('auto').innerHTML=icon(auto?'pause':'auto')+(auto?'暂停':'自动演播')
+  btn('auto').classList.toggle('playing',auto)
+  btn('mute').innerHTML=icon(voice.muted?'muted':'mute')+(voice.muted?'已静音':'语音与音效')
+  btn('view').innerHTML=icon('view')+(frame.seat?(privateSeat?'本席私屏':'共屏 · 进入私屏'):god?'上帝透视':'学生盲猜')
+  btn('view').title=frame.seat?'共屏与本席私屏切换（G）':god?'切换到学生盲猜（G）':'切换到上帝透视（G）'
+  btn('view').disabled=!!(stream && !frame.seat && !frame.observer)
+  btn('replay').disabled=!!frame.seat?.turn
+  btn('next').disabled=!!stream || !!frame.seat?.turn || !!view.result
+  btn('back').disabled=!!stream || director.index===0
+  btn('auto').disabled=!!stream || !!frame.seat?.turn || !!view.result
 }
 function stop() {
+  clearTimeout(timer)
   voice.pause()
-  clearInterval(captionTimer)
+  sound.stop()
+  due=remaining=0
+  paused=false
 }
-function replay() {
-  stop()
-  if (!view.audio) {
-    const parts=pages(view.line)
-    let index=0
-    publicLine(parts[0])
-    if (parts.length>1) captionTimer=setInterval(()=>{
-      publicLine(parts[++index])
-      if (index===parts.length-1) clearInterval(captionTimer)
-    },4700)
-    return
-  }
-  voice.currentTime=0
-  voice.play().catch(e=>{if (e.name!=='AbortError') notice('点按台词或按 R 播放语音')})
+function pause() {
+  auto=false
+  if (!paused) remaining=due?Math.max(1,due-performance.now()):0
+  paused=true
+  clearTimeout(timer)
+  voice.pause()
+  controls()
+}
+function schedule(ms) {
+  clearTimeout(timer)
+  due=performance.now()+ms
+  timer=setTimeout(()=>{
+    due=0
+    if (paused) return
+    if (!view.audio && part+1<parts.length) {
+      part++
+      publicLine(parts[part],part)
+      schedule(reading())
+    } else if (auto) advance(1)
+  },ms)
+}
+function reading() {
+  const min={night:3300,plot:4700,shot:3450,reveal:4300,waiting:2380,duel:3850,dawn:3750,exile:3350}
+  return Math.max(min[view.fx] || 3250,(parts[part]?.length || 0)*205+810,Math.min(6500,(view.quote?.length || 0)*168))
+}
+function playVoice() {
+  voice.play().catch(e=>{
+    if (e.name==='AbortError') return
+    notice('录音未能播放，点按台词重播')
+    schedule(reading())
+  })
+}
+function toggleAuto() {
+  if (btn('auto').disabled || panel) return
+  if (auto) return pause()
+  auto=true
+  controls()
+  const resume=paused
+  paused=false
+  if (resume && remaining) return schedule(remaining)
+  if (view.audio && !voice.ended) return playVoice()
+  if (view.audio && resume && voice.ended) return schedule(550)
+  if (!resume) render(frame,true)
+  else schedule(reading())
 }
 function sync() {
   if (voice.paused || !view.cues) return
-  const cue=view.cues.findLast(c=>c[0]<=voice.currentTime)
-  if (cue) publicLine(cue[1])
+  const index=view.cues.findLastIndex(c=>c[0]<=voice.currentTime)
+  if (index>=0 && index!==part) {
+    part=index
+    publicLine(view.cues[index][1],index)
+  }
 }
-voice.addEventListener('timeupdate',sync)
-voice.addEventListener('playing',sync)
-voice.addEventListener('ended',()=>{if(view.still) publicLine(view.still)})
-$('#surface').onclick=()=>{ if (!panel) replay() }
+// 语音进度以媒体时钟为准，避免低频 timeupdate 事件延迟换句。
+let voiceFrame
+function followVoice() {
+  if (voice.paused) return
+  sync()
+  voiceFrame=requestAnimationFrame(followVoice)
+}
+voice.addEventListener('playing',()=>{
+  cancelAnimationFrame(voiceFrame)
+  followVoice()
+})
+voice.addEventListener('ended',()=>{if (auto) schedule(760)})
+$('#surface').onclick=()=>{if (!panel) actions.replay()}
 
 function standings(f) {
   const results=f.ballots || []
+  $('#chapter').textContent='第 '+f.day+(f.phase==='night'?' 夜':' 天')+'　／　'+f.alive.length+' 席在场'
+  $('h1').textContent=f.title.replace(/^第 \d+ [夜天] · /,'')
+  if (f.clash) $('h1').textContent='同守同救 · 奶穿'
+  if (f.inspectResult) $('h1').textContent='预言家 · '+f.inspectResult
   let html=''
   for (const b of results) {
-    const compact=results.length>1 || Object.keys(b.totals).length>2
     const prefix=results.length>1?(b.kind==='vote'?'初票　':'复票　'):''
-    html+='<p class="'+(compact?'compact':'')+'">'+prefix+safe(totals(b))+'</p>'
+    html+='<p class="'+(results.length>1 || Object.keys(b.totals).length>2?'compact':'')+'">'+prefix+safe(totals(b))+'</p>'
   }
-  if (results.length===2) {
-    const edits=results[1].votes.filter(v=>results[0].votes.find(a=>a.id===v.id)?.target!==v.target)
-    if (edits.length) html+='<p class="changes">'+edits.map(v=>v.id+'号改'+(v.target?'投'+v.target+'号':'弃票')).join('　')+'</p>'
-  }
+  if (results.at(-1)?.changes?.length) html+='<p class="changes">'+safe(changes(results.at(-1)))+'</p>'
   $('#scores').innerHTML=html
   for (const line of $('#scores').children) {
-    if (line.scrollWidth>920) line.style.fontSize=parseFloat(getComputedStyle(line).fontSize)*910/line.scrollWidth+'px'
+    if (line.scrollWidth>880) line.style.fontSize=parseFloat(getComputedStyle(line).fontSize)*874/line.scrollWidth+'px'
   }
   $('#order').textContent=f.phase==='speak'?(f.direction===1?'顺行':'逆行')+'　'+f.order.join(' → '):''
 }
+
+const actionName={刀:'落刀',守:'守护',验:'查验',投:'投给',毒:'毒杀',救:'救治',交徽:'交徽给',邀请:'邀约',开枪:'射击'}
 function seats(f) {
-  const xs=layout(f.config.n)
-  const holder=$('#seats')
-  if (holder.childElementCount!==xs.length) holder.replaceChildren(...xs.map(()=>document.createElement('div')))
+  const xs=layout(f.config.n), n=xs.length
+  const holder=$('#seats'), options=f.seat?.turn?.choices || []
+  if (holder.childElementCount!==n) holder.replaceChildren(...xs.map(()=>document.createElement('button')))
   xs.forEach((x,i)=>{
     const id=i+1,node=holder.children[i],alive=f.alive.includes(id),speaking=id===f.speaker
-    const role=f.roles?.[id]
-    const y=(speaking || f.pair?.includes(id))?552-raisedHeight(xs.length)-76:302+Math.max(0,xs.length-9)*6
-    node.className='seat'+(alive?'':' gone')+(speaking?' speaking':'')
-    node.style.left=Math.min(1785,Math.max(135,x))+'px'
-    if (!speaking) node.style.left=x+'px'
-    node.style.top=y+'px'
-    node.style.fontSize=speaking && xs.length>=10?'51px':''
+    const raised=speaking || f.pair?.includes(id), role=f.roles?.[id]
+    const seat=f.config.seats[i],vote=f.phase==='reveal' && f.ballots.at(-1).votes.find(v=>v.id===id)
+    const legal=options.filter(c=>c.target===id)
+    const tip=legal.length?'点击'+legal.map(c=>actionName[c.action]||c.action).join('或')+' '+id+' 号':
+      options.some(c=>c.target)?'不可选 · 点击查看原因':'查看 '+id+' 号档案'
+    node.type='button'
+    node.dataset.id=id
+    node.setAttribute('aria-label',tip+' · '+seat.model)
+    node.className=['seat',!alive?'gone':'',speaking?'speaking':'',legal.length?'legal':'',
+      f.gone?.includes(id)?'dying':'',f.badge===id?'sheriff':''].join(' ')
+    node.style.left=x+'px'
+    node.style.width=Math.min(214,1690/(n-1))+'px'
+    node.style.setProperty('--num',552-(raised?raisedHeight(n):baseHeight(n,i))-71+'px')
+    node.style.setProperty('--label',n>=10?'44px':'53px')
     const mark=speaking?id+'号'+(f.phase==='last'?'遗言':f.phase==='night'?'行动':'发言'):id
-    let status=''
-    if (f.phase==='waiting' && f.voters.includes(id) && f.locked) status=f.locked.includes(id)?'已锁定':'思考中'
-    if (f.phase==='reveal') {
-      const vote=f.ballots.at(-1).votes.find(v=>v.id===id)
-      status=vote?(vote.target?'投 '+vote.target+'号'+(vote.weight===1.5?' · 1.5票':''):'弃票'):alive?'无票权':''
-    }
-    node.innerHTML='<b>'+mark+'</b>'+(f.badge===id?'<span class="badge">警长</span>':'')+
-      (role || status?'<span style="top:'+(720-y)+'px;animation-delay:'+(role?i*.035:0)+'s" class="'+(role?'role':'state')+
-        (role==='狼人'?' wolf':'')+'">'+safe(role || status)+'</span>':'')
+    const status=[f.badge===id?'警长':'',(f.human || f.seat?.id)===id?'真人':'',!alive?'出局':''].filter(Boolean).join(' · ')
+    const state=vote?(vote.target?'投 '+vote.target+'号'+(vote.weight===1.5?' × 1.5':''):'弃票'):alive?'无票权':''
+    const delay=role?flipTime(f.finale.order.indexOf(id)):0
+    node.innerHTML='<b>'+mark+'</b><span class="plate">'+safe(seat.model)+(status?'<small>'+status+'</small>':'')+'</span>'+
+      (role?'<span style="animation-delay:'+delay+'s" class="role '+(role==='狼人'?'wolf':role==='平民'?'':'god')+'">'+safe(role)+'</span>':
+        f.phase==='reveal'?'<span class="state">'+state+'</span>':'')+'<span class="tip">'+safe(tip)+'</span>'
   })
 }
-function visual(f) {
+function visual(f,reset=false) {
   stage.classList.toggle('night',f.phase==='night')
-  if ($('h1').textContent!==f.title) {
-    $('h1').textContent=f.title
-    $('h1').animate([{opacity:.25,transform:'translateY(6px)'},{opacity:1,transform:'none'}],{duration:360,easing:'ease-out'})
-  }
+  stage.classList.toggle('ending',!!f.result)
+  stage.classList.toggle('blood',f.result==='狼人胜')
+  stage.dataset.fx=f.fx || f.phase
   standings(f)
   seats(f)
-  lake(f)
-}
-function render(next,autoplay=false,keepVoice=false) {
-  if (!keepVoice) {
-    stop()
-    clearTimeout(noticeTimer)
-    $('#notice').classList.remove('show')
-    $('#notice').textContent=''
+  lake.update(f,reset)
+  $('#curtain').innerHTML=ceremony(f)
+  $('#report').innerHTML=report(f,stream)
+  $('#report').scrollTop=0
+  $('#report').style.animationDelay=f.result?finalDelay(f):'0s'
+  for (const a of stage.getAnimations()) a.cancel()
+  if (f.result) {
+    for (const a of $('#report').getAnimations()) a.startTime=document.timeline.currentTime
   }
+  if (f.shot) stage.animate([{translate:'0 0'},{translate:'-6px 3px'},{translate:'5px -2px'},{translate:'-2px 1px'},{translate:'0 0'}],
+    {duration:300,delay:490})
+}
+function render(next,speak=false,reset=false) {
+  stop()
+  $('#notice').classList.remove('show')
+  $('#notice').textContent=''
   frame=next
   if (director && god && next.observer) director.exposed=true
-  view=project(next,god)
+  view=project(next,god,privateSeat)
   const f=view
-  visual(f)
+  if (f.phase==='end') f.finale??={order:ids(f.config.n)}
+  if (f.result || next.seat?.turn) auto=false
+  if (reset) $('#seats').replaceChildren()
+  if (reset || !f.quote) $('#below').replaceChildren()
+  if (reset || f.phase==='night') $('#surface').replaceChildren()
+  visual(f,reset)
   $('#below').classList.toggle('left',!!(f.speaker && layout(f.config.n)[f.speaker-1]>970))
-  caption($('#below'),'心声',f.quote,f.detail,!f.quote)
+  caption($('#below'),'心声',f.quote,f.detail)
   $('#surface').classList.toggle('audio',!!f.audio)
-  if (!keepVoice) {
-    publicLine(f.still || pages(f.line)[0])
-    if (f.audio) {
-      voice.src=f.audio
-      if (autoplay) replay()
-    } else if (f.line.length>38) replay()
-  } else if (!f.audio) publicLine(pages(f.line)[0])
-  $('#report').innerHTML=f.result?'<b>湖下真相</b><p>'+f.recap.map(safe).join('</p><p>')+'</p>':
-    f.phase==='reveal'?'<p>'+safe(describeBallot(f.ballots.at(-1)))+'</p>':''
-  $('[data-do="view"]').innerHTML=(prefersBlind()?'上帝透视':'学生盲猜')+' <kbd>G</kbd>'
-  $('[data-do="view"]').disabled=!!f.seat
-  $('[data-do="next"]').disabled=!!stream || !!f.seat?.turn || !!f.result
-  $('[data-do="back"]').disabled=!!stream || director.index===0
-  $('[data-do="replay"]').disabled=!f.audio && f.line.length<=38
-  if (!keepVoice) renderHuman()
+  $('#surface').title=f.audio?'重播语音':'重播本幕'
+  parts=pages(f.line)
+  part=f.audio?-1:0
+  publicLine(f.still || f.cues?.[0]?.[1] || parts[0],part)
+  sound.play(f)
+  if (f.audio) {
+    voice.src=f.audio
+    if (speak) playVoice()
+  } else {
+    voice.removeAttribute('src')
+    if (parts.length>1 || auto) schedule(reading())
+  }
+  controls()
+  renderHuman()
+  if (next.seat?.turn && !privateSeat) notice('等待本席定案 · 请在独立设备进入私屏')
 }
 function advance(by) {
-  if (stream || panel) return
-  if (frame.seat?.turn && by>0) {human.hidden=false;notice('请先完成本席选择');return}
+  if (stream || panel || (frame.seat?.turn && by>0)) return
   const list=director.frames
   let index=director.index+by
-  // 公开视角将整夜合并为一幕，不泄露私下有几次动作。
-  if (prefersBlind() && frame.phase==='night' && !frame.seat?.turn) {
-    while (list[index]?.phase==='night' && !list[index].seat?.turn) index+=by
+  // 只停在公开夜幕和本人未定案的回合，不复演已交的输入框。
+  const blind=frame.seat || !god
+  while (list[index]) {
+    const f=list[index]
+    if (f.seat?.turn) break
+    if (f.phase!=='turn' && !(blind && f.phase==='night' && list[index-1]?.phase==='night')) break
+    index+=by
   }
-  if (prefersBlind() && by<0 && list[index]?.phase==='night') {
-    while (list[index-1]?.phase==='night') index--
-  }
-  const next=director.seek(index)
-  if (next!==frame) render(next,by>0 && !!next.audio && !next.still)
+  if (!list[index]) return pause()
+  render(director.seek(index),by>0)
 }
-
-const scenes=[
-  ['开局','classic',f=>f.day===1],
-  ['白天发言','classic',f=>f.day===2 && f.speaker===4],
-  ['平票对决','classic',f=>f.phase==='pk'],
-  ['暗投','classic',f=>f.day===2 && f.phase==='waiting'],
-  ['揭票','classic',f=>f.day===2 && f.phase==='reveal'],
-  ['双狼密谋','classic',f=>f.observer?.pair],
-  ['猎人开枪','extra',f=>f.phase==='shot'],
-  ['警长竞选','extra',f=>f.phase==='run'],
-  ['焦点对质','extra',f=>f.phase==='focus'],
-  ['真人纠错','guard',f=>f.seat?.turn,8],
-  ['终局','classic',f=>f.result],
-  ['和局','draw',f=>f.result],
-  ['十二席','full',f=>f.phase==='ready']
-]
-$('#scenes').innerHTML=scenes.map(([name],i)=>'<button data-scene="'+i+'">'+name+'</button>').join('')
-function jump(index,autoplay=true) {
+function jump(index,speak=true) {
   if (stream) return
   closeSheet()
-  bars()
-  const [,mode,match,id]=scenes[index]
-  director=new Director(mode,examples[mode],id)
-  const chosen=director.seek(director.frames.findIndex(match))
-  for(const button of $('#scenes').children) button.classList.toggle('current',+button.dataset.scene===index)
-  render(chosen,autoplay && !chosen.still)
+  currentScene=index
+  auto=false
+  director=highlight(index)
+  privateSeat=!!director.frame.seat
+  render(director.frame,speak,!god || privateSeat)
+  if (!privateSeat && !god && frame.observer?.fx) notice('学生盲猜已隐藏夜行，隔离观演可切换上帝透视')
 }
-function bars(which) {
-  clearTimeout(hideTimer)
-  for(const name of ['scenes','bar']) $('#'+name).classList.toggle('visible',name===which)
-  if (which) hideTimer=setTimeout(()=>bars(),4100)
-}
+
 function closeSheet() {
+  if (!panel) return
   sheet.hidden=true
+  sheet.replaceChildren()
   stage.classList.remove('setup')
-  if (panel==='setup') visual(view)
+  if (panel==='setup') visual(view,true)
   panel=''
-}
-const closeButton='<button class="close" data-do="close">收起　×</button>'
-function log() {
-  const {config:c,history,seat,recap}=view
-  const intro=c.n+' 席 · '+c.wolves+' 狼 · '+shortList(c.gods)+' · '+c.villagers+' 民 · '+validate(c).goal+
-    '　自救 '+c.self+'　警长'+(c.sheriff?'开':'关')+'　对质'+(c.focus?'开':'关')
-  sheet.innerHTML=closeButton+'<h2>公开记录</h2><p>'+safe(intro)+'</p>'+
-    history.map(h=>'<small>'+safe(h.title)+(h.speaker?'　'+h.speaker+' 号':'')+'</small><p>'+safe(h.line)+'</p>').join('')+
-    (recap?'<h2>终局复盘</h2><p>'+recap.map(safe).join('<br>')+'</p>':'')+
-    (seat?'<h2>仅本席可见 · '+seat.id+'号 '+safe(seat.role)+'</h2><p>'+safe(seat.rights || '')+'<br>'+seat.records.map(safe).join('<br>')+'</p>':'')
-  sheet.scrollTop=sheet.scrollHeight
 }
 function setup() {
   stage.classList.add('setup')
-  visual({title:'组局 · '+draft.n+' 人',config:draft,phase:'setup',alive:ids(draft.n)})
-  const {errors,goal}=validate(draft)
-  const opt=(key,v,selected,text=v)=>'<button class="'+(selected?'selected':'')+'" data-key="'+key+'" data-value="'+v+'">'+text+'</button>'
-  sheet.innerHTML=closeButton+'<h2>盐湖之下</h2>　重新发牌 · 本机仅接管一席'+
-    '<div class="row"><strong>预设人数</strong>'+ids(8).map(i=>opt('n',i+4,draft.n===i+4)).join('')+
-    '<strong class="split">狼人</strong><input aria-label="狼人" type="number" data-count="wolves" min="1" max="4" value="'+draft.wolves+'">'+
-    '<strong>平民</strong><input aria-label="平民" type="number" data-count="villagers" min="1" max="6" value="'+draft.villagers+'">'+
-    '<strong class="split">神职</strong>'+GODS.map(x=>opt('gods',x,draft.gods.includes(x))).join('')+'</div>'+
-    '<div class="row"><strong>女巫自救</strong>'+SELF.map(x=>opt('self',x,draft.self===x)).join('')+
-    '<strong class="split">可选规则</strong>'+opt('focus',1,draft.focus,'焦点对质')+opt('sheriff',1,draft.sheriff,'警长')+'</div>'+
-    '<div id="cast-list">'+draft.seats.map(({id,model,voice})=>opt('seat',id,assigned===id,
-      '<span>'+id+'</span>'+(assigned===id?'真人接管':safe(model))+'<small>'+safe(voice)+'</small>')).join('')+'</div>'+
-    '<div class="row"><span id="valid">'+(errors.length?errors.join('，'):goal+'　'+draft.wolves+' 狼 · '+draft.gods.length+' 神 · '+draft.villagers+' 民')+
-    '</span><button class="submit" data-do="start" '+(errors.length?'disabled':'')+'>开启新局 →</button></div>'
+  visual({title:'组局 · '+draft.n+' 人',config:draft,day:1,phase:'setup',alive:ids(draft.n),human:assigned})
+  sheet.innerHTML=setupPanel(draft,assigned)
 }
-function open(name) {
-  if (panel===name) return closeSheet()
+function refreshPanel() {
+  if (panel==='log') {
+    sheet.innerHTML=logPanel(view,tab)
+    if (tab===0) $('#scroll').scrollTop=$('#scroll').scrollHeight
+  } else if (panel==='profile') {
+    sheet.innerHTML=profile(view,inspected,director?.canJoin)
+  } else if (panel==='scenes') sheet.innerHTML=highlights(currentScene)
+  sheet.scrollTop=0
+}
+function openPanel(name,id=0) {
+  if (name===panel && !id) return closeSheet()
   closeSheet()
-  bars()
-  sheet.className=panel=name
+  pause()
+  sound.stop()
+  panel=name
+  sheet.className=name
   sheet.hidden=false
-  if (name==='log') log()
-  else if (name==='join') {
-    sheet.innerHTML=closeButton+'<h2>真人接管</h2>　继承本席记录与已定选择，本局只可接管一席。<div class="row">'+
-      view.alive.map(id=>'<button data-join="'+id+'">'+id+'号 · '+safe(view.config.seats[id-1].model)+'</button>').join('')+'</div>'
-  }
-  else {
+  if (name==='profile') inspected=id
+  if (name==='log') tab=id
+  if (name==='setup') {
     draft=arrange(structuredClone(frame.config))
     assigned=frame.seat?.id || 0
     setup()
-  }
+  } else refreshPanel()
 }
 sheet.oninput=e=>{
   if (e.target.dataset.count) {
     draft[e.target.dataset.count]=Number(e.target.value)
-    const {errors,goal}=validate(draft)
-    $('#valid').textContent=errors.join('，') || goal+'　'+draft.wolves+' 狼 · '+draft.gods.length+' 神 · '+draft.villagers+' 民'
-    $('[data-do="start"]').disabled=!!errors.length
+    $('#valid').textContent=validText(draft)
+    $('[data-do="start"]').disabled=!!validate(draft).errors.length
   }
 }
 sheet.onclick=e=>{
-  if (e.target.dataset.join) {
-    const next=director.takeOver(Number(e.target.dataset.join))
+  const b=e.target.closest('button')
+  if (!b) return
+  if (b.dataset.join) {
+    const next=director.takeOver(+b.dataset.join)
     closeSheet()
-    render(next)
-    notice('已接管 '+next.seat.id+' 号 · '+next.seat.role+'　按 L 查看本席记录')
-    return
+    privateSeat=false
+    render(next,false,true)
+    notice('已接管 '+next.seat.id+' 号 · 请在独立设备进入私屏')
   }
-  const el=e.target.closest('[data-key]')
-  if (!el) return
-  const {key,value}=el.dataset
+  if (b.dataset.tab!==undefined) {
+    tab=+b.dataset.tab
+    refreshPanel()
+  }
+  if (b.dataset.scene!==undefined) jump(+b.dataset.scene)
+  const {key,value}=b.dataset
+  if (!key) return
   if (key==='n') {
     draft={...arrange(preset(+value)),self:draft.self,sheriff:draft.sheriff,focus:draft.focus}
     if (assigned>draft.n) assigned=0
   } else if (key==='seat') assigned=assigned===+value?0:+value
   else if (key==='gods') {
     draft.gods=draft.gods.includes(value)?draft.gods.filter(g=>g!==value):[...draft.gods,value]
+    draft.villagers=draft.n-draft.wolves-draft.gods.length
   } else if (key==='self') draft.self=value
   else draft[key]=!draft[key]
   setup()
 }
-
-let selected
 function renderHuman() {
   const seat=view.seat,turn=seat?.turn
   human.hidden=!turn
-  selected=null
-  pending=false
+  selected=invalid=null
   if (!turn) {human.replaceChildren();return}
   const speech=isSpeech(turn.kind)
   human.innerHTML='<h2>'+seat.id+'号 · '+safe(seat.role)+' · '+safe(turn.label)+'</h2><small>'+safe(turn.audience)+
-    '　按 L 查阅本席记录</small><p>'+safe(seat.records.at(-1) || '仅本席可见')+'</p>'+
-    (speech?'<textarea placeholder="输入本次正文，或选择过"></textarea>':'')+
+    '　<button data-do="own">查看本席记录 ↗</button></small><p>'+safe(seat.records.at(-1) || '仅本席可见')+'</p>'+
+    (speech?'<textarea aria-label="发言正文" placeholder="输入本次正文，或选择过"></textarea>':'')+
     '<div class="choices">'+turn.choices.map((c,i)=>'<button data-option="'+i+'">'+safe(label(c))+'</button>').join('')+'</div>'+
-    '<p id="error">'+safe(turn.error || turn.reason || '')+'</p><div class="row"><input id="note" placeholder="本席私记（可选）">'+
-    (!stream?'<button class="test" data-do="illegal">模拟非法提交</button>':'')+
-    '<button class="submit" data-do="send">确认定案 →</button></div>'
-  if (speech) {
-    const text=human.querySelector('textarea')
-    text.oninput=()=>human.querySelector('[data-option="1"]').click()
-  }
+    '<p id="error">'+safe(turn.error?('第 '+turn.attempts+' 次退回 · '+turn.error):turn.reason || (speech?'':turn.choices.some(c=>c.target)?'点击湖岸人物选择目标，再确认定案。':''))+'</p>'+
+    '<div class="row"><input id="note" aria-label="本席私记" placeholder="本席私记（可选）">'+
+    '<button class="submit" data-do="send" '+(pending?'disabled':'')+'>'+(pending?'已锁定 · 等待裁判':'确认定案 →')+'</button></div>'
+  if (speech) human.querySelector('textarea').oninput=()=>select(turn.choices[1])
+}
+function select(choice,bad=false) {
+  if (pending) return
+  selected=choice
+  invalid=bad
+  const turn=view.seat.turn
+  for(const b of human.querySelectorAll('[data-option]')) b.classList.toggle('selected',turn.choices[b.dataset.option]===choice)
+  lake.select(bad?0:choice.target)
+  $('#error').textContent=bad?reason(choice.target)+'　确认提交才计入纠错。':'已选 · '+label(choice)
+  human.querySelector('.submit').textContent=bad?'确认提交此选择 →':'确认定案 →'
+}
+function reason(id) {
+  const turn=view.seat.turn
+  if (!view.alive.includes(id)) return id+' 号已出局。'
+  return turn.reason || (id===view.seat.id?'本次行动不能选择自己。':id+' 号不在合法目标中。')
 }
 human.onclick=e=>{
   const i=e.target.dataset.option
-  if (i===undefined) return
-  selected=view.seat.turn.choices[i]
-  for (const b of human.querySelectorAll('[data-option]')) b.classList.toggle('selected',b===e.target)
+  if (i!==undefined) select(view.seat.turn.choices[i])
 }
-async function decide(illegal) {
+$('#seats').onpointerover=e=>{
+  const b=e.target.closest('.seat')
+  if (b && !b.contains(e.relatedTarget)) lake.hover(+b.dataset.id)
+}
+$('#seats').onpointerout=e=>{
+  const b=e.target.closest('.seat')
+  if (b && !b.contains(e.relatedTarget)) lake.hover(0)
+}
+$('#seats').onclick=e=>{
+  const id=+e.target.closest('.seat')?.dataset.id
+  if (!id) return
+  if (panel==='setup') {
+    assigned=assigned===id?0:id
+    return setup()
+  }
+  const turn=view.seat?.turn
+  if (!turn?.choices.some(c=>c.target) || e.shiftKey) return openPanel('profile',id)
+  closeSheet()
+  const possible=turn.choices.filter(c=>c.target===id)
+  if (!possible.length) return select({action:turn.choices.find(c=>c.target).action,target:id},true)
+  const same=possible.find(c=>c.action===selected?.action)
+  select(same || possible[0])
+  if (possible.length>1) $('#error').textContent+='　也可在上方选择另一瓶药'
+}
+async function decide() {
   if (pending || !view.seat?.turn) return
-  const choice=illegal?{action:'越权'}:{...selected}
+  const choice={...selected}
   if (choice.action==='发言') choice.text=human.querySelector('textarea').value
   const note=$('#note').value
   if (stream) {
     pending=true
-    try {await send(choice,note)} catch (err) {pending=false;notice(err.message)}
+    const button=human.querySelector('.submit')
+    button.disabled=true
+    button.textContent='等待裁判'
+    const submitted=frame
+    try {
+      await send(choice,note)
+      if (frame===submitted && privateSeat) {
+        human.querySelector('.submit').textContent='已锁定 · 等待裁判'
+        $('#seats [data-id="'+view.seat.id+'"] .plate small').textContent='真人 · 已锁定'
+      }
+    } catch (err) {
+      if (frame!==submitted) return
+      pending=false
+      if (privateSeat) {
+        human.querySelector('.submit').disabled=false
+        human.querySelector('.submit').textContent='重新提交'
+      }
+      notice(err.message)
+    }
     return
   }
   const res=director.decide(choice,note)
   if (res.error) {
-    $('#error').textContent='第 '+res.attempts+' 次退回 · '+res.error+'　还可提交 '+(3-res.attempts)+' 次'
+    $('#error').textContent='第 '+res.attempts+' 次退回 · '+(invalid?reason(choice.target):res.error)+'　还可提交 '+(3-res.attempts)+' 次'
+    $('#error').animate([{opacity:.25,translate:'8px'},{opacity:1,translate:'0'}],{duration:360})
   } else {
     render(director.frame)
     notice(res.fallback?'第三次非法，按规则定案为「'+label(res.choice)+'」':'本席已定案')
   }
 }
 const actions={
-  back:()=>advance(-1),next:()=>advance(1),replay,
-  mute:()=>{voice.muted=!voice.muted;$('[data-do="mute"]').innerHTML=(voice.muted?'开声':'静音')+' <kbd>M</kbd>';notice(voice.muted?'已静音':'已开声')},
+  auto:toggleAuto,
+  back:()=>{auto=false;advance(-1)},next:()=>{auto=false;advance(1)},
+  replay:()=>{if (!panel && !frame.seat?.turn) render(frame,true)},
+  mute:()=>{sound.mute(!voice.muted);controls()},
   full:()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>notice('当前浏览器未开放全屏')),
+  fold:()=>{bar.hidden=!bar.hidden;$('#unfold').hidden=!bar.hidden},
   view:()=>{
-    if (view.seat || panel==='setup') return
-    god=!god
+    if (btn('view').disabled) return
+    closeSheet()
+    if (frame.seat) privateSeat=!privateSeat
+    else god=!god
+    // 只续播同一段公开发言。切换视角时立即清空旧视角的文字、席位反馈和音效。
+    const resume=!!view.audio && !voice.paused
+    const position=voice.currentTime
     render(frame,false,true)
-    notice(god?'上帝透视':'学生盲猜')
+    if (view.audio) {
+      if (position>0) voice.currentTime=position
+      if (resume || auto) playVoice()
+    }
+    notice(frame.seat?(privateSeat?'本席私屏 · 请勿共屏':'共屏 · 仅公开信息'):god?'上帝透视':'学生盲猜')
   },
-  setup:()=>{if (!stream) open('setup')},log:()=>open('log'),close:closeSheet,
+  setup:()=>{if (!stream) openPanel('setup')},log:()=>openPanel('log'),matrix:()=>openPanel('log',1),close:closeSheet,
+  own:()=>openPanel('profile',view.seat.id),
   start:()=>{
     if (stream || validate(draft).errors.length) return
     closeSheet()
     director=new Director('custom',draft,assigned)
-    render(director.frame)
-    if (assigned) notice('你是 '+assigned+' 号 · '+view.seat.role+'　按 L 查看本席记录')
+    currentScene=null
+    god=privateSeat=auto=false
+    render(director.frame,false,true)
+    notice(assigned?'已选 '+assigned+' 号 · 在独立设备进入私屏':'可点人接管，或开启自动演播')
+  },
+  restart:()=>{
+    if (stream) return
+    auto=true
+    render(director.seek(0),true,true)
   },
   human:()=>{
-    if (frame.seat) {
-      if (frame.seat.turn) human.hidden=!human.hidden
-      else open('log')
-    } else if (!stream && director.mode==='custom') {
-      if (director.canJoin) open('join')
-      else notice(director.exposed?'本局已查看隔离信息，不能接管':'请在最新一幕的行动结清后接管')
-    } else if (!stream) jump(9)
+    if (frame.seat) actions.view()
+    else if (director?.canJoin) openPanel('profile',frame.alive[0])
+    else notice('可在组局时选座，或于未透视的自定义局结清后接管')
   },
-  scenes:()=>{if(!stream) bars($('#scenes').classList.contains('visible')?null:'scenes')},
-  illegal:()=>decide(true),send:()=>decide(false)
+  scenes:()=>{if(!stream) openPanel('scenes')},send:decide
 }
-const keys={ArrowLeft:'back',ArrowRight:'next',' ':'next',r:'replay',m:'mute',s:'setup',l:'log',h:'human',g:'view',f:'full',Tab:'scenes'}
+const keys={ArrowLeft:'back',ArrowRight:'next',' ':'auto',r:'replay',m:'mute',s:'setup',l:'log',h:'human',g:'view',f:'full',Tab:'scenes'}
 document.addEventListener('keydown',e=>{
-  if (e.key==='Escape') {closeSheet();bars();document.activeElement.blur();return}
+  if (e.key==='Escape') {closeSheet();document.activeElement.blur();return}
   if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || /INPUT|TEXTAREA/.test(e.target.tagName)) return
-  if ($('#scenes').classList.contains('visible') && ['ArrowRight','ArrowLeft','Enter'].includes(e.key)) {
-    e.preventDefault()
-    const buttons=[...$('#scenes').children]
-    const index=buttons.indexOf($('#scenes .current'))
-    if (e.key==='Enter') jump(Math.max(0,index))
-    else {
-      const next=(index+(e.key==='ArrowRight'?1:-1)+buttons.length)%buttons.length
-      buttons.forEach((b,i)=>b.classList.toggle('current',i===next))
-      bars('scenes')
-    }
-    return
-  }
+  if (e.key==='Tab' && (panel || frame.seat?.turn || stream)) return
+  if (e.key==='Enter' && e.target.id==='surface') return actions.replay()
   const action=keys[e.key.length===1?e.key.toLowerCase():e.key]
   if (action && frame) {
     e.preventDefault()
@@ -417,19 +536,19 @@ document.addEventListener('keydown',e=>{
 stage.addEventListener('click',e=>{
   const b=e.target.closest('button')
   if (b?.dataset.do && frame) actions[b.dataset.do]()
-  if (b?.dataset.scene) jump(+b.dataset.scene)
-})
-stage.addEventListener('pointermove',e=>{
-  const y=(e.clientY-stage.getBoundingClientRect().top)/scale
-  if (y>1050 || e.target.closest('#bar')) bars('bar')
-  else if (!stream && !panel && (y<26 || e.target.closest('#scenes'))) bars('scenes')
-  else if (y>115 && y<960) bars()
-})
-stage.addEventListener('pointerleave',()=>bars())
-stage.addEventListener('pointerdown',e=>{
-  if (e.pointerType==='touch' && !e.target.closest('button,aside')) bars('bar')
+  else if (!b && panel && !e.target.closest('#sheet')) closeSheet()
 })
 if (stream) {
-  for(const action of ['setup','scenes']) $('[data-do="'+action+'"]').hidden=true
-  send=connect(stream,f=>{render(f,true);if (panel==='log') log()},notice)
-} else jump(2,false)
+  god=false
+  for(const action of ['setup','scenes','back','next','auto']) btn(action).hidden=true
+  send=connect(stream,f=>{
+    pending=false
+    if (frame?.game!==f.game || frame?.seat?.id!==f.seat?.id) {
+      god=false
+      closeSheet()
+      privateSeat=false
+    }
+    render(f,true,!!f.seat || !f.observer)
+    if (panel) refreshPanel()
+  },notice)
+} else jump(scenes.findIndex(([name])=>name.startsWith('平票对决')),false)

@@ -1,3 +1,4 @@
+import {paintLake} from './lake-fx.js'
 // 以母本的像素为世界坐标。先将岸上所有人物绘制到透明纹理，
 // 再用同一张纹理采样实体和倒影。纹理坐标的原点在脚底。
 const W=1920,H=1080,Y=552,BAND=288
@@ -28,15 +29,16 @@ precision highp float;
 in vec2 uv;
 out vec4 pixel;
 uniform sampler2D figure,noiseMap;
-uniform float time,seed,lifted,dead,alpha;
+uniform float time,seed,lifted,dead,alpha,hover,mirror;
 uniform int mode;
 void main(){
   vec2 q=vec2(uv.x*1.16-.08,1.-uv.y);
+  if(mirror>0.) q.x=1.-q.x;
   float t=time+seed*3.8;
   float fabric=smoothstep(.1,.94,q.y)*(1.-smoothstep(.0,.8,q.x));
   float breeze=sin(t*1.75+q.y*5.)+.33*sin(q.y*13.+t*2.3);
-  q.x+=(.016+.031*lifted)*fabric*breeze+.003*sin(t*1.42)*(1.-q.y);
-  q.y+=.014*fabric*sin(q.x*5.+t*1.7);
+  q.x+=(.031+.045*lifted)*fabric*breeze+.008*sin(t*1.42)*(1.-q.y);
+  q.y+=.026*fabric*sin(q.x*5.+t*1.7);
   float n=texture(noiseMap,q*.55+vec2(-t*.032,.0)).g;
   q.x+=dead*.16*(n-.13);
   vec4 f=texture(figure,q);
@@ -45,10 +47,14 @@ void main(){
   if(mode==0){
     float v=dot(f.rgb,vec3(.3,.6,.1));
     vec3 red=vec3(max(0.,v*3.9-.046*f.a),v*.29,v*.34);
-    f.rgb=mix(f.rgb,red,ink*smoothstep(.115,.18,q.y)*(1.-smoothstep(.90,.94,q.y)));
+    f.rgb=mix(f.rgb,red*1.27,ink*smoothstep(.115,.18,q.y)*(1.-smoothstep(.90,.94,q.y)));
   }else if(mode==1){
     f.rgb*=vec3(.90,.98,1.);
     f.rgb=mix(vec3(dot(f.rgb,vec3(.15,.4,.45))),f.rgb,ink);
+  }
+  if(hover>0.){
+    float edge=abs(f.a-texture(figure,q+vec2(.014,.006)).a);
+    f.rgb+=vec3(.92,.78,.59)*hover*(edge+.13*f.a);
   }
   float fade=1.-smoothstep(.0,.22,dead*1.55-.45*(q.y+n));
   pixel=f*(alpha*fade);
@@ -59,7 +65,7 @@ precision highp float;
 in vec2 uv;
 out vec4 pixel;
 uniform sampler2D plate,shore,beast,noiseMap;
-uniform float time,night,pk,wolf,origin,reveal,shot;
+uniform float time,night,pk,wolf,origin,reveal,shot,age,blade,dawn,finale,closing,energy;
 uniform vec2 gun;
 float sat(float a){return clamp(a,0.,1.);}
 float ring(vec2 d,float age,float speed) {
@@ -83,23 +89,55 @@ void main(){
       vec3 ridge=vec3(.014,.042,.085)+lake*.065;
       float dust=texture(noiseMap,p/256.).b;
       vec3 stars=vec3(smoothstep(.986,1.,dust)*(.23+.16*sin(t+257.*mist)));
-      dusk+=stars+.037*mist;
+      float fog=texture(noiseMap,at*vec2(.024,.17)+vec2(t*.003,-t*.003)).r;
+      dusk+=stars+.03*mist;
+      dusk+=vec3(.20,.24,.27)*fog*smoothstep(.24,.48,at.y);
       lake=mix(lake,mix(ridge,dusk,sky),night);
+      lake+=night*.14*fog*exp(-abs(z+62.)*.017);
     }
   }else{
     vec2 wind=vec2(p.x*.00057,z*.0031);
     vec3 n=texture(noiseMap,wind+vec2(-t*.036,t*.091)).rgb;
     vec3 m=texture(noiseMap,wind*vec2(.32,.29)+vec2(t*.008,-t*.031)).rgb;
     wave=(n.r-.5)*2.4+(m.g-.5)*1.55+(n.b-.5)*.35;
-    wave*=sat(.08+z*.027)*(1.+night*.7);
+    wave*=sat(.08+z*.027)*(1.5+night*.7);
     if(reveal<2.34) ripple=ring(vec2(p.x-origin,z*1.9),reveal,325.);
-    if(shot>.22 && shot<2.55) hit=ring(vec2(p.x-gun.y,z*2.7),shot-.22,582.);
+    if(shot>.49 && shot<2.82) hit=ring(vec2(p.x-gun.y,z*2.7),shot-.49,582.);
+    if(blade>0. && age>.55 && age<2.8){
+      hit+=ring(vec2(p.x-blade,z*2.),age-.55,275.);
+      float splinter=sat(1.-abs(p.x-blade)/119.)*sat(1.-z/258.)*sat(2.8-age);
+      wave+=splinter*(n.b-.5)*22.;
+    }
     lake=textureLod(plate,at+vec2(0.,(wave*1.6+hit*16.)/1080.),0.).rgb;
     lake*=mix(vec3(1.),vec3(.116,.175,.27),night);
-    lake+=vec3(.58,.8,.91)*((n.g-.5)*.026+(m.r-.5)*.027+hit*.11);
+    lake+=vec3(.58,.8,.91)*((n.g-.5)*.052+(m.r-.5)*.046+hit*.11);
     float glint=smoothstep(.79,.98,n.g)*smoothstep(.55,.96,m.r);
     lake+=vec3(.105,.125,.125)*glint*max(0.,1.-z*.007);
-    lake+=vec3(.16,.008,.001)*(max(0.,ripple)+abs(hit));
+    lake+=vec3(.37,.024,.001)*(max(0.,ripple)+abs(hit));
+  }
+  if(dawn>0.) {
+    float halo=exp(-length(vec2((p.x-1030.)*.26,z+78.))*.0045);
+    lake+=vec3(.68,.38,.105)*halo*dawn;
+  }
+  if(finale!=0.){
+    vec2 moon=vec2(p.x-1488.,abs(z)+wave*2.-320.);
+    float halo=exp(-length(moon)*.0035);
+    vec3 sky;
+    if(finale<0.) {
+      sky=lake*vec3(.23,.057,.108)+vec3(.42,.013,.011)*halo;
+      float craters=texture(noiseMap,p*.00016).r*.12+texture(noiseMap,p*.0007).g*.09;
+      sky+=vec3(.92,.18,.06)*(1.-smoothstep(82.,86.,length(moon)))*(1.-craters);
+      sky+=vec3(.13,.017,.01)*exp(-abs(length(moon)-85.)*.12);
+      sky+=vec3(.24,.018,.012)*exp(-abs(z)*.006);
+    }else if(finale==1.){
+      sky=lake*vec3(1.04,.88,.74)+vec3(.34,.24,.16)*halo;
+      sky+=vec3(.32,.15,.055)*exp(-abs(z)*.009);
+    }else{
+      float fog=texture(noiseMap,at*vec2(.023,.082)+vec2(t*.003,0.)).r;
+      sky=vec3(.89,.95,1.)*(dot(lake,vec3(.3,.5,.2))+.45*fog*exp(-abs(z)*.004));
+    }
+    sky=mix(sky,lake*vec3(.17,.39,.57),smoothstep(40.,285.,z)*.88);
+    lake=mix(lake,sky,closing);
   }
   if(abs(z)<286.){
     float dx=z>0.?wave*(2.35+z*.019)+ripple*5.+hit*14.:0.;
@@ -120,14 +158,15 @@ void main(){
     vec2 smoke=texture(noiseMap,q*.049+vec2(t*.002,t*-.001)).rg-.5;
     float distanceToHead=length((q-vec2(.8,.56))*vec2(1.45,1.));
     float drift=smoothstep(.07,.64,distanceToHead);
-    q+=smoke*(.001+.023*drift+.12*(1.-wolf));
+    q.y+=.009*sin(t*2.15)*smoothstep(.0,.5,q.y);
+    q+=smoke*(.006+.041*drift+.12*(1.-wolf));
     q.x+=wave*.00045+sin(q.y*31.+t*1.55)*(.0006+.008*drift);
     q.y+=ripple*.045+.002*sin(q.x*16.+t*1.4);
     vec4 w=textureLod(beast,q,1.);
     float mask=smoothstep(.0,.11,q.x)*(1.-smoothstep(.941,1.,q.x))*
       smoothstep(.045,.42,q.y)*(1.-smoothstep(.94,1.,q.y));
     float ink=mask*wolf*smoothstep(.0,.46,wolf*1.7-distanceToHead+.28*smoke.r);
-    vec3 fire=w.rgb*vec3(.84,.89,.9);
+    vec3 fire=w.rgb*vec3(.96+.11*sin(t*2.15),.84,.88);
     vec3 screen=1.-(1.-lake)*(1.-fire);
     ink*=.68+.32*smoothstep(.15,.74,q.x);
     lake=mix(lake,mix(screen,lake*(1.-w.a)+fire,.77),ink);
@@ -135,10 +174,12 @@ void main(){
   }
   float edge=abs(z)<20.?exp(-abs(z-1.)*.49):0.;
   lake+=edge*vec3(.19,.062,.018)*(.23+pk+.73*night);
+  lake+=edge*vec3(.67,.64,.48)*(.5+.5*sin(p.x*.046+t*3.2))*(.47+energy);
+  if(shot<.3) lake*=.42+.58*exp(-abs(p.x-gun.x)*.003);
   if(shot>=0. && shot<1.3){
-    float x=mix(gun.x,gun.y,sat(shot*4.5));
+    float x=mix(gun.x,gun.y,sat((shot-.3)*5.3));
     float d=abs(p.x-clamp(p.x,min(gun.x,x),max(gun.x,x)));
-    float trace=exp(-abs(z+4.)*.21-d*.086)*exp(-max(0.,shot-.23)*5.);
+    float trace=exp(-abs(z+4.)*.21-d*.086)*exp(-max(0.,shot-.49)*5.);
     lake+=vec3(1.2,.045,.016)*(trace+exp(-length(vec2(x-p.x,z+3.))*.034)*sat(1.-shot));
   }
   pixel=vec4(lake,1.);
@@ -227,6 +268,8 @@ function renderer(gl,images) {
       gl.uniform1f(a.lifted,c.lifted)
       gl.uniform1f(a.dead,c.dead)
       gl.uniform1f(a.alpha,c.alpha)
+      gl.uniform1f(a.hover,c.hover)
+      gl.uniform1f(a.mirror,c.mirror)
       gl.uniform1i(a.mode,c.asset==='empty'?2:c.asset==='scarlet'?1:0)
       gl.drawArrays(gl.TRIANGLE_STRIP,0,4)
     }
@@ -234,7 +277,7 @@ function renderer(gl,images) {
     gl.disable(gl.BLEND)
     gl.viewport(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight)
     gl.useProgram(b.program)
-    for (const key of ['time','night','pk','wolf','origin','reveal','shot']) gl.uniform1f(b[key],v[key])
+    for (const key of ['time','night','pk','wolf','origin','reveal','shot','age','blade','dawn','finale','closing','energy']) gl.uniform1f(b[key],v[key])
     gl.uniform2f(b.gun,...v.gun)
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4)
   }
@@ -272,7 +315,7 @@ function flatRenderer(ctx,images) {
   }
 }
 
-export async function mountLake(canvas,mist) {
+export async function mountLake(canvas,mist,level) {
   const imgs={}
   await Promise.all(textures.map(async k=>{
     const img=new Image()
@@ -283,56 +326,86 @@ export async function mountLake(canvas,mist) {
   const gl=canvas.getContext('webgl2',{alpha:false,antialias:false,depth:false,powerPreference:'high-performance'})
   const draw=gl?renderer(gl,imgs):flatRenderer(canvas.getContext('2d'),imgs)
   const fog=mist.getContext('2d')
+  canvas.dataset.renderer=gl?'webgl2':'canvas'
   const v={time:0,night:0,pk:0,wolf:0,origin:664,reveal:9,shot:9,gun:[0,0]}
-  let seats=[],last=performance.now(),goalNight=0,goalPK=0,goalWolf=0,particles=[],prev
-  function update(f) {
-    const n=f.config.n, xs=layout(n), instant=!prev
-    const shot=f.shot && (prev?.seq!==f.seq || prev?.game!==f.game)
-    if (shot) {v.shot=0; v.gun=f.shot.map(id=>xs[id-1])}
+  const ui={hover:0,selected:0,legal:[],cue:0,cueStart:0}
+  let seats=[],xs,prev,last=performance.now(),start,goalNight,goalWolf
+  // 保持人物纹理、字与点选坐标不变。持续掉帧时只降低镜面合成的采样密度。
+  let sample=0,elapsed=0
+  function adapt(ms) {
+    if (!gl || canvas.width<=1440 || ms>100 || document.hidden) return
+    elapsed+=ms
+    if (++sample<60) return
+    if (elapsed>1120) {
+      canvas.width-=240
+      canvas.height=canvas.width*9/16
+    }
+    sample=elapsed=0
+  }
+  function update(f,reset=false) {
+    const n=f.config.n, instant=!prev
+    xs=layout(n)
+    start=performance.now()
+    v.age=0
+    v.gun=f.shot?f.shot.map(id=>xs[id-1]):[0,0]
+    v.blade=f.fx==='knife' && f.target?xs[f.target-1]:0
+    v.finale=f.result?({'好人胜':1,'狼人胜':-1,'和局':2})[f.result]:0
     goalNight=Number(f.phase==='night')
-    goalPK=Number(f.phase==='pk')
     goalWolf=Number(Boolean(f.wolf && f.speaker))
-    if (goalWolf && (!prev?.wolf || f.speaker!==prev.speaker)) {
+    if (goalWolf) {
       v.origin=xs[f.speaker-1]
       v.reveal=instant?9:0
-      v.wolf=instant?1:0
-    }
-    const closed=goalNight && !f.speaker
-    if (!f.wolf && !f.quote) {v.wolf=0; v.reveal=9}
-    if (instant) { v.night=goalNight; v.pk=goalPK }
+      if (!prev?.wolf || f.speaker!==prev.speaker) v.wolf=instant?1:0
+    } else if (reset || !f.quote) {v.wolf=0; v.reveal=9}
+    if (instant || (reset && goalNight)) v.night=goalNight
+    if (f.fx==='dawn') v.night=.94
+    ui.hover=ui.selected=ui.cue=ui.cueStart=0
+    ui.legal=[...new Set(f.seat?.turn?.choices.map(c=>c.target).filter(Boolean))]
     seats=xs.map((x,i)=>{
       const id=i+1
       const old=prev?.config.n===n && seats[i]
       const up=Number(f.pair?.includes(id) || f.speaker===id)
       const dead=Number(!f.alive.includes(id))
-      const kill=shot && f.shot[1]===id
-      const down=kill?0:(old?old.down:dead)
-      return {x,id,i,n,up,dead,down,delay:kill?.22:0,lift:closed?0:old?old.lift:instant?up:0}
+      return {x,id,i,n,up,dead,hover:0,dying:f.gone?.includes(id),
+        mirror:f.fx==='duel' && f.pair.includes(id) && x>xs[f.pair.find(k=>k!==id)-1]?1:0,
+        lift:reset || instant?up:old?old.lift:0}
     })
     prev=f
+    if (reset) {
+      fog.clearRect(0,0,W,H)
+      v.wolf=goalWolf
+      v.reveal=9
+    }
     if (instant) requestAnimationFrame(tick)
   }
   function tick(now) {
-    const dt=Math.min((now-last)/1000,.075)
+    adapt(now-last)
+    const dt=Math.min((now-last)/1000,.1)
     last=now
     v.time+=dt
-    v.shot+=dt
+    v.age=Math.max(0,(now-start)/1000)
+    v.shot=prev.shot?v.age:9
     v.reveal+=dt
-    v.night+=(goalNight-v.night)*(1-Math.exp(-dt*1.8))
-    v.pk+=(goalPK-v.pk)*(1-Math.exp(-dt*3))
+    v.night+=(goalNight-v.night)*(1-Math.exp(-dt*2.2))
+    v.pk=Number(prev.phase==='pk')
     v.wolf+=(goalWolf-v.wolf)*(1-Math.exp(-dt*3.4))
+    v.dawn=prev.fx==='dawn'?Math.sin(Math.PI*clamp(v.age/3.5)):0
+    v.closing=ease(v.age*.87)
+    v.energy=prev.speaker?level() || .32*(1+Math.sin(v.time*6)):0
     const actors=[]
     for (const c of seats) {
       const {i,id,n,x}=c
       c.lift+=(c.up-c.lift)*(1-Math.exp(-dt*5.1))
-      c.delay-=dt
-      if (c.delay<=0) c.down=clamp(c.down+(c.dead?1:-1)*dt*1.05)
-      const down=ease(c.down), lift=ease(c.lift), pose=poses[i]
+      c.hover+=(Number(ui.hover===id)-c.hover)*(1-Math.exp(-dt*12))
+      const down=c.dying?ease((v.age-(prev.shot ? .49 : .29))*1.08):c.dead
+      const lift=ease(c.lift), pose=poses[i]
       const h=(baseHeight(n,i)*(1-lift)+raisedHeight(n)*lift)*(1-.76*down**2)
       const hero=(i===2 && n<=9)||!gl
       const red=hero?ease(lift*1.65-.18):0
       function sprite(asset,anchor,width,height,alpha,dead=0) {
-        if (alpha>.001) actors.push({asset,x:x-anchor*width,y:0,w:width,h:height,alpha,dead,id,lifted:lift})
+        const mirror=c.mirror && lift>.01?1:0
+        if (alpha>.001) actors.push({asset,x:x-(mirror?1-anchor:anchor)*width,y:0,w:width,h:height,
+          alpha,dead,id,lifted:lift,hover:c.hover,mirror})
       }
       if (down<1) {
         sprite('coat-'+(pose+1),anchors[pose],h*.59,h,1-red,down)
@@ -340,26 +413,11 @@ export async function mountLake(canvas,mist) {
       }
       const width=Math.min(190,1550/n)
       sprite('empty',.56,width,width*.185,ease((down-.34)*1.56))
-      if (c.dead && down>0 && down<1) {
-        for (let j=0;j<dt*230;j++) particles.push({x:x+Math.random()*60-32,y:Y-Math.random()*h,
-          speed:Math.random()*68+8,life:1,r:.7+Math.random()*2.4})
-      }
     }
     draw(v,actors)
-    if (particles.length) {
-      fog.clearRect(0,0,W,H)
-      for(const p of particles) {
-        p.x-=p.speed*dt
-        p.y-=dt*39
-        p.life-=dt*1.17
-        fog.fillStyle='rgba(21,37,44,'+Math.max(0,p.life*.31)+')'
-        fog.beginPath()
-        fog.arc(p.x,p.y,p.r,0,Math.PI*2)
-        fog.fill()
-      }
-      particles=particles.filter(p=>p.life>0)
-    }
+    paintLake(fog,prev,v,xs,ui)
     requestAnimationFrame(tick)
   }
-  return update
+  return {update,hover(id){ui.hover=id;ui.since=v.time},select(id){ui.selected=id},
+    cue(index){ui.cue=index;ui.cueStart=v.age}}
 }

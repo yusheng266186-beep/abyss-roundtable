@@ -12,29 +12,35 @@
   <canvas id="lake" width="1920" height="1080"></canvas>
   <canvas id="mist" width="1920" height="1080"></canvas>
   <section id="summary">
+    <div id="chapter"></div>
     <h1></h1>
     <div id="scores"></div>
     <div id="order"></div>
   </section>
-  <section id="surface" aria-live="polite"></section>
+  <section id="surface" aria-live="polite" role="button" tabindex="0"></section>
   <section id="below"></section>
-  <section id="seats" aria-label="席位"></section>
+  <section id="seats" aria-label="湖岸席位"></section>
   <section id="report"></section>
-  <aside id="sheet" hidden></aside>
+  <div id="curtain"></div>
   <aside id="human" hidden></aside>
-  <nav id="scenes" aria-label="场景跳转"></nav>
+  <aside id="sheet" hidden></aside>
   <nav id="bar" aria-label="导演控制">
-    <button data-do="back">上一步 <kbd>←</kbd></button>
-    <button data-do="next">下一幕 <kbd>→</kbd></button>
-    <button data-do="replay">重播语音 <kbd>R</kbd></button>
-    <button data-do="mute">静音 <kbd>M</kbd></button>
-    <button data-do="view">学生盲猜 <kbd>G</kbd></button>
-    <button data-do="setup">组局 <kbd>S</kbd></button>
-    <button data-do="log">历史 <kbd>L</kbd></button>
-    <button data-do="human">真人接管 <kbd>H</kbd></button>
-    <button data-do="scenes">场景 <kbd>Tab</kbd></button>
-    <button data-do="full">全屏 <kbd>F</kbd></button>
+    <button data-do="auto"></button>
+    <button data-do="back" title="上一步（←）">上一步</button>
+    <button data-do="next" title="下一步（→）">下一步</button>
+    <i></i>
+    <button data-do="replay" title="重播语音与演出（R）">重播</button>
+    <button data-do="mute" title="语音与音效（M）"></button>
+    <i></i>
+    <button data-do="view" title="切换视角（G）"></button>
+    <button data-do="log" title="战局与票型（L）">战局与票型</button>
+    <button data-do="setup" title="组局与选座（S）">组局选座</button>
+    <button data-do="scenes" title="高光场景（Tab）">高光场景</button>
+    <i></i>
+    <button data-do="full" title="全屏（F）">全屏</button>
+    <button data-do="fold" aria-label="折叠操控条" title="折叠操控条"></button>
   </nav>
+  <button id="unfold" data-do="fold" hidden>展开操控</button>
   <output id="notice" role="status"></output>
 </main>
 <audio id="voice" preload="auto"></audio>
