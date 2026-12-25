@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#041824">
+  <title>深渊圆桌 · 盐湖之下</title>
+  <link rel="stylesheet" href="salt-lake.css">
+</head>
+<body>
+<main id="stage" aria-label="盐湖之下">
+  <canvas id="lake" width="1920" height="1080"></canvas>
+  <canvas id="mist" width="1920" height="1080"></canvas>
+  <section id="summary">
+    <h1></h1>
+    <div id="scores"></div>
+    <div id="order"></div>
+  </section>
+  <section id="surface" aria-live="polite"></section>
+  <section id="below"></section>
+  <section id="seats" aria-label="席位"></section>
+  <section id="report"></section>
+  <aside id="sheet" hidden></aside>
+  <aside id="human" hidden></aside>
+  <nav id="scenes" aria-label="场景跳转"></nav>
+  <nav id="bar" aria-label="导演控制">
+    <button data-do="back">上一步 <kbd>←</kbd></button>
+    <button data-do="next">下一幕 <kbd>→</kbd></button>
+    <button data-do="replay">重播语音 <kbd>R</kbd></button>
+    <button data-do="mute">静音 <kbd>M</kbd></button>
+    <button data-do="view">学生盲猜 <kbd>G</kbd></button>
+    <button data-do="setup">组局 <kbd>S</kbd></button>
+    <button data-do="log">历史 <kbd>L</kbd></button>
+    <button data-do="human">真人接管 <kbd>H</kbd></button>
+    <button data-do="scenes">场景 <kbd>Tab</kbd></button>
+    <button data-do="full">全屏 <kbd>F</kbd></button>
+  </nav>
+  <output id="notice" role="status"></output>
+</main>
+<audio id="voice" preload="auto"></audio>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
