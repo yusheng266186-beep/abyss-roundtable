@@ -4,6 +4,22 @@ const shield='M12 2 21 6 19 15 12 22 5 15 3 6Z'
 const flask='M8 3h8v3H8zM10 6v4l-5 6a3.5 3.5 0 0 0 3 5h8a3.5 3.5 0 0 0 3-5l-5-6V6'
 const vial='M9 2h6v3H9zM10 5v4l-4 3v6l6 4 6-4v-6l-4-3V5'
 const marks={
+  星盘:'M12 2a10 10 0 1 0 .01 0ZM12 0v4m0 16v4M0 12h4m16 0h4M5 7l10 1 3 8-9 1ZM15 8 9 17M13 8a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+  对话:'M3 4h18v13h-9l-5 4v-4H3zM7 9h10M7 13h6',
+  天平:'M12 2v20M7 22h10M3 6h18M5 6l-4 9q4 4 8 0ZM19 6l-4 9q4 4 8 0ZM1 15h8m6 0h8M10 4l2-2 2 2',
+  亮票:'M4 12h16l2 4v5H2v-5zM2 16h20M8 12 4 7l8-6 7 9-3 2M9 7l3 1 1-4',
+  冠:'M2 6l5 5 5-8 5 8 5-5-3 12H5ZM5 21h14M12 10l2 3-2 2-2-2Z',
+  审计:shield+'M7 11l4 4 6-7',
+  密录:'M5 2h14v20H5zM2 6h5m-5 6h5m-5 6h5M10 11h6v5h-6zM11 11V9a2 2 0 0 1 4 0v2',
+  目标:'M3 9V3h6M15 3h6v6m0 6v6h-6M9 21H3v-6M12 6l6 6-6 6-6-6ZM12 10v4m-2-2h4',
+  支持:'M2 11l6-6 4 3 4-3 6 6-10 10ZM7 12h3l2-2 2 4 2-2h2',
+  质疑:'M12 2 2 12l10 10 10-10ZM9 9a3 3 0 1 1 4 3l-1 2m0 2v1',
+  枪决:'M2 20 18 4M7 21 21 7M16 4l5-1-1 5M3 12l4-4m4 13 4-4',
+  勋章:'M5 9a7 7 0 1 0 14 0 7 7 0 1 0-14 0M8 15l-2 7 6-3 6 3-2-7M12 5l2 4-2 4-2-4Z',
+  卷宗:'M3 6a2 2 0 0 1 4 0v12a2 2 0 0 1-4 0ZM7 6h10v12H7M17 6a2 2 0 0 1 4 0v12a2 2 0 0 1-4 0ZM10 10h4m-4 4h3',
+  对质:'M2 4l7 8-7 8m20-16-7 8 7 8M7 3l5 6 5-6M7 21l5-6 5 6',
+  放逐:'M13 3H4v18h9M9 12h13l-5-5m5 5-5 5',
+  趋势:'M2 4v16h20M4 7l5 4 4-3 8 8m0-6v6h-6',
   狼人:'M2 4 8 7 12 5 16 7 22 4 19 12 21 14 15 18 12 22 9 18 3 14 5 12ZM6 10 10 13 8 13M18 10 14 13 16 13M10 17h4l-2 2ZM12 5l-1 4',
   预言家:'M1 12Q12 0 23 12 12 24 1 12ZM8 12a4 4 0 1 0 8 0 4 4 0 1 0-8 0M12 1v4m0 14v4M4 5l2 2m12 0 2-2M12 10v4m-2-2h4',
   女巫:'M4 3h6M5 4v5l-3 5v4l5 3 4-2M9 4v5l2 3M4 14h5M14 7h6m-5 1v4l-3 4v3l5 3 5-3v-3l-3-4V8M15 17l4-1M15 1v3m-1-1h3',
@@ -22,6 +38,7 @@ const marks={
   撕徽:'M12 2 9 8 2 9l5 5-1 7 5-4-2-4 4-3ZM16 6l6 2-5 5 1 7-5-3 3-5-2-2ZM3 17l-1 2m16-15 2-2',
   遗言:'M12 2q1 3-2 5t2 4q5-1 0-9ZM8 13h8v8H8ZM5 22h14M12 11v3M7 6 5 4m12 2 2-2',
   弃票:'M4 3h12l4 4v13H5V7M16 3v5h4M8 9h4m-4 4h1m5 3h2M2 22 22 2',
+  无票权:'M4 3h16v18H4zM8 8h8m-8 4h8M2 22 22 2',
   改票:'M3 8h17l-5-5m5 5-4 3M21 16H4l5 5m-5-5 4-3',
   真人:'M8 7a4 4 0 1 1 8 0 4 4 0 1 1-8 0ZM3 21q0-7 9-7t9 7M9 16l3 5 3-5',
   轮次:'M14 3a9 9 0 1 0 7 12A8 8 0 0 1 14 3ZM19 4v6m-3-3h6',
@@ -71,3 +88,16 @@ export function astrolabe(day,dark,alive,n) {
     '<circle cx="20" cy="20" r="16" pathLength="100" stroke-dasharray="'+alive*100/n+' 100" transform="rotate(-90 20 20)"/>'+
     '<path transform="translate(8 8)" d="'+marks.在场+'"/></svg>存活 '+alive+'/'+n+'</span>'
 }
+
+export const safe=text=>String(text).replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]))
+export const spirit={狼人:'wolf',预言家:'seer',女巫:'witch',猎人:'hunter',守卫:'guard',平民:'villager'}
+export const glyph=(key,x,y,size)=>Object.hasOwn(marks,key)?
+  `<path class="glyph" data-icon="${key}" transform="translate(${x-size/2} ${y-size/2}) scale(${size/24})" d="${marks[key]}"/>`:''
+export const corners='<div class="corners" aria-hidden="true">'+Array(4).fill(
+  '<svg viewBox="0 0 74 74"><path d="M1 73V1H73M7 46V7H46M1 35A34 34 0 0 0 35 1M1 53A52 52 0 0 0 53 1M12 27 27 12M39 7l4-3 4 3-4 3ZM7 39l3 4-3 4-3-4Z"/>'+
+  '<path fill="currentColor" d="M15 8l1 6 6 1-6 1-1 6-1-6-6-1 6-1Z"/></svg>').join('')+'</div>'
+export const wave='<svg class="wave" viewBox="0 0 100 24" aria-hidden="true">'+
+  Array.from({length:25},(_,i)=>{
+    const h=2+Math.round(9*Math.sin(i*1.83)**2*Math.sin(i*Math.PI/25))
+    return `<path style="animation-delay:-${i*.12}s" d="M${2+4*i} ${12-h}v${2*h}"/>`
+  }).join('')+'</svg>'

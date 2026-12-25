@@ -1,9 +1,9 @@
 // 演练台只索引裁判快照。公开时间轴合并整夜，自定义盲猜局只回看已到达的幕。
-import {validate,GODS} from './protocol.js'
+import {validate,GODS,project} from './protocol.js'
 import {examples,simulations} from './sim-scenarios.js'
-import {scenes} from './mock-director.js'
+import {scenes,Director} from './mock-director.js'
 import {icon} from './icons.js'
-import {closeButton,safe} from './panels.js'
+import {heading,safe} from './panels.js'
 
 const nodes={night:'入夜',dawn:'黎明',reveal:'揭票',shot:'开枪',end:'终局'}
 export function timeline(d,observer,privateSeat=false) {
@@ -40,17 +40,23 @@ const actions=[
   ['终局',[24,25,26]]
 ]
 const roles=['狼人',...GODS,'平民']
+const outcomes=new Map()
 
 export function studio() {
-  const matches=simulations.map(([mode,title])=>'<button data-sim="'+mode+'"><em>'+examples[mode].n+
-    '<small> 人</small></em>'+title+'</button>').join('')
+  const matches=simulations.map(([mode,title])=>{
+    if (!outcomes.has(mode)) outcomes.set(mode,new Director(mode).frames.at(-1).result)
+    const end={'好人胜':'破晓','狼人胜':'血月','和局':'和局'}[outcomes.get(mode)]
+    const goal=validate(examples[mode]).goal
+    return '<button data-sim="'+mode+'"><em class="coin">'+examples[mode].n+'</em>'+title+
+      '<small>'+icon(goal)+goal+'<b data-end="'+end+'">'+end+'</b></small></button>'
+  }).join('')
   const reflection=roles.map(role=>'<button data-role="'+role+'">'+icon(role)+role+'</button>').join('')
-  return closeButton+'<h2>'+icon('debug')+'调试演练</h2><span class="sub">离线模拟　·　选局从首夜演播，试映将离开本局</span>'+
+  return heading('debug','调试演练','离线模拟 · 选局从首夜演播，试映将离开本局')+
     '<div class="simulations">'+matches+'</div>'+transport()+
     '<div class="rehearse"><strong>倒影</strong>'+reflection+'<button data-do="reflection" class="mirror-state"></button></div>'+
     actions.map(([name,indices])=>'<div class="rehearse"><strong>'+name+'</strong>'+indices.map(i=>
       '<button data-scene="'+i+'">'+scenes[i][0].replace('平票对决 · 3 号与 5 号','平票对决').replace('真人点选纠错 · 私屏','私屏纠错')+'</button>').join('')+'</div>').join('')+
-    '<details id="audit"><summary>规则与视野审计　<span></span></summary><div></div></details>'
+    '<section id="audit"><details><summary>'+icon('审计')+'共屏投影审计　<span></span></summary><div></div></details><div class="lamps"></div></section>'
 }
 
 export function transport() {
@@ -93,15 +99,16 @@ export function updateStudio(root,{frame,view,observer,enabled,current,steps,pin
   const mirror=root.querySelector('.mirror-state')
   mirror.disabled=!observer
   mirror.textContent=observer?'身份倒影 · '+(enabled?'已开启':'已关闭'):'仅上帝透视可试映'
-  const {goal,tests,valid,isolated}=audit(frame,view)
-  const label=observer?'上帝透视':view.seat?'本席私屏':frame.seat?'真人共屏':'学生盲猜'
   const shared=!observer && !view.seat
+  const {goal,tests,valid,isolated}=audit(frame,shared?view:project(frame,false))
+  const label=observer?'上帝透视':view.seat?'本席私屏':frame.seat?'真人共屏':'学生盲猜'
   const summary=details.querySelector('summary span')
   summary.textContent=label+'　·　'+(shared?(isolated?'绝对隔离通过':'隔离异常'):valid?'板子合法':'板子异常')
-  summary.className=(shared?isolated:valid)?'pass':'fail'
+  summary.className=isolated && valid?'pass':'fail'
   const fields={seq:shared?current:frame.seq,day:frame.day,phase:view.phase,fx:view.fx,
     reflectionRole:view.reflectionRole,reflectionSeat:view.reflectionSeat}
   details.querySelector('div').innerHTML='<div>在场 '+view.alive.length+' / '+frame.config.n+' 席　'+goal+'　'+
-    Object.entries(fields).map(([k,v])=>k+' <b>'+safe(v??'null')+'</b>').join('　')+'</div>'+
-    (shared?tests.map(([name,ok])=>'<span class="'+(ok?'pass':'fail')+'">'+(ok?'✓ ':'× ')+name+'</span>').join(''):'')
+    Object.entries(fields).map(([k,v])=>k+' <b>'+safe(v??'null')+'</b>').join('　')+'</div>'
+  details.querySelector('.lamps').innerHTML=tests.map(([name,ok])=>
+    '<span class="'+(ok?'pass':'fail')+'"><i></i>'+name+icon(ok?'审计':'离场')+'</span>').join('')
 }

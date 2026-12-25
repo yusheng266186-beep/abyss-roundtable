@@ -2,8 +2,8 @@
 // SSE 每条 message 为一个完整 JSON 快照（重连仅取递增的 seq）：
 // {v:2, game, seq, config, day, phase, alive, badge, order, direction,
 //  title, line, speaker?, pair?, shot?, ballots, history, result?, roles?, recap?,
-//  observer?:{title?,line?,speaker?,quote?,detail?,role?,fx?,target?}, seat?:{id,role,rights,records,turn?}}
-// history 只含公开记录 {day,title,speaker?,line,ballot?}。roles、recap 只随终局发送。
+//  observer?:{title?,line?,speaker?,quote?,detail?,role?,fx?,target?}, seat?:{id,role,rights,records,turn?,potions?}}
+// history 只含公开记录 {day,title,speaker?,line,links?,ballot?}。roles、recap 与 finale.nights 只随终局发送。
 // 夜间对外只有 night。服务器按会话分流，玩家流禁止附 observer 或他席私讯，
 // 未结清的共同行动不得广播。不广播其他人的提交、改错、锁定与顺序。
 // turn = {id,kind,label,choices:[{action,target?}],error?,attempts?,audience}。
@@ -227,7 +227,7 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
   if (errors.length) throw Error(errors.join('，'))
   const {n}=config
   const {roles,game,queue}=deal
-  const history=[]
+  const history=[], nights=[]
   const s={config,day:1,alive:ids(n),heal:true,poison:true,badge:0,stage:[],order:[],queue,history,checks:[]}
   const thoughts=[]
   let direction=deal.direction
@@ -248,6 +248,7 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
       if (role==='守卫') rights+=' · 上次'+(s.guard?'守护 '+s.guard+' 号':'未守护')
       if (role==='狼人' && s.alive.includes(human)) rights+=' · 狼队顺序 '+numbers(s.queue.filter(x=>s.alive.includes(x)))
       f.seat={id:human,role,rights,records:[...records],turn}
+      if (role==='女巫') f.seat.potions={heal:s.heal,poison:s.poison}
     } else {
       f.observer={identities:roles,thoughts:[...thoughts],
         potions:{heal:s.heal,poison:s.poison},...observer}
@@ -290,15 +291,15 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
         delete extra.still
       } else if (observer?.quote) thoughts.push({id,day:s.day,kind,quote:observer.quote})
       if (own(id) && seq<joinAt && observer?.quote) remember('私记 · '+observer.quote)
-      // 发言中的点名只驱动光弦，不构成投票或裁判事实。
-      if (!extra.links && kind==='speak') {
+      // 公开点名用于光弦与星盘，不构成投票或裁判事实。
+      if (!extra.links) {
         extra.links=[]
-        for (const hit of line.matchAll(/(保|相信|金水|怀疑|质疑|踩|查杀|问|对)\s*(\d{1,2})\s*号/g)) {
-          const to=Number(hit[2])
-          if (to!==id && s.alive.includes(to)) extra.links.push({from:id,to,tone:['保','相信','金水'].includes(hit[1])?'gold':'red'})
+        for (const hit of line.matchAll(/(保|相信|金水|怀疑|质疑|踩|查杀|问|对|不信|归票)\s*(\d{1,2})\s*号|(\d{1,2})\s*号\s*(金水|查杀)/g)) {
+          const to=Number(hit[2] || hit[3])
+          if (to!==id && s.alive.includes(to)) extra.links.push({from:id,to,tone:['保','相信','金水'].includes(hit[1] || hit[4])?'gold':'red'})
         }
       }
-      publish(ACTIONS[kind][0],line,id)
+      publish(ACTIONS[kind][0],line,id,null,{links:extra.links})
       yield frame(kind,titleFor(kind),line,extra,observer)
     }
   }
@@ -375,7 +376,7 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
     if (result) {
       if (quiet===2) recap.push('连续两整轮无减员。')
       publish('终局',result)
-      yield frame('end','终局 · '+goal,result+'。',{result,roles,recap,finale:{order:ids(n),goal}})
+      yield frame('end','终局 · '+goal,result+'。',{result,roles,recap,finale:{order:ids(n),goal,nights}})
       return true
     }
     yield* badge()
@@ -433,6 +434,8 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
         fx:target?fx:'pass',inspectResult:kind==='check' && target?(roles[target]==='狼人'?'查杀':'金水'):undefined})
     }
     const deaths=dawn(s.alive,{knife:s.knife,guard:s.guard,save,poison})
+    // 仅归档已结清的夜间事实，救治与同守同救须按死因分开。
+    nights.push({day:s.day,knife:s.knife,guard:s.guard,save,poison,deaths,check:s.checks.find(c=>c.day===s.day)})
     recap.push(prefix()+' · '+log.join('　')+'　'+(deaths.map(d=>d.id+'号'+d.cause).join('，')||'平安夜'))
     night=false
     if (yield* batch(deaths,true)) return

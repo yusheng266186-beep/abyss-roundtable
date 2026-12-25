@@ -3,9 +3,10 @@ import {studio,transport,timeline,updateStudio} from './debug-studio.js'
 import {Director,scenes,highlight} from './mock-director.js'
 import {mountLake} from './salt-lake-gl.js'
 import {layout} from './stage.js'
-import {icon,bottles,astrolabe} from './icons.js'
+import {icon,bottles,astrolabe,corners} from './icons.js'
+import {constellationGraph} from './charts.js'
 import {soundStage,flipTime} from './sfx.js'
-import {safe,changes,profile,logPanel,highlights,setupPanel,validText,report,ceremony,finalDelay} from './panels.js'
+import {safe,changes,profile,journal,watermark,logPanel,highlights,setupPanel,balance,validText,report,ceremony,finalDelay} from './panels.js'
 
 const $=selector=>document.querySelector(selector)
 const stage=$('#stage'),sheet=$('#sheet'),voice=$('#voice'),human=$('#human'),bar=$('#bar')
@@ -346,6 +347,14 @@ function visual(f,reset=false) {
   $('#report').scrollTop=0
   $('#report').style.animationDelay=f.result?finalDelay(f):'0s'
   if (f.result) {
+    const recap=$('.recap'),button=$('[data-do="recap"]')
+    recap.onscroll=()=>{
+      const detail=recap.scrollTop>recap.querySelector('section').offsetHeight/2
+      if (detail!==button.classList.contains('detail')) {
+        button.classList.toggle('detail',detail)
+        button.innerHTML=detail?icon('趋势')+'趋势与勋章':icon('卷宗')+'逐夜与转折'
+      }
+    }
     for (const a of $('#report').getAnimations()) a.startTime=document.timeline.currentTime
   }
 }
@@ -410,7 +419,7 @@ function jump(index,speak=true) {
 
 // 退场可以被下一次打开取消。切换权限时先抹除旧文字，不让它参与退场。
 function layer(node,open,clear=false) {
-  const drawer=node.matches('.log,.profile')
+  const drawer=node.matches('.log,.profile,.journal')
   const edge={opacity:0,transform:drawer?'translateX(86px)':'translateY(34px)'}
   const visible={opacity:1,transform:'none'}
   const start=!open && node.motion?{opacity:getComputedStyle(node).opacity,transform:getComputedStyle(node).transform}:visible
@@ -453,6 +462,8 @@ function refreshPanel() {
     if (tab===0) $('#scroll').scrollTop=$('#scroll').scrollHeight
   } else if (panel==='profile') {
     sheet.innerHTML=profile(view,inspected,director?.canJoin)
+  } else if (panel==='journal') {
+    sheet.innerHTML=journal(view)
   } else if (panel==='scenes') sheet.innerHTML=highlights(currentScene)
   else if (panel==='debug') sheet.innerHTML=studio()
   sheet.scrollTop=0
@@ -468,7 +479,7 @@ function openPanel(name,id=0) {
   layer(sheet,true)
   sound.touch()
   if (name==='profile') inspected=id
-  if (name==='log') tab=id
+  if (name==='log') tab=1
   if (name==='setup') {
     draft=structuredClone(frame.config)
     assigned=frame.seat?.id || 0
@@ -489,15 +500,46 @@ stage.addEventListener('change',e=>{
   if (e.target.matches('.track input')) sound.touch()
 })
 sheet.oninput=e=>{
+  if (e.target.matches('[data-round]')) {
+    $('.star-map').outerHTML=constellationGraph(view,+e.target.value)
+    $('[data-round]').focus({preventScroll:true})
+  }
   if (e.target.dataset.count) {
     draft[e.target.dataset.count]=Number(e.target.value)
     $('#valid').textContent=validText(draft)
+    $('#balance').innerHTML=balance(draft)
     $('[data-do="start"]').disabled=!!validate(draft).errors.length
   }
 }
+// 沿席位聚焦关联线，不改变本轮已公开的票型。
+function traceSeat(target) {
+  const map=target.closest?.('.constellation')
+  if (!map) return
+  const id=target.closest('[data-profile]')?.dataset.profile
+  map.classList.toggle('tracing',!!id)
+  for (const arc of map.querySelectorAll('.flow'))
+    arc.classList.toggle('related',arc.dataset.from===id || arc.dataset.to===id)
+}
+sheet.onpointerover=e=>traceSeat(e.target)
+sheet.addEventListener('focusin',e=>traceSeat(e.target))
+function clearTrace(e) {
+  const map=e.target.closest('.constellation')
+  if (map && !map.contains(e.relatedTarget)) map.classList.remove('tracing')
+}
+sheet.onpointerout=clearTrace
+sheet.addEventListener('focusout',clearTrace)
 sheet.onclick=e=>{
+  const node=e.target.closest('[data-profile]')
+  if (node) {e.stopPropagation();return openPanel('profile',+node.dataset.profile)}
   const b=e.target.closest('button')
   if (!b) return
+  if (b.dataset.filter) {
+    const active=b.getAttribute('aria-pressed')!=='true'
+    for (const key of sheet.querySelectorAll('[data-filter]')) key.setAttribute('aria-pressed',active && key===b)
+    const match=b.dataset.filter==='vote'?'.vote,.revote,.elect':'.'+b.dataset.filter
+    for (const arc of sheet.querySelectorAll('.flow')) arc.classList.toggle('filtered',active && !arc.matches(match))
+    return
+  }
   if (b.dataset.sim) {
     closeSheet()
     director=new Director(b.dataset.sim)
@@ -554,11 +596,13 @@ function renderHuman() {
   if (!turn) {layer(human,false,!privateSeat);return}
   if (human.hidden || human.inert) layer(human,true)
   const speech=isSpeech(turn.kind)
-  human.innerHTML='<h2>'+icon(seat.role)+seat.id+'号 · '+safe(seat.role)+' · '+safe(turn.label)+'</h2><small>'+safe(turn.audience)+
-    '　<button data-do="own">'+icon('log')+'查看本席记录</button></small><p>'+safe(seat.records.at(-1) || '仅本席可见')+'</p>'+
+  human.innerHTML=corners+watermark(seat.role,seat.id)+'<header><i class="stamp">'+icon(seat.role)+'</i><h2>'+
+    seat.id+'号 · '+safe(seat.role)+' · '+safe(turn.label)+'</h2><small>'+safe(turn.audience)+'</small>'+
+    (seat.potions?bottles(seat.potions):'')+'<button data-do="own">'+icon('密录')+'查看本席记录</button></header>'+
+    '<p class="private-note">'+icon('卷宗')+safe(seat.records.at(-1) || '仅本席可见')+'</p>'+
     (speech?'<textarea aria-label="发言正文" placeholder="输入本次正文，或选择过"></textarea>':'')+
     '<div class="choices">'+turn.choices.map((c,i)=>'<button data-option="'+i+'">'+
-      icon(({救:'解药',毒:'毒药',验:'预言家',守:'结界',开枪:'猎人',交徽:'警徽',撕徽:'撕徽',弃票:'弃票'})[c.action])+safe(label(c))+'</button>').join('')+'</div>'+
+      icon(({救:'解药',毒:'毒药',验:'预言家',守:'结界',开枪:'枪决',交徽:'警徽',撕徽:'撕徽',弃票:'弃票',发言:'voice',投:'亮票'})[c.action] || (c.target?'目标':'卷宗'))+safe(label(c))+'</button>').join('')+'</div>'+
     '<p id="error">'+safe(turn.error?('第 '+turn.attempts+' 次退回 · '+turn.error):turn.reason || (speech?'':turn.choices.some(c=>c.target)?'点击湖岸人物选择目标，再确认定案。':''))+'</p>'+
     '<div class="row"><input id="note" aria-label="本席私记" placeholder="本席私记（可选）">'+
     '<button class="submit" data-do="send" '+(pending?'disabled':'')+'>'+(pending?'已锁定 · 等待裁判':'确认定案 '+icon('next'))+'</button></div>'
@@ -577,7 +621,11 @@ function select(choice,bad=false) {
   selected=choice
   invalid=bad
   const turn=view.seat.turn
-  for(const b of human.querySelectorAll('[data-option]')) b.classList.toggle('selected',turn.choices[b.dataset.option]===choice)
+  for(const b of human.querySelectorAll('[data-option]')) {
+    const active=turn.choices[b.dataset.option]===choice
+    b.classList.toggle('selected',active)
+    b.setAttribute('aria-pressed',active)
+  }
   lake.select(bad?0:choice.target)
   if (bad) warning(choice.target)
   $('#error').textContent=bad?reason(choice.target)+'　确认提交才计入纠错。':'已选 · '+label(choice)
@@ -699,7 +747,12 @@ const actions={
     notice(frame.seat?(privateSeat?'本席私屏 · 请勿共屏':'共屏 · 仅公开信息'):god?'上帝透视':'学生盲猜')
   },
   setup:()=>{if (!stream) openPanel('setup')},log:()=>openPanel('log'),matrix:()=>openPanel('log',1),close:()=>closeSheet(),
-  own:()=>openPanel('profile',view.seat.id),
+  own:()=>openPanel('journal'),
+  recap:()=>{
+    const box=$('.recap')
+    const top=$('[data-do="recap"]').classList.contains('detail')?0:$('.columns').getBoundingClientRect().top-box.getBoundingClientRect().top+box.scrollTop
+    box.scrollTo({top,behavior:'smooth'})
+  },
   start:()=>{
     if (stream || validate(draft).errors.length) return
     closeSheet()
@@ -724,8 +777,13 @@ const actions={
 const keys={ArrowLeft:'back',ArrowRight:'next',' ':'auto',r:'replay',m:'effects',v:'voice',d:'debug',b:'bright',s:'setup',l:'log',h:'human',g:'view',i:'reflection',f:'full',Tab:'scenes'}
 document.addEventListener('keydown',e=>{
   if (e.key==='Escape') {closeSheet();document.activeElement.blur();return}
+  if (e.target.closest?.('[data-profile],summary,button') && ['Enter',' '].includes(e.key)) {
+    const node=e.target.closest('[data-profile]')
+    if (node) {e.preventDefault();openPanel('profile',+node.dataset.profile)}
+    return
+  }
   if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
-  if (/INPUT|TEXTAREA/.test(e.target.tagName) && (e.target.type!=='range' || e.key.startsWith('Arrow'))) return
+  if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && (e.target.type!=='range' || e.key.startsWith('Arrow'))) return
   if (e.key==='Tab' && (panel || frame.seat?.turn || stream)) return
   if (e.key==='Enter' && e.target.id==='surface') return actions.replay()
   const action=keys[e.key.length===1?e.key.toLowerCase():e.key]

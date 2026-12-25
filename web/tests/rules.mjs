@@ -1,5 +1,7 @@
 // 从仓库根目录运行 node --test web/tests/rules.mjs，无额外依赖。
 import {test} from 'node:test'
+import {constellationGraph,voteBars,factionRings,seatRadar,finaleTimeline,finaleAwards} from '../js/charts.js'
+import {logPanel,profile,report,journal} from '../js/panels.js'
 import assert from 'node:assert/strict'
 import {simulations,story,annotate} from '../js/sim-scenarios.js'
 import {timeline,audit} from '../js/debug-studio.js'
@@ -560,4 +562,101 @@ test('首夜同批死者逐席遗言再退场，后续夜亡和枪下死者直�
   assert.equal(poseFor(shot,shot.shot[0]).asset,'pose-hunter')
   assert.equal(poseFor(shot,shot.shot[1]).asset,'empty')
   assert.equal(poseFor({...dawn,day:2},first.speaker).asset,'empty')
+})
+
+const chartSecrets=/狼人|平民|女巫|猎人|守卫|预言家|(?:wolf|villager|witch|hunter|guard|seer)\.webp|factions|vials|bottle|余药|解药|毒药|心声|密谋|刀落|上夜已守|奶穿|查验|私下标记/
+function charts(view) {
+  return [constellationGraph(view),factionRings(view),finaleAwards(view),finaleTimeline(view),
+    ...view.history.filter(h=>h.ballot).map(h=>voteBars(h.ballot,view)),
+    ...ids(view.config.n).map(id=>seatRadar(view,id))].join('')
+}
+test('八种板子逐幕检查盲猜、真人共屏与私屏，星盘、仪表、票型、攻防与档案水印零泄密',()=>{
+  for (const [mode] of simulations) for (const f of new Director(mode).frames) {
+    if (f.phase==='end') continue
+    const seat={id:1,role:'女巫',rights:'余药',potions:{heal:true,poison:false},records:['私下标记']}
+    const blank=project({...f,human:1})
+    const human={...f,human:1,seat}
+    for (const view of [project(f),project(human,true),project(human,true,true)]) {
+      const output=charts(view)
+      assert.doesNotMatch(output,chartSecrets)
+      assert.doesNotMatch(logPanel(view),chartSecrets)
+      assert.equal(finaleTimeline(view)+finaleAwards(view),'')
+      if (view.human) assert.equal(output,charts(blank))
+      assert.equal(view.finale,undefined)
+      for (const id of ids(f.config.n)) {
+        const html=profile(view,id)
+        // 原话可能自称身份。检查水印、状态、统计、所有图标与属性，保留公开原话。
+        assert.match(html,/src="assets\/art\/coat-\d\.webp"/)
+        assert.doesNotMatch(html.replace(/<p>[^<]*<\/p>/g,''),chartSecrets)
+        assert.doesNotMatch(html,/私下标记|他全说中了|别让他看穿|我在等他改口/)
+      }
+    }
+  }
+})
+test('真实私屏只在密录展示本席信息，视角切换不把他席身份、存药或私记写入图表',()=>{
+  const guard=highlight(22).frame
+  const witch=new Director('classic',examples.classic,4).frames.at(-1)
+  for (const frame of [guard,witch]) {
+    const own=project(frame,true,true),shared=project(frame,true)
+    assert.equal(charts(own),charts(shared))
+    assert.doesNotMatch(profile(own,own.seat.id),chartSecrets)
+    assert.match(journal(own),new RegExp(own.seat.role))
+    assert.equal(journal(own).includes('bottle'),own.seat.role==='女巫')
+    assert.equal(shared.seat,undefined)
+  }
+  const god=project(highlight(18).frame,true)
+  assert.match(profile(god,3),/wolf\.webp/)
+  assert.match(profile(god,3),/他全说中了/)
+  assert.match(factionRings(god),/factions.*vials/s)
+  assert.match(constellationGraph(god),/data-icon="狼人"/)
+  const end=project(highlight(24).frame)
+  assert.match(profile(end,3),/wolf\.webp/)
+  assert.doesNotMatch(profile(end,3)+report(end),/他全说中了|心声轨迹/)
+  assert.doesNotMatch(factionRings(end),/factions|bottle/)
+})
+test('星盘分轮保留公开点名、实枪、警长加权与复票，攻防统计不把口头支持算作投票',()=>{
+  const view=project(highlight(19).frame),graph=constellationGraph(view)
+  assert.equal((graph.match(/data-profile=/g) || []).length,7)
+  assert.match(graph,/flow support/)
+  assert.match(graph,/flow doubt/)
+  assert.match(graph,/flow revote changed/)
+  assert.doesNotMatch(constellationGraph(view,1),/flow revote/)
+  assert.match(voteBars(view.ballots[1],view),/无票权 · 3号、5号/)
+  assert.match(seatRadar(view,2),/投出正票<strong>2.*弃票 1 · 改票 1/s)
+  assert.match(seatRadar(view,2),/支持 · 7号.*质疑 · 7号/s)
+  const extra=project(highlight(17).frame)
+  assert.match(constellationGraph(extra),/flow elect/)
+  assert.match(constellationGraph(extra),/flow vote heavy/)
+  assert.match(constellationGraph(extra),/flow shot/)
+  assert.match(voteBars(extra.ballots[0],extra),/class="weighted"/)
+  const waiting=project(highlight(16).frame)
+  assert.doesNotMatch(constellationGraph(waiting),/flow vote/)
+  assert.equal((logPanel(waiting).match(/<table>/g) || []).length,1)
+})
+test('终局趋势逐批对应公告，实际救人、实毒、枪决、查杀与和局按事实颁章',()=>{
+  for (const [mode] of simulations) {
+    const end=project(new Director(mode).frames.at(-1)),html=finaleAwards(end)
+    const nodes=end.history.filter(h=>h.gone)
+    assert.equal((finaleTimeline(end).match(/<circle /g) || []).length,nodes.length+1)
+    assert.equal((finaleTimeline(end).match(/开枪/g) || []).length,nodes.filter(h=>h.shot).length)
+    const count=(html.match(/class="medal"/g) || []).length
+    assert.ok(count>=2 && count<=4)
+    assert.equal(html.includes('一枪定音'),nodes.some(h=>h.shot))
+    assert.equal(html.includes('静水深流'),end.quiet===2)
+    if (mode==='clash') assert.doesNotMatch(html,/妙手回春/)
+    if (mode==='classic') assert.match(html,/妙手回春.*绝命毒剂.*星瞳破局/s)
+    if (mode==='red') assert.match(html,/暗夜潜行/)
+    if (mode==='draw') assert.match(html,/长夜守望/)
+  }
+  const end=project(highlight(25).frame)
+  const weighted=tally('vote',[1,2,3],{1:{target:2},2:{target:3},3:{}},1)
+  assert.match(finaleAwards({...end,history:[{day:1,ballot:weighted}]}),/铁血警徽/)
+  assert.doesNotMatch(finaleAwards(end),/铁血警徽/)
+})
+test('席位名、公开原话与私记不能注入图表标签',()=>{
+  const f=project(highlight(19).frame)
+  f.config=structuredClone(f.config)
+  f.config.seats[0].model='"><script>'
+  f.history=[...f.history,{day:2,speaker:1,title:'发言',line:'<script>'}]
+  assert.doesNotMatch(logPanel(f,0)+profile(f,1)+charts(f),/<script>/)
 })
