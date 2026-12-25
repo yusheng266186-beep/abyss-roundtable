@@ -131,7 +131,7 @@ h1,#scores,.seat b,#surface p,#below p {-webkit-text-stroke:.022em currentColor}
 #bar {position:absolute;bottom:0;left:0;right:0;height:86px;padding:17px 38px 7px;color:var(--paper);
   display:flex;justify-content:space-between;align-items:center;gap:5px;background:linear-gradient(transparent,#010f18c9 42%,#010d15ed);font:500 21px/1.4 var(--sans);z-index:6}
 #bar:before {content:"";position:absolute;top:10px;left:50px;right:50px;height:1px;background:linear-gradient(90deg,#fff4ce24,#fff4ce5e,#fff4ce24)}
-#bar {opacity:0;transition:opacity .3s}
+#bar {opacity:.88;transition:opacity .3s}
 #bar:hover,#bar.shown,#bar:has(:focus-visible) {opacity:1}
 #bar [data-do=view] {font-size:20px}
 #bar button {display:inline-flex;align-items:center;gap:6px;white-space:nowrap;padding:9px 5px}
