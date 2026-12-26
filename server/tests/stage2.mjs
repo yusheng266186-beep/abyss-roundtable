@@ -14,7 +14,7 @@ import { DirectorPace, displayMs } from '../director-pace.js'
 import { createApp, createServer } from '../index.js'
 import { createReplayStore } from '../recorder.js'
 import { createModelMemory } from '../model-memory.js'
-import { runPostgameForReplay } from '../postgame-backfill.js'
+import { collectPostgame, runPostgameForReplay } from '../postgame-backfill.js'
 
 // 直接执行契约中用到的 JSON Schema 关键字，契约有增补时测试会报出未识别的关键字。
 const contract = await readFile(new URL('../../docs/frontend-backend-contract.md', import.meta.url), 'utf8')
@@ -1660,12 +1660,86 @@ test('赛后真人跳过，单席失败、非法经验和语音降级不影响�
     if (frame.seat.turn) engine.hub.submit(engine.hub.seatToken,ballot(frame,frame.seat.turn.choices[0]))
   }
   const end=await done
-  assert.deepEqual(seen.sort(),[1,2,3,4])
+  assert.deepEqual(seen.sort(),[1,1,1,2,2,2,3,4])
   assert.deepEqual(end.postgame.map(row=>row.id),[3,4])
   assert.ok(end.postgame.every(row=>!row.audio && !row.cues))
   assert.deepEqual(engine.hub.channels.seat.latest.postgame,end.postgame)
   assert.ok(!engine.fault)
   assert.deepEqual(await readdir(memoryRoot),[])
+})
+
+test('空返与字段非法重试到第三次，略长经验按句修整，取消后不再重试', async () => {
+  const frame={config:preset(5),human:5,roles:{1:'预言家',2:'狼人',3:'平民',4:'平民'}}
+  const attempts=[], sentence='对照两轮发言再决定是否改票。'
+  const entries=await collectPostgame(frame,[],{voice:false,invoke:async id=>{
+    attempts[id]=(attempts[id] || 0)+1
+    if (id===1 && attempts[id]===1) return null
+    const answer=reviewAnswer(id)
+    if (id===1 && attempts[id]===2) answer.data.extra='多余字段'
+    if (id===2) answer.data.lessons=[sentence.repeat(5)]
+    if (id===3) answer.data.lessons=[' ']
+    return answer
+  }})
+  assert.deepEqual(attempts.slice(1),[3,1,3,1])
+  assert.deepEqual(entries.map(item=>item.id),[1,2,4])
+  assert.deepEqual(entries[1].lessons,[sentence.repeat(4)])
+  const controller=new AbortController()
+  let calls=0
+  await assert.rejects(collectPostgame(frame,[],{signal:controller.signal,invoke:async()=>{
+    calls++
+    controller.abort()
+  }}),{name:'AbortError'})
+  assert.equal(calls,1)
+})
+
+test('缺席复盘仅补录遗漏席位，双轨按号合并，旧原声、经验与发布边界不变', async t => {
+  const normal=fake(), calls=[], voices=[]
+  let filling=false
+  const {app,api,replayRoot}=await harness(t,{
+    invoke:async(id,prompt)=>{
+      if (!prompt.jsonSchema.properties.lessons) return normal(id,prompt)
+      if (filling) calls.push(id)
+      else if ([1,4].includes(id)) return {data:null}
+      return reviewAnswer(id)
+    },
+    ttsClient:{...ttsClient,async synthesize(data,options) {
+      if (filling) voices.push(data.file)
+      return ttsClient.synthesize(data,options)
+    }}
+  })
+  const {game}=(await api('games',{config:{n:5},blindStart:true,pace:'auto'})).json
+  await app.getActive().done
+  const old=(await app.store.loadReplay(game)).frames.at(-1).postgame
+  assert.deepEqual(old.map(item=>item.id),[2,3,5])
+  filling=true
+  const path='replays/'+game+'/postgame'
+  const {status,json}=await api(path,{})
+  assert.equal(status,200)
+  assert.deepEqual(calls.sort(),[1,4])
+  assert.deepEqual(voices.sort(),['p-1.wav','p-4.wav'])
+  assert.deepEqual(json.postgame.map(item=>item.id),ids(5))
+  assert.deepEqual(json.postgame.filter(item=>!calls.includes(item.id)),old)
+  const memory=(await api('memory')).json
+  assert.equal(Object.keys(memory).length,5)
+  assert.ok(Object.values(memory).every(row=>row.games===1))
+  const tracks={}
+  for (const view of ['director','public']) {
+    const {frames,meta}=await app.store.loadReplay(game,view)
+    tracks[view]=frames
+    assert.deepEqual(frames.at(-1).postgame,json.postgame)
+    assert.equal(meta.postgameCount,5)
+    assert.ok(voices.every(file=>meta.audioFiles.includes(file)))
+    await rm(join(replayRoot,game,view+'-frames.json'))
+    assert.deepEqual((await app.store.loadReplay(game,view)).frames,frames)
+  }
+  for (const list of [old,json.postgame]) await assert.rejects(app.store.savePostgame(game,tracks,list),/录像已变更/)
+  await assert.rejects(runPostgameForReplay(game,{store:app.store}),{status:409,message:'这局已有完整赛后复盘'})
+  assert.equal((await api(path,{})).status,409)
+  assert.equal(calls.length,2)
+  // 模拟双轨已写入、元数据尚未提交的中断点。
+  const {meta}=await app.store.loadReplay(game)
+  await writeFile(join(replayRoot,game,'meta.json'),JSON.stringify({...meta,postgameCount:3,postgameIds:[2,3,5]}))
+  for (const view of ['director','public']) assert.deepEqual((await app.store.loadReplay(game,view)).frames.at(-1).postgame,old)
 })
 
 test('无决定文件的旧录像补跑原声、更新两轨和经验一次，拒绝重复与未完局', async t => {

@@ -6,44 +6,63 @@ import { emotions, postgamePrompts } from './prompts.js'
 import { createReplayStore, recordAudio } from './recorder.js'
 import { createTTSClient } from './tts-client.js'
 
+// 略超长时保留完整句段，找不到断句位置就请该席重新作答。
+function lessonText(line) {
+  if (typeof line !== 'string') return
+  const chars = [...stripVoiceTags(line).trim()]
+  if (chars.length <= 60) return chars.join('')
+  if (chars.length > 80) return
+  const end = chars.slice(0, 60).findLastIndex(c => /[。！？；，,;\n]/.test(c))
+  if (end > 0) return chars.slice(0, end + 1).join('').trim().replace(/[，,；;]$/, '。')
+}
+
 function readReview(raw) {
   const data = parsePayload(raw)
   if (!data || Object.keys(data).length !== 3 || typeof data.speech !== 'string' || !data.speech.trim() ||
       !emotions.includes(data.voice_emotion) || !Array.isArray(data.lessons) ||
-      data.lessons.length < 1 || data.lessons.length > 3 ||
-      data.lessons.some(line => typeof line !== 'string' || !line.trim() || [...line].length > 60)) return
-  return { speech: data.speech.trim(), lessons: [...new Set(data.lessons.map(line => line.trim()))],
+      data.lessons.length < 1 || data.lessons.length > 3 || !stripVoiceTags(data.speech)) return
+  const lessons = data.lessons.map(lessonText)
+  if (lessons.some(line => !line)) return
+  return { speech: data.speech.trim(), lessons: [...new Set(lessons)],
     emotion: data.voice_emotion }
 }
 
+const aiSeats = frame => frame.config.seats.filter(seat => seat.id !== frame.human)
+
+async function requestReview(id, request, invoke, signal) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    signal?.throwIfAborted()
+    const reminder = attempt ? '\n上次未收到有效复盘，请重新提交完整的三个字段，每条经验控制在60字以内。' : ''
+    try {
+      const reply = await invoke(id, { ...request, systemPrompt: request.systemPrompt + reminder, signal })
+      signal?.throwIfAborted()
+      const review = readReview(reply?.data)
+      if (review) return review
+    } catch {
+      signal?.throwIfAborted()
+      // 赛后单席重试不占用活局的故障重试门闩。
+    }
+  }
+}
+
 // 只在翻牌后构造全知请求。本人决定不含私记，其他席的决定只按已公开的历史提供。
-export async function collectPostgame(frame, decisions, options) {
+export async function collectPostgame(frame, decisions, options, seats = aiSeats(frame)) {
   const { invoke = invokeCLI, voice = true, signal } = options
-  const seats = frame.config.seats.filter(seat => seat.id !== frame.human)
   // 本机语音只有一个推理线程。上一条结束再提交，避免排队时间占用下一条的合成超时。
   let recording = Promise.resolve()
   const jobs = seats.map(({ id, model, voice: timbre }) => async () => {
-    try {
-      const own = decisions.filter(item => item.id === id).map(({ day, kind, choice }) => ({ day, kind, choice }))
-      const request = postgamePrompts(frame, id, own)
-      const reply = await invoke(id, { ...request, seatRoute: model, signal })
-      signal?.throwIfAborted()
-      const review = readReview(reply?.data)
-      if (!review) return
-      const { speech, lessons, emotion } = review
-      const cleanSpeech = stripVoiceTags(speech) || speech
-      const cleanLessons = [...new Set(lessons.map(stripVoiceTags).filter(Boolean))]
-      const entry = { id, model, role: frame.roles[id], speech: cleanSpeech, lessons: cleanLessons.length ? cleanLessons : lessons }
-      if (voice) {
-        recording = recording.then(() => {
-          if (!signal?.aborted) return recordAudio(entry, { text: speech, voice: timbre, emotion }, frame.game, 'p-' + id + '.wav', options)
-        })
-      }
-      return entry
-    } catch {
-      signal?.throwIfAborted()
-      // 赛后不占用活局的故障重试门闩，单席缺席不影响其余人。
+    const own = decisions.filter(item => item.id === id).map(({ day, kind, choice }) => ({ day, kind, choice }))
+    const request = { ...postgamePrompts(frame, id, own), seatRoute: model }
+    const review = await requestReview(id, request, invoke, signal)
+    if (!review) return
+    const { speech, lessons, emotion } = review
+    const entry = { id, model, role: frame.roles[id], speech: stripVoiceTags(speech), lessons }
+    if (voice) {
+      recording = recording.then(() => {
+        if (!signal?.aborted) return recordAudio(entry, { text: speech, voice: timbre, emotion }, frame.game, 'p-' + id + '.wav', options)
+      })
     }
+    return entry
   })
   let results
   try { results = await runBatch(jobs, 4, signal) }
@@ -100,17 +119,21 @@ export async function runPostgameForReplay(gameId, options = {}) {
     const frame = frames.at(-1)
     if (meta.status !== 'ended' || meta.game !== gameId || frame?.phase !== 'end' ||
         frame.game !== gameId || !frame.result || !frame.roles || !frame.finale?.nights) throw conflict('仅能补跑已结束的完整录像')
-    if (meta.postgameCount || frame.postgame?.length) throw conflict('这局已有赛后复盘')
+    const existing = frame.postgame || []
+    const present = new Set(existing.map(item => item.id))
+    const missing = aiSeats(frame).filter(seat => !present.has(seat.id))
+    if (!missing.length) throw conflict('这局已有完整赛后复盘')
     const { frames: director } = await store.loadReplay(gameId, 'director')
     const end = director.at(-1)
     if (end?.phase !== 'end' || end.game !== gameId || end.result !== frame.result) throw conflict('录像双轨终局不一致')
     const decisions = await store.loadDecisions(gameId) ?? recoveredDecisions(director)
     const tts = options.ttsClient || (client = createTTSClient(store.root))
-    const postgame = await collectPostgame(frame, decisions, { ...options, tts, audioPath: store.resolveAudioPath })
-    if (!postgame.length) throw Object.assign(new Error('本次没有收到有效复盘，请检查模型通道后重试'), { status: 502 })
+    const added = await collectPostgame(frame, decisions, { ...options, tts, audioPath: store.resolveAudioPath }, missing)
+    if (!added.length) throw Object.assign(new Error('本次没有收到有效复盘，请检查模型通道后重试'), { status: 502 })
+    const postgame = [...existing, ...added].sort((a, b) => a.id - b.id)
     await store.savePostgame(gameId, { public: frames, director }, postgame)
     if (meta.memory !== false && options.memory !== false && options.useMemory !== false) {
-      try { rememberPostgame(options.modelMemory || createModelMemory(options), frame, postgame, meta.endedAt) }
+      try { rememberPostgame(options.modelMemory || createModelMemory(options), frame, added, meta.endedAt) }
       catch {
         const warn = options.onMemoryError || console.warn
         warn('赛后复盘已归档，但经验库写入失败')

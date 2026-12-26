@@ -130,10 +130,15 @@ export function createReplayStore(root = defaultRoot) {
   }
   async function loadReplay(id, view = 'public') {
     if (!['director', 'public'].includes(view)) throw new RangeError('录像视角无效')
-    const meta = await metadata(id)
+    let meta = await metadata(id)
     const frames = await readTrack(directory(id), view)
     // 补跑以元数据为双轨提交点。中断留下的单轨更新不对外发布，可再次补跑。
-    if (meta.status === 'ended' && !meta.postgameCount && frames.at(-1)?.postgame) delete frames.at(-1).postgame
+    const end = frames.at(-1)
+    if (meta.status === 'ended' && end?.postgame?.length > (meta.postgameCount || 0)) {
+      if (meta.postgameCount && !meta.postgameIds) meta = await metadata(id)
+      if (!meta.postgameCount) delete end.postgame
+      else end.postgame = end.postgame.filter(item => meta.postgameIds.includes(item.id))
+    }
     return { meta, frames }
   }
   async function loadDecisions(id) {
@@ -149,7 +154,18 @@ export function createReplayStore(root = defaultRoot) {
   async function savePostgame(id, recordings, postgame) {
     const dir = directory(id)
     const meta = await metadata(id)
-    if (meta.status !== 'ended' || meta.game !== id || meta.postgameCount) throw new RangeError('录像已变更')
+    const count = meta.postgameCount || 0
+    const previous = recordings.public.at(-1).postgame || []
+    const seats = new Set(postgame.map(item => item.id))
+    if (meta.status !== 'ended' || meta.game !== id || previous.length !== count ||
+        postgame.length <= count || seats.size !== postgame.length || previous.some(item => !seats.has(item.id))) {
+      throw new RangeError('录像已变更')
+    }
+    // 按座号排序后新席可能插到最前面。先记下旧版录像已发布的席号，不能只按长度截断。
+    if (count && !meta.postgameIds) {
+      meta.postgameIds = previous.map(item => item.id)
+      await atomic(join(dir, 'meta.json'), meta)
+    }
     // 旧录像只补齐最后一幕，两轨保留原序号和历史。最后发布元数据及公开录音白名单。
     for (const view of tracks) {
       const frames = recordings[view]
@@ -163,6 +179,7 @@ export function createReplayStore(root = defaultRoot) {
     meta.audioFiles = [...audio].map(url => url.split('/').at(-1))
     meta.audioCount = audio.size
     meta.postgameCount = postgame.length
+    meta.postgameIds = [...seats]
     meta.updatedAt = new Date().toISOString()
     await atomic(join(dir, 'meta.json'), meta)
     return meta

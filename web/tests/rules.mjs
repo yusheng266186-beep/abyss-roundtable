@@ -5,16 +5,17 @@ import {logPanel,profile,report,journal} from '../js/panels.js'
 import assert from 'node:assert/strict'
 import {simulations,story,annotate} from '../../tests/fixtures/sim-scenarios.js'
 import {timeline} from '../../tests/fixtures/fixture-timeline.js'
+import {timeline as replayTimeline,nearestStep} from '../js/replay-transport.js'
 import {audit} from '../../tests/fixtures/projection-audit.js'
 import {match} from '../../tests/fixtures/match.js'
 import {readFileSync,readdirSync} from 'node:fs'
 import {pages,poseFor,cameraGoal,layout,viewport,spriteBounds,publicTrail} from '../js/stage.js'
-import {minimum,beat,cadence,feedback,judgeClip,extractStance,thoughtTags} from '../js/cues.js'
+import {minimum,beat,cadence,feedback,judgeClip,extractStance,thoughtTags,formatSpeechHtml} from '../js/cues.js'
 import {reflections,animateSpirit,cinematicLayers} from '../js/salt-lake-gl.js'
 import {paintLake} from '../js/lake-fx.js'
 import {soundStage,seatPan,flipTime} from '../js/sfx.js'
 import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,stripVoiceTags,ACTIONS} from '../js/protocol.js'
-import {locks} from '../js/controls.js'
+import {locks,loadPrefs,savePrefs} from '../js/controls.js'
 import {Director,scenes,examples,highlight,startCustom} from '../../tests/fixtures/mock-director.js'
 
 test('全部预设与自定义边界',()=>{
@@ -1037,7 +1038,7 @@ test('所有技能伪装为夜幕，盲猜、真人共屏与本席私屏均不�
 })
 
 test('音效按席位和倍速调度，撤权后切断旧声道，三种非导演夜幕只播放同一段居中环境声',t=>{
-  const starts=[],pans=[],cuts=[]
+  const starts=[],pans=[],cuts=[],gains=[]
   function param() {
     return {setTargetAtTime(){},setValueAtTime(){},linearRampToValueAtTime(){},exponentialRampToValueAtTime(){}}
   }
@@ -1050,7 +1051,12 @@ test('音效按席位和倍速调度，撤权后切断旧声道，三种非导�
     currentTime=0
     sampleRate=80
     createBuffer(){return {getChannelData:()=>new Float32Array(240)}}
-    createGain=node
+    createGain() {
+      const gain=node()
+      gains.push(gain.gain)
+      gain.gain.setTargetAtTime=function(value,time,ramp){this.target=[value,time,ramp]}
+      return gain
+    }
     createBiquadFilter=node
     createMediaElementSource=node
     createDynamicsCompressor=node
@@ -1065,7 +1071,27 @@ test('音效按席位和倍速调度，撤权后切断旧声道，三种非导�
   }
   t.after(()=>{delete globalThis.AudioContext;delete globalThis.window})
   const sound=soundStage({muted:false})
+  assert.deepEqual([sound.voiceVolume,sound.effectsVolume],[1,.68])
+  sound.setVoiceVolume(.55)
+  sound.setEffectsVolume(.32)
   sound.unlock()
+  const [main,speech]=gains
+  assert.deepEqual([main.value,speech.value],[.32,.55])
+  sound.muteVoice(true)
+  sound.muteEffects(true)
+  sound.setEffectsVolume(.72)
+  sound.setVoiceVolume(.42)
+  assert.deepEqual([main.target[0],speech.target[0]],[0,0])
+  assert.deepEqual([sound.voiceVolume,sound.effectsVolume],[.42,.72])
+  sound.muteVoice(false)
+  assert.deepEqual(speech.target,[.42,0,.018])
+  assert.equal(main.target[0],0)
+  sound.muteEffects(false)
+  assert.deepEqual(main.target,[.72,0,.018])
+  sound.setEffectsVolume(-1)
+  sound.setVoiceVolume(2)
+  assert.deepEqual([main.target[0],speech.target[0]],[0,1])
+  sound.setEffectsVolume(.68)
   function play(f,speed=1,age=0) {
     starts.length=pans.length=cuts.length=0
     sound.play(f,speed,age)
@@ -1406,4 +1432,103 @@ test('语音控制标签只留给朗读引擎，投影与展示界面彻底剥�
     speech:'[Sigh] 这局我判断错了。',lessons:['[Uhm] 投票前先看证据']}]},true)
   assert.equal(end.postgame[0].speech,'这局我判断错了。')
   assert.deepEqual(end.postgame[0].lessons,['投票前先看证据'])
+})
+
+test('通俗查验、怀疑、保护与归票只记录本人的肯定表态',()=>{
+  for (const [label,lines] of [
+    ['查杀 4号',['我昨晚查了4号，他是狼人','4号是狼人','我查验了四号，结果是狼人']],
+    ['金水 2号',['我查了2号，他是好人','2号是好人','我昨晚验了2号，她是好人']],
+    ['踩 7号',['我觉得7号是在假冒预言家','怀疑7号','7号像狼','先看7号像帮狼说话','7号像是在暗中帮狼人说话']],
+    ['保 2号',['我相信2号','保2号','2号大概率是好人']],
+    ['归票 4号',['建议先出4号','今天投4号','优先投4号','大家投4号']]
+  ]) for (const text of lines) assert.deepEqual(extractStance(text+'。'),[label],text)
+  for (const text of ['我不怀疑7号。','我没有查4号，他是狼人。','我不觉得，7号像狼。','7号不是狼人。',
+    '我只是转述，2号是好人。','他说“建议先出4号”。','1号刚才建议，今天投4号。','假如我是狼，大家投4号。',
+    '如果7号像狼，我相信2号。','7号像狼？','我相信12号。','我认为他怀疑7号。']) {
+    assert.deepEqual(extractStance(text,{phase:'speak',config:preset(9)}),[],text)
+  }
+  assert.deepEqual(extractStance('他说7号像狼。我查了2号，他是好人。今天投4号。'),['金水 2号','归票 4号'])
+  assert.deepEqual(extractStance('大家投4号。',{phase:'waiting'}),[])
+})
+
+test('座号胶囊只匹配独立的 1 至 12 号，先转义整段原文',()=>{
+  const text='0号 01号 1号、9号 10号11号12号 13号 112号 <img src="x" onerror=alert(1)> & \'</em>'
+  const html=formatSpeechHtml(text)
+  assert.deepEqual([...html.matchAll(/<em class="seat-ref">(\d+号)<\/em>/g)].map(m=>m[1]),['1号','9号','10号','11号','12号'])
+  assert.doesNotMatch(html,/<img|<script|<\/em>$/)
+  assert.match(html,/&lt;img src=&quot;x&quot; onerror=alert\(1\)&gt; &amp; &#39;&lt;\/em&gt;/)
+  assert.equal(formatSpeechHtml('没有座号。'),'没有座号。')
+})
+
+test('观演偏好按字段持久化，丢弃未知键和非法枚举，存储不可用时回退',t=>{
+  const descriptor=Object.getOwnPropertyDescriptor(globalThis,'localStorage')
+  const data=new Map()
+  const storage={getItem:key=>data.get(key) ?? null,setItem:(key,value)=>data.set(key,value)}
+  Object.defineProperty(globalThis,'localStorage',{value:storage,configurable:true})
+  t.after(()=>{
+    if (descriptor) Object.defineProperty(globalThis,'localStorage',descriptor)
+    else delete globalThis.localStorage
+  })
+  const defaults={voiceMuted:false,effectsMuted:false,voiceVolume:1,effectsVolume:.68,showReflections:true,
+    showThoughts:true,brightBoard:false,speechMode:'card',speechScale:'normal',pinTransport:true,skipWait:true,skipPass:false}
+  const key='arena.prefs.v1'
+  assert.deepEqual(loadPrefs(),defaults)
+  const patch={voiceMuted:true,effectsMuted:true,voiceVolume:.42,effectsVolume:.15,showReflections:false,
+    showThoughts:false,brightBoard:true,speechMode:'roll',speechScale:'large',pinTransport:false,skipWait:false,skipPass:true}
+  savePrefs({...patch,admin:true,observer:{},game:'不应写入'})
+  assert.deepEqual(JSON.parse(data.get(key)),patch)
+  savePrefs({voiceVolume:-3,effectsVolume:2,speechScale:'board',speechMode:'错误值',skipPass:'否'})
+  assert.deepEqual(loadPrefs(),{...patch,voiceVolume:0,effectsVolume:1,speechScale:'board'})
+  data.set(key,'{"speechMode":"错误值","speechScale":null,"skipWait":123,"voiceVolume":"0.5"}')
+  assert.deepEqual(loadPrefs(),defaults)
+  data.set(key,'{')
+  assert.deepEqual(loadPrefs(),defaults)
+  Object.defineProperty(globalThis,'localStorage',{get(){throw Error('拒绝访问')}})
+  assert.deepEqual(loadPrefs(),defaults)
+  assert.doesNotThrow(()=>savePrefs({speechMode:'roll'}))
+})
+
+test('身份倒影和心声偏好不授予透视权限，私屏只允许切换本席',()=>{
+  const director=highlight(1).frame
+  for (const [frame,god,stream] of [[director,false],[director,true,true],[{...director,human:6},true],
+    [{...director,human:6,seat:{id:6}},true],[{...director,observer:undefined},true]]) {
+    const reason=locks(frame,god,stream)
+    assert.ok(reason.reflection && reason.thoughts)
+    if (frame.seat) assert.equal(reason.view,'')
+    else if (god) assert.ok(reason.view)
+  }
+  assert.deepEqual(locks(director,true),{view:'',reflection:'',thoughts:''})
+})
+
+test('回放过滤兼容原签名，保留首幕、遗言、关键事件与终局，重算最近合法幕次',()=>{
+  const phases=['ready','ready','waiting','speak','campaign','focus','pk','last','speak','speak','speak','end']
+  const d={frames:phases.map(phase=>({day:1,phase,line:'过'}))}
+  d.frames[8].line='过。我还有提醒。'
+  d.frames[9].gone=[2]
+  d.frames[10].shot=[1,3]
+  const list=options=>replayTimeline(d,true,false,options).map(s=>s.index)
+  assert.deepEqual(replayTimeline(d,true),replayTimeline(d,true,false,{skipWait:false,skipPass:false}))
+  assert.deepEqual(list(),phases.map((_,i)=>i))
+  assert.deepEqual(list({skipWait:true}),[0,3,4,5,6,7,8,9,10,11])
+  assert.deepEqual(list({skipPass:true}),[0,1,2,7,8,9,10,11])
+  const both=replayTimeline(d,true,false,{skipWait:true,skipPass:true})
+  assert.deepEqual(both.map(s=>s.index),[0,7,8,9,10,11])
+  assert.equal(both[nearestStep(both,2)].index,0)
+  assert.equal(both[nearestStep(both,6)].index,7)
+  assert.equal(both[nearestStep(both,9)].index,9)
+  const seat={frames:[{phase:'turn',seat:{turn:{}}}]}
+  assert.deepEqual(replayTimeline(seat,false,true,{skipWait:true}),[{index:0}])
+})
+
+test('时间轴只给导演标记密谋和技能，盲猜和真人整夜只有入夜',()=>{
+  const d=new Director('full')
+  const skills=['密谋','落刀','守护','查验','解药','毒药','奶穿']
+  const list=replayTimeline(d,true)
+  const marks=list.map(s=>s.mark)
+  for (const mark of [...skills.slice(0,-1),'入夜','黎明','揭票','放逐','开枪','终局']) assert.ok(marks.includes(mark),mark)
+  assert.ok(replayTimeline(new Director('clash'),true).some(s=>s.mark==='奶穿'))
+  for (const steps of [replayTimeline(d,false),replayTimeline({frames:d.frames.map(f=>({...f,human:1}))},true)]) {
+    assert.ok(steps.every(s=>!skills.includes(s.mark)))
+    assert.ok(steps.filter(s=>d.frames[s.index].phase==='night').every(s=>s.mark==='入夜'))
+  }
 })

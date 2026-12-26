@@ -1,5 +1,33 @@
 import {icon,safe,corners} from './icons.js'
 
+const prefsKey='arena.prefs.v1'
+const defaults={
+  voiceMuted:false,effectsMuted:false,voiceVolume:1,effectsVolume:.68,
+  showReflections:true,showThoughts:true,brightBoard:false,
+  speechMode:'card',speechScale:'normal',pinTransport:true,skipWait:true,skipPass:false
+}
+const choices={speechMode:['card','roll'],speechScale:['normal','large','board']}
+function preferences(data,base=defaults) {
+  const prefs={...base}
+  for (const [key,value] of Object.entries(defaults)) {
+    const next=data?.[key]
+    if (typeof next!==typeof value) continue
+    if (typeof value==='number') {
+      if (Number.isFinite(next)) prefs[key]=Math.min(1,Math.max(0,next))
+    } else if (!choices[key] || choices[key].includes(next)) prefs[key]=next
+  }
+  return prefs
+}
+export function loadPrefs() {
+  try { return preferences(JSON.parse(localStorage.getItem(prefsKey))) }
+  catch { return {...defaults} }
+}
+export function savePrefs(patch) {
+  const prefs=preferences(patch,loadPrefs())
+  try { localStorage.setItem(prefsKey,JSON.stringify(prefs)) } catch { /* 本页仍可调整 */ }
+  return prefs
+}
+
 const sessionKey='arena.admin.session'
 export function clearAdmin() {
   try { sessionStorage.removeItem(sessionKey) } catch { /* 浏览器已禁用存储 */ }
@@ -38,10 +66,10 @@ export async function entryMode(query) {
 export const liveAddress=({links,blindStart,human})=>blindStart || human?links.public:links.director
 export const shareAddress=(origin,links,key)=>origin+'/?stream='+encodeURIComponent(key==='seat'?links.seat:links.public)
 
-const shortcuts={voice:'V',effects:'M',reflection:'I',bright:'B'}
+const shortcuts={voice:'V',effects:'M',reflection:'I',thoughts:'T',bright:'B'}
 export function toggle(name,label,on=false,rule=false) {
   return `<button class="toggle" role="switch" aria-checked="${on}" ${rule?'data-key':'data-do'}="${name}">
-    ${icon(name==='memory'?'密录':name)}${label}${shortcuts[name]?'<kbd>'+shortcuts[name]+'</kbd>':''}<i class="pill"></i></button>`
+    ${icon(({memory:'密录',thoughts:'密录',skipWait:'next',skipPass:'对话'})[name] || name)}${label}${shortcuts[name]?'<kbd>'+shortcuts[name]+'</kbd>':''}<i class="pill"></i></button>`
 }
 
 export function speeds() {
@@ -54,32 +82,43 @@ export function accordion(label,content,style='',open=false) {
     <div class="fold-body">${content}</div></details>`
 }
 
-export function settings(stream) {
+export function settings(stream,isLive=false) {
   const keys=[
     ...(stream?[]:[['空格 / ← →','播放或暂停 / 步进'],['S','自由组局'],['H','接管或切换私屏']]),
-    ['G / L','切换视角 / 战局卷宗'],['V / M','人声 / 环境音效'],['I / B','倒影 / 白板增强'],
-    ['R / F','重播 / 全屏'],['Esc','收起浮层']
+    ['G / L','切换视角 / 战局卷宗'],['V / M','人声 / 环境音效'],['I / T','身份倒影 / 导演心声'],
+    ['B / E','白板增强 / 提词卷展开全文'],['R / F','重播 / 全屏'],['Esc','收起浮层']
   ]
   const guide=keys.map(([key,label])=>`<div><kbd>${key}</kbd>${label}</div>`).join('')
   const track=(label,items)=>`<section><h3>${label}</h3>${items}</section>`
-  return corners+track('声音轨',toggle('voice','人声语音')+toggle('effects','环境音效'))+
-    track('画面轨',toggle('reflection','身份倒影')+toggle('bright','强光白板增强'))+
-    track('演播控制',(stream?'':'<div class="speed">倍速'+speeds()+'</div>'+toggle('pin','固定演播时间条'))+
+  const volume=(name,label)=>`<div class="volume">${toggle(name,label)}
+    <input type="range" data-vol="${name}" aria-label="${label}音量" min="0" max="100" value="${defaults[name+'Volume']*100}"><output></output></div>`
+  const segments=(key,label,names)=>`<div class="speed">${label}<div class="segments" role="group" aria-label="${label}">`+
+    Object.entries(names).map(([value,text])=>`<button data-speech-${key}="${value}">${text}</button>`).join('')+'</div></div>'
+  const replay=stream || isLive?'':toggle('pin','固定演播时间条')+toggle('skipWait','跳过等待空幕')+
+    toggle('skipPass','跳过纯“过”发言')+'<div class="tools"><button data-do="jumpEnd" disabled>直达真相复盘馆</button></div>'
+  return corners+track('声音轨',volume('voice','人声语音')+volume('effects','环境音效'))+
+    track('画面与阅读',toggle('reflection','身份倒影')+toggle('thoughts','导演心声')+toggle('bright','强光白板增强')+
+      segments('mode','发言显示模式',{card:'沉浸全文卡',roll:'三行提词卷'})+
+      segments('scale','发言字号',{normal:'标准',large:'舒适',board:'白板大字'}))+
+    track('演播与回放',(stream?'':'<div class="speed">倍速'+speeds()+'</div>')+replay+
       '<div class="tools"><button data-do="replay" title="重播本幕（R）">'+icon('replay')+'重播本幕</button>'+
       '<button data-do="full" title="全屏（F）">'+icon('full')+'全屏</button></div>')+
     accordion('快捷键速览',guide,'shortcuts')+
-    '<div class="tools"><button data-do="idle">返回待机</button><button data-do="reconnect">重新连接</button></div>'+
-    '<button data-do="logout" hidden>退出导演台</button>'
+    '<div class="tools"><button data-do="idle">返回待机</button><button data-do="reconnect">重新连接</button>'+
+    '<button data-do="logout" hidden>退出导演台</button></div>'
 }
 
-export function locks(frame,god) {
+export function locks(frame,god,stream=false) {
   const human=frame.human || frame.seat
   const view=frame.seat?'':human?'真人对局仅允许共屏，无法切换上帝透视':
-    !frame.observer?'当前为公开观战流，未获上帝透视权限':''
+    stream || !frame.observer?'当前为公开观战流，未获上帝透视权限':''
   const reflection=human?'真人对局为保公平已锁定隐藏身份倒影':
     view?'当前为公开观战流，未获身份倒影权限':
     !god?'当前为学生盲猜，切回上帝透视（G）即可开启身份倒影':''
-  return {view,reflection}
+  const thoughts=human?'真人对局为保公平已锁定导演心声':
+    view?'当前为公开观战流，未获导演心声权限':
+    !god?'当前为学生盲猜，切回上帝透视（G）即可开启导演心声':''
+  return {view,reflection,thoughts}
 }
 
 export function lock(button,reason,title) {

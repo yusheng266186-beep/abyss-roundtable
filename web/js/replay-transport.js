@@ -1,33 +1,76 @@
 import {project} from './protocol.js'
-import {icon} from './icons.js'
+import {icon,safe} from './icons.js'
 import {speeds,toggle} from './controls.js'
 
-const nodes={night:'入夜',dawn:'黎明',reveal:'揭票',shot:'开枪',end:'终局'}
-export function timeline(d,observer,privateSeat=false) {
+const nodes={night:'入夜',dawn:'黎明',reveal:'揭票',shot:'开枪',exile:'放逐',end:'终局'}
+const skills={plot:'密谋',knife:'落刀',guard:'守护',inspect:'查验',save:'解药',poison:'毒药',clash:'奶穿'}
+const speeches={speak:'发言',focus:'对质',pk:'平票对决',campaign:'竞选发言',last:'遗言'}
+function plainPass(f) {
+  return ['speak','focus','pk','campaign'].includes(f.phase) && f.line==='过' &&
+    !f.gone?.length && !f.shot && !f.result && !f.target && (!f.fx || ['speech','duel'].includes(f.fx))
+}
+
+export function timeline(d,observer,privateSeat=false,options={}) {
   const list=[]
   for (const [index,f] of d.frames.entries()) {
-    const entry=f.phase==='night' && d.frames[index-1]?.phase!=='night'
-    if (f.seat?.turn && privateSeat) list.push({index})
-    else if (f.phase!=='turn' && (observer || f.phase!=='night' || entry)) {
-      list.push({index,day:f.day,mark:f.phase==='night'&&!entry?undefined:nodes[f.phase]})
+    if (f.seat?.turn && privateSeat) {list.push({index});continue}
+    if (f.phase==='turn') continue
+    if (index && !f.result && (options.skipWait && ['ready','waiting'].includes(f.phase) ||
+        options.skipPass && plainPass(f))) continue
+    let mark=nodes[f.phase]
+    if (f.phase==='night') {
+      const entry=d.frames[index-1]?.phase!=='night'
+      const canSee=observer && !f.human && !f.seat
+      if (!canSee && !entry) continue
+      mark=(canSee && skills[f.observer?.fx]) || (entry?nodes.night:undefined)
     }
+    list.push({index,day:f.day,mark})
   }
   return list
 }
 
+// 终局判决和稍后送达的复盘共用一次翻牌，直接落在含最新复盘的终局快照。
+export function replaySteps(director,observer,options) {
+  const list=timeline(director,observer,false,options)
+  return list.filter((step,i)=>step.mark!==nodes.end || list[i+1]?.mark!==nodes.end)
+}
+
+// 过滤只改变可访问幕次。原始帧序号不变，距离相同时优先下一幕。
+export function nearestStep(steps,index) {
+  const next=steps.findIndex(step=>step.index>=index)
+  if (next<0) return steps.length-1
+  if (next>0 && index-steps[next-1].index<steps[next].index-index) return next-1
+  return next
+}
+
 export function transport() {
-  return '<div class="transport"><button data-do="playReplay" aria-label="演播或暂停"></button>'+
+  return '<div class="quick-nav"><div class="rounds" role="group" aria-label="轮次快跳"></div>'+
+    toggle('skipWait','跳过等待')+'<button data-do="jumpEnd" hidden>'+icon('卷宗')+'直达复盘馆</button></div>'+
+    '<div class="transport"><button data-do="playReplay" aria-label="演播或暂停"></button>'+
     '<output></output><div class="track"><input type="range" min="1" step="1" aria-label="演播时间轴">'+
     '<span class="preview"></span><div class="marks"></div></div>'+speeds()+toggle('pin','固定时间条')+'</div>'
 }
 
 export function previewStep(track,steps,position,observer,director,privateSeat) {
   const step=steps[position-1]
-  const title=step.mark || project(director.frames[step.index],observer,privateSeat).title
+  const f=project(director.frames[step.index],observer,privateSeat)
+  const when='第 '+f.day+(f.phase==='night'?' 夜':' 天')
+  const who=f.speaker || f.source
+  const seat=who?who+'号 ':''
+  const mark=f.phase==='night' && f.fx==='night'?nodes.night:step.mark
+  const title=speeches[f.phase] && f.speaker?seat+f.config.seats[f.speaker-1].model+' '+speeches[f.phase]:
+    seat+(mark || f.title.replace(/^第 \d+ [夜天] · /,''))
   const bubble=track.querySelector('.preview')
-  bubble.textContent='第 '+position+' 幕 · '+title
+  bubble.textContent='第 '+position+' 幕 · '+when+' · '+title
   bubble.style.left=(position-1)*100/Math.max(1,steps.length-1)+'%'
   return bubble.textContent
+}
+
+export function roundButtons(steps) {
+  const days=new Map()
+  steps.forEach(({day},i)=>{if (day>0 && !days.has(day)) days.set(day,i+1)})
+  return [...days].map(([day,position])=>
+    '<button data-round-jump="'+safe(day)+'" data-mark="'+position+'">第 '+safe(day)+' 轮</button>').join('')
 }
 
 export function updateReplayTransport(root,{director,observer,current,steps,auto,privateSeat}) {
@@ -44,10 +87,18 @@ export function updateReplayTransport(root,{director,observer,current,steps,auto
   play.innerHTML=icon(auto?'pause':'auto')
   play.disabled=!!(frame.seat?.turn || frame.result)
   const marks=bar.querySelector('.marks')
-  const key=[frame.game,observer,steps.length].join('/')
+  const key=[frame.game,observer,steps.map(s=>s.index).join(',')].join('/')
   if (key!==marks.dataset.key) {
     marks.dataset.key=key
+    marks.style.setProperty('--intervals',Math.max(1,steps.length-1))
+    root.querySelector('.rounds').innerHTML=roundButtons(steps)
+    root.querySelector('[data-do=jumpEnd]').hidden=!steps.some(step=>step.mark===nodes.end)
     marks.innerHTML=steps.map(({mark,day},i)=>mark?'<button data-mark="'+(i+1)+'" data-event="'+mark+
-      '" style="left:'+i*100/Math.max(1,steps.length-1)+'%" title="第 '+day+' 轮 · '+mark+' · 第 '+(i+1)+' 幕" aria-label="第 '+day+' 轮'+mark+'"></button>':'').join('')
+      '" style="left:'+i*100/Math.max(1,steps.length-1)+'%" title="第 '+safe(day)+' 轮 · '+mark+' · 第 '+(i+1)+' 幕" aria-label="第 '+safe(day)+' 轮'+mark+'"></button>':'').join('')
+  }
+  for (const button of root.querySelectorAll('[data-round-jump]')) {
+    const active=+button.dataset.roundJump===frame.day
+    if (active && button.getAttribute('aria-current')!=='true') button.scrollIntoView({block:'nearest',inline:'nearest'})
+    button.setAttribute('aria-current',active)
   }
 }

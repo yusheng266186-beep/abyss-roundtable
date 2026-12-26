@@ -782,6 +782,8 @@ test('代码助手结构化终稿允许重复回显与说明，拒绝冲突和�
 })
 
 test('全席行动、发言和复盘均用通俗中文，赛后答卷只含三项', () => {
+  assert.match(compilePrompts(forKind('speak')).systemPrompt,/除非确无新信息.*怀疑对象或站边理由/)
+  assert.match(compilePrompts(forKind('last')).systemPrompt,/离场前尽量留下关键判断和提醒.*不要轻易选‘过’/)
   const frame = {config:preset(5),roles:{1:'狼人'}}
   const review = postgamePrompts(frame,1,[])
   assert.deepEqual(review.jsonSchema.required,['speech','lessons','voice_emotion'])

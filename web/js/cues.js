@@ -1,3 +1,5 @@
+import {safe} from './icons.js'
+
 // 只控制本地演播，不参与任何玩家回合的裁决。时长用毫秒，镜头和音轨用秒。
 export const minimum=Object.freeze({
   knife:4100,inspect:4300,save:4000,poison:4000,guard:3800,clash:4400,shot:4200,
@@ -78,12 +80,37 @@ export function feedback(f,age,xs,width) {
   return {focus,tint,shade:depth*power,shake,flash,shock:impact && d>=0 && d<2.4?d:-1}
 }
 
+export function formatSpeechHtml(text) {
+  return safe(text).replace(/(?<!\d)(?:1[0-2]|[1-9])号/g,'<em class="seat-ref">$&</em>')
+}
+
 // 去掉引文，条件、转述和问句不作为本人表态。保留同一发言中独立的肯定句。
 export function directStatements(text) {
   return text.replace(/“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|'[^']*'/g,'…').replace(/[ \t　]/g,'')
     .split(/(?<=[。！？!?；;\n])/)
-    .filter(s=>!/[?？]|如果|假如|假设|要是|倘若|万一|若是|假使|除非|即使|据说|听说|转述|引用|原话|说过|(?:他|她|你|有人|号)(?:刚才|曾经|刚刚)?(?:说|认为|声称|喊|报|表示)|(?:没说|并非|否认|不是说)/.test(s))
+    .filter(s=>!/[?？]|如果|假如|假设|要是|倘若|万一|若是|假使|除非|即使|据说|听说|转述|引用|原话|说过|(?:他|她|你|有人|号)(?:刚才|曾经|刚刚)?(?:说|认为|声称|喊|报|表示|建议|觉得|的意思是)|没说|并非|否认|不是说|并不是|不(?:认为|觉得|相信|赞成|建议)[，,：:]/.test(s))
     .map(s=>s.replace(/(?:^|[，,])若.+/,''))
+}
+
+// 整句匹配座号前后的语义，只转换明确的本人表态。
+function plainStance(phrase) {
+  const match=phrase.match(/^(.*?)(\d{1,2}号|十[一二]号|[一二三四五六七八九十]号)(.*)$/)
+  if (!match) return phrase
+  const [,before,seat,after]=match
+  if (!before || /^(?:我)?(?:昨晚|昨夜|首夜)?(?:查验|查|验)了?$/.test(before)) {
+    if (after==='是好人') return '金水'+seat
+    if (after==='是狼人') return '查杀'+seat
+  }
+  if (/^(?:我)?(?:觉得|认为|先看)?$/.test(before)) {
+    if (after==='大概率是好人') return '保'+seat
+    if (/^(?:是?在?假冒预言家|像狼(?:人)?|像(?:是)?(?:在)?(?:暗中)?帮狼(?:人)?说话)$/.test(after)) return '踩'+seat
+  }
+  if (!after) {
+    if (/^(?:我)?怀疑$/.test(before)) return '踩'+seat
+    if (/^(?:我)?(?:相信|信任)$/.test(before)) return '保'+seat
+    if (/^(?:我)?(?:建议)?(?:大家)?(?:今天)?(?:优先|先)?(?:投给?|出)$/.test(before)) return '归票'+seat
+  }
+  return phrase
 }
 
 // 仅摘出发言者在原话中直接表态的短语。宁可漏掉含混转述，也不把别人的话记在他名下。
@@ -92,12 +119,12 @@ export function extractStance(text,f={}) {
   const claims=new Map()
   const digits='零一二三四五六七八九十'
   for (const sentence of directStatements(text)) {
-    const direct=sentence.replace(/(验了?[^，。,；!?？]{1,4}号)[，,](?:结果)?(?:为|是)?(金水|查杀)/g,'$1$2')
+    const direct=sentence.replace(/((?:查验|查|验)了?[\d一二三四五六七八九十]{1,2}号)[，,]?(?:他|她|结果)?(?:为|是)?(金水|查杀|好人|狼人)(?=[，,。！!；;\n]|$)/g,'$1是$2')
     for (const clause of direct.split(/[，,。！!；;\n]/)) {
-      const phrase=clause.replace(/^(?:所以|但是|但|现在|今天|这轮|昨晚|昨夜|首夜|刚才)/,'')
+      const phrase=plainStance(clause.replace(/^(?:所以|但是|但|现在|今天|这轮|昨晚|昨夜|首夜|刚才)/,''))
       const role=phrase.match(/^(?:我(?:才|就)?(?:是|跳|认|来跳)|跳)(预言家|女巫|猎人|守卫|平民|狼人)$/)
       if (role || /^预言家(?:在这里|在这)?$/.test(phrase)) claims.set('跳','跳'+(role?.[1] || '预言家'))
-      const hit=phrase.match(/^(?:我)?(?:今天|昨晚|昨夜|首夜|这轮|暂时|先|要|来)?(?:(归票|保|踩|金水|查杀)(?:给|是)?|(?:验了?|查了?|给|报)?)(\d{1,2}|十一|十二|[一二三四五六七八九十])号(?:是|发|一张)?(金水|查杀)?$/)
+      const hit=phrase.match(/^(?:我)?(?:今天|昨晚|昨夜|首夜|这轮|暂时|先|要|来)?(?:(归票|保|踩|金水|查杀)(?:给|是)?|(?:验了?|查验?了?|给|报)?)(\d{1,2}|十一|十二|[一二三四五六七八九十])号(?:是|发|一张)?(金水|查杀)?$/)
       if (!hit) continue
       const [,prefix,num,result]=hit
       const id=/^\d/.test(num)?Number(num):num.length===2?10+digits.indexOf(num[1]):digits.indexOf(num)

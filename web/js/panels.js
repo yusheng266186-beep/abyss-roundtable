@@ -85,19 +85,24 @@ function matrix(f) {
   return `<div class="atlas">${constellationGraph(f)}<section><h3>${icon('亮票')}历轮票型</h3>
     ${list.join('') || empty('尚未揭票。所有有效选票将一次公布。')}</section></div>`
 }
-function museum(f) {
+export function museum(f) {
   const c=f.config,goal=validate(c).goal
   const card=(mark,title,text)=>`<article>${icon(mark)}<div><header>${safe(title)}</header><p>${safe(text)}</p></div></article>`
   const rules=goal==='屠城'?'好人全部出局，狼人胜。':'有狼存活且神职或平民全灭，狼人胜。'
+  const witch=c.gods.includes('女巫'),guard=c.gods.includes('守卫')
   return '<section class="museum">'+
     card(goal,goal+' · '+c.n+' 席',c.wolves+' 狼　'+c.gods.join('、')+'　'+c.villagers+' 民')+
-    card('天平','胜负裁决','遗言与枪决结清后，全灭判和，清狼判好人胜。'+rules+'活狼比好人多，且没有活猎人或带毒的活女巫，狼人也胜。人数相等不提前判胜。')+
-    card('警徽',f.badge?f.badge+' 号持徽':'警长 · '+(c.sheriff?'开启':'关闭'),(c.sheriff?'警长放逐票计 1.5 票。':'关闭时所有有效选票等权。')+'竞选时全员留选无选民，本局无徽。')+
-    card('亮票','亮票与复投','暗投齐备后同时揭票。最高正票并列时台下复投一次，仍并列则平安日。全员上台时无选民，对决后为平安日。')+
-    card('空轮','和局','全员出局，或连续两整轮无减员。')+
-    card('对质','焦点对质 · '+(c.focus?'开启':'关闭'),'至少 4 人在场且仅有一对互邀时，两席按轮序对质。')+
-    (c.gods.includes('女巫')?card('女巫','双瓶 · 自救'+c.self,'解药、毒药各一瓶，每夜限用其一。'):'')+
-    card('voice','法官旁白',c.judgeVoice || JUDGE_VOICE)+'</section>'
+    card('天平','胜负裁决','整批遗言、枪决等结清后，全灭判和，清狼判好人胜。'+rules+'未分胜负且连续两整轮无减员则和局。')+
+    card('空轮','方案 A · 提前判狼胜','存活狼人严格多于存活好人，且猎人和仍有毒药的女巫均不在场时，狼人提前获胜。人数相等不提前判胜。')+
+    card('警徽',f.badge?f.badge+' 号持徽':'警长 · '+(c.sheriff?'开启':'关闭'),c.sheriff?
+      '竞选票每人一票，唯一最高正票当选，平票或全员留选无选民则无徽。警长有票权时，放逐与复投计 1.5 票。离场可交徽或撕徽。':'本局无警徽，所有有效选票等权。')+
+    card('亮票','亮票与复投','暗投齐备后同时揭票。最高正票并列者对决，台下复投一次。全弃、再平或全员上台无选民，均为平安日。')+
+    card('对质','焦点对质 · '+(c.focus?'开启':'关闭'),c.focus?'至少 4 人在场且仅有一对互邀时，两席按轮序对质。':'常规发言后不进行暗邀和对质。')+
+    (witch?card('女巫','双瓶 · 自救'+c.self,'解药、毒药各一瓶，每夜限用其一。只能救当夜刀口，不可自毒。'):'')+
+    (guard?card('守卫','守护','可自守，不可连续两夜守同一席，空守打断连守。守护不能抵挡毒药。'):'')+
+    card('奶穿','同守同救 · 奶穿',(guard && witch?'':'本局缺少女巫或守卫，不会触发。')+'刀口只被守或只被救可存活，同时被守和救则出局。')+
+    (c.gods.includes('猎人')?card('猎人','离场反击','刀死或被放逐可开枪，毒死或奶穿不能开枪。枪下死者无遗言。'):'')+
+    card('voice','不限时思考 · 法官 '+(c.judgeVoice || JUDGE_VOICE),'各席思考与行动均不限时，等本回合全部定案后再推进。')+'</section>'
 }
 export function logPanel(f,tab=1) {
   const tabs=[[1,'星盘','关系星盘与票型'],[0,'对话','对话卷宗流'],[2,'天平','规则与道具馆']]
@@ -161,6 +166,7 @@ export function setupPanel(d,assigned,perspective='god',online) {
       <div id="cast-list">${d.seats.map(({id,model,voice})=>opt('seat',id,assigned===id,
         `<em class="coin">${id}</em><span>${assigned===id?icon('真人')+'真人接管':safe(model)}</span><small>${safe(voice)}${wave}</small>`)).join('')}</div>
       ${options}
+      ${accordion(icon('天平')+'当前板子规则速览',museum({config:d}),'rule-preview')}
       <div class="row start"><span id="valid" role="status">${validText(d)}</span>
         ${online?`<button class="submit" data-do="launch" ${disabled}>开启真实 AI 对局 ${icon('next')}</button>`:
         '<small>请用启动器提供的一次性导演入口开局</small><button data-do="reconnect">重新连接</button>'}</div>`
@@ -276,15 +282,17 @@ export function memoryPanel(data) {
 }
 
 export function replayCards(rows) {
-  return rows.map(({game,createdAt,config:c,result,status,frames,audioCount,hasHuman,postgameCount})=>{
+  return rows.map(({game,createdAt,config:c,result,status,frames,audioCount,human,hasHuman=!!human,postgameCount=0})=>{
     const id=safe(game),running=status==='running'
+    const aiCount=c.n-(hasHuman?1:0)
+    const backfill=postgameCount?'补齐缺失复盘 ('+postgameCount+'/'+aiCount+')':'补跑赛后复盘'
     const time=new Date(createdAt).toLocaleString('zh-CN',{hour12:false})
     return `<article class="recording">
       <div class="row"><strong>${time}</strong><small title="${id}">局号 ${id.slice(0,8)}</small>
         <b class="outcome ${result==='狼人胜'?'danger':''}">${safe(result || gameStatus[status])}</b></div>
       <p>${c.n} 人 · ${c.wolves} 狼 · ${safe(c.gods.join('、') || '无神职')} · ${c.villagers} 民${c.sheriff?' · 警长':''}${c.focus?' · 对质':''}${hasHuman?' · 含真人':''}</p>
       <div class="row"><small>${frames.director??frames.public} 幕 · ${audioCount} 段原声${postgameCount?' · '+postgameCount+' 席复盘':''}</small>
-        ${status==='ended' && !postgameCount?`<button data-backfill="${id}">${icon('voice')}补跑赛后复盘</button>`:''}
+        ${status==='ended' && postgameCount<aiCount?`<button data-backfill="${id}">${icon('voice')}${backfill}</button>`:''}
         ${running?'':`<button data-watch="director" data-game="${id}">${icon('view')}全知回放</button>`}
         <button data-watch="public" data-game="${id}">${icon('auto')}公开回放</button>
         <button data-remove="${id}" class="danger" ${running?'disabled':''}>删除</button></div></article>`

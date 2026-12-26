@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="salt-lake.css">
 </head>
 <body>
-<main id="stage" class="idle" data-fx="idle" aria-label="盐湖之下">
+<main id="stage" class="idle" data-fx="idle" data-speech-mode="card" data-speech-scale="normal" aria-label="盐湖之下">
   <canvas id="lake"></canvas>
   <canvas id="mist"></canvas>
   <section id="idle" aria-label="剧场待机">
@@ -49,6 +49,8 @@
     <button data-do="next" title="下一步（→）">下一步</button>
     <i></i>
     <button data-do="view" title="切换视角（G）"></button>
+    <button data-do="reflection" role="switch" aria-checked="false" title="身份倒影（I）">身份倒影</button>
+    <button data-do="thoughts" role="switch" aria-checked="false" title="导演心声（T）">心声</button>
     <button data-do="log" title="战局卷宗（L）">战局卷宗</button>
     <button data-do="setup" title="剧场大厅（S）">剧场大厅</button>
     <i></i>

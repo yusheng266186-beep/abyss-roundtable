@@ -1,5 +1,5 @@
 // 环境声、瞬态与泛音均实时合成。每幕独立总线，换视角时立即切断上一幕。
-import {beat} from './cues.js'
+import {beat,clamp} from './cues.js'
 import {layout} from './stage.js'
 
 export const seatPan=(n,id)=>id?(layout(n)[id-1]/1920*2-1)*.72:0
@@ -9,6 +9,7 @@ export const finaleTime=(n,result)=>flipTime(n-1)+(result==='狼人胜'?2.85:.84
 export function soundStage(voice) {
   let ctx,main,speech,bus,noise,analyser,signal,muted=false
   let night=false,dayBed,nightBed
+  let voiceVolume=1,effectsVolume=.68
   // 两层非音乐性风噪只建立一次，慢速调制滤波和增益，不经过人声总线。
   function bed(hz,volume,rate,depth) {
     const air=ctx.createBufferSource(),filter=ctx.createBiquadFilter(),gain=ctx.createGain()
@@ -42,12 +43,13 @@ export function soundStage(voice) {
     if (!ctx) {
       ctx=new AudioContext()
       main=ctx.createGain()
-      main.gain.value=muted?0:.68
+      main.gain.value=muted?0:effectsVolume
       const output=ctx.createDynamicsCompressor()
       output.connect(ctx.destination)
       main.connect(output)
       speech=ctx.createGain()
-      speech.gain.value=voice.muted?0:.68
+      speech.gain.value=voice.muted?0:voiceVolume
+      voice.volume=1
       speech.connect(output)
       analyser=ctx.createAnalyser()
       analyser.fftSize=256
@@ -71,12 +73,23 @@ export function soundStage(voice) {
   }
   function muteVoice(value) {
     voice.muted=value
-    if (speech) speech.gain.value=value?0:.68
+    if (speech) speech.gain.setTargetAtTime(value?0:voiceVolume,ctx.currentTime,.018)
   }
   function muteEffects(value) {
     muted=value
     if (value) stop()
-    if (main) main.gain.setTargetAtTime(value?0:.68,ctx.currentTime,.018)
+    if (main) main.gain.setTargetAtTime(value?0:effectsVolume,ctx.currentTime,.018)
+  }
+  function setVoiceVolume(value) {
+    if (!Number.isFinite(value)) return
+    voiceVolume=clamp(value)
+    if (!speech) voice.volume=voiceVolume
+    else if (!voice.muted) speech.gain.setTargetAtTime(voiceVolume,ctx.currentTime,.018)
+  }
+  function setEffectsVolume(value) {
+    if (!Number.isFinite(value)) return
+    effectsVolume=clamp(value)
+    if (main && !muted) main.gain.setTargetAtTime(effectsVolume,ctx.currentTime,.018)
   }
   // 微声直接走环境轨，不打断本幕动作。
   function touch(error=false) {
@@ -298,5 +311,6 @@ export function soundStage(voice) {
         chime(f.result==='狼人胜'?55:220,finaleTime(f.config.n,f.result))
     }
   }
-  return {unlock,ambience,level,play,stop,touch,muteVoice,muteEffects,get effectsMuted(){return muted}}
+  return {unlock,ambience,level,play,stop,touch,muteVoice,muteEffects,setVoiceVolume,setEffectsVolume,
+    get effectsMuted(){return muted},get voiceVolume(){return voiceVolume},get effectsVolume(){return effectsVolume}}
 }

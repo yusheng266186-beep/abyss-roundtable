@@ -12,11 +12,11 @@ import { createApp } from '../index.js'
 import { createReplayStore } from '../recorder.js'
 import { connect, preset, project } from '../../web/js/protocol.js'
 import { ReplayDirector } from '../../web/js/replay-director.js'
-import { timeline } from '../../web/js/replay-transport.js'
+import { timeline, replaySteps, transport, roundButtons, previewStep } from '../../web/js/replay-transport.js'
 import { audit } from '../../tests/fixtures/projection-audit.js'
 import { readingMs, speechScript } from '../../web/js/stage.js'
 import { displayMs } from '../director-pace.js'
-import { entryMode, liveAddress, shareAddress, locks, clearAdmin } from '../../web/js/controls.js'
+import { entryMode, liveAddress, shareAddress, locks, clearAdmin, settings } from '../../web/js/controls.js'
 import { hall, setupPanel, healthLamps, sessionPanel, replayCards, profile, report, logPanel, livePanel, memoryPanel } from '../../web/js/panels.js'
 
 const origin = 'http://127.0.0.1:3900'
@@ -507,4 +507,76 @@ test('导演经验库与一次性补跑受本机授权、同源和受限链接�
   assert.equal((await api('memory',null,{method:'DELETE'})).status,204)
   assert.deepEqual((await api('memory')).json,{})
   assert.equal((await api('replays/'+game)).json.frames.at(-1).postgame.length,5)
+})
+
+test('回放双排时间条按过滤后的首幕跳轮，跳过等待并直达附有复盘的终局',async t=>{
+  const {app,api}=await theatre(t,{invoke:async(id,prompt)=>prompt.jsonSchema.properties.lessons?
+    {data:{speech:'应当多听不同的意见。',lessons:['发言时说清理由'],voice_emotion:'中性'}}:invoke(id,prompt)})
+  const {game}=(await api('games',{config,blindStart:true,pace:'auto',voice:false})).json
+  await app.getActive().done
+  const replay=new ReplayDirector(await app.store.loadReplay(game,'director'))
+  const html=transport()
+  assert.match(html,/quick-nav.*轮次快跳.*data-do="skipWait".*跳过等待.*data-do="jumpEnd".*直达复盘馆.*class="transport"/s)
+  for (const attr of ['data-do="playReplay"','aria-label="演播时间轴"','data-do="pin"','data-speed="2"']) assert.ok(html.includes(attr))
+  const list=replaySteps(replay,true,{skipWait:true})
+  assert.ok(list.length<timeline(replay,true).length)
+  assert.ok(list.every(({index})=>!['waiting','ready'].includes(replay.frames[index].phase)))
+  const jumps=[...roundButtons(list).matchAll(/data-round-jump="(\d+)" data-mark="(\d+)">第 (\d+) 轮/g)]
+  assert.equal(jumps.length,2)
+  for (const [,day,position,label] of jumps) {
+    assert.equal(day,label)
+    assert.equal(+position,list.findIndex(s=>s.day===+day)+1)
+    assert.equal(replay.seek(list[position-1].index).day,+day)
+  }
+  const bubble={style:{}},track={querySelector:()=>bubble}
+  const speech=list.findIndex(({index})=>replay.frames[index].phase==='speak')
+  const {speaker,day}=replay.frames[list[speech].index]
+  assert.equal(previewStep(track,list,speech+1,true,replay),
+    '第 '+(speech+1)+' 幕 · 第 '+day+' 天 · '+speaker+'号 '+replay.frame.config.seats[speaker-1].model+' 发言')
+  const plot=list.findIndex(step=>step.mark==='密谋')
+  assert.ok(plot>0)
+  assert.match(previewStep(track,list,plot+1,true,replay),/夜 · .*密谋/)
+  assert.doesNotMatch(previewStep(track,list,plot+1,false,replay),/号|密谋|狼人/)
+  assert.equal(list.filter(step=>step.mark==='终局').length,1)
+  const end=replay.seek(list.findLast(step=>step.mark==='终局').index)
+  assert.equal(end,replay.frames.at(-1))
+  assert.match(report(project(end)),/真相复盘馆.*全员赛后复盘与心得/s)
+  assert.ok(!replaySteps({frames:replay.frames.filter(f=>!f.result)},true,{}).some(step=>step.mark==='终局'))
+})
+
+test('导演直播、回放与公开流都有独立声画和阅读设置，受限流不提供节奏控制',async()=>{
+  const html=await readFile(new URL('../../web/index.html',import.meta.url),'utf8')
+  assert.match(html,/data-speech-mode="card" data-speech-scale="normal"/)
+  const bar=html.split('<nav id="bar"')[1].split('</nav>')[0]
+  for (const key of ['auto','back','next','view','reflection','thoughts','log','setup','settings','fold'])
+    assert.ok(bar.includes('data-do="'+key+'"'),key)
+  for (const [stream,live] of [[false,false],[false,true],['公开观演',true],['公开观演',false]]) {
+    const menu=settings(stream,live)
+    for (const key of ['voice','effects','reflection','thoughts','bright','replay','full','idle','reconnect','logout'])
+      assert.ok(menu.includes('data-do="'+key+'"'),key)
+    for (const attr of ['data-vol="voice"','data-vol="effects"','data-speech-mode="card"','data-speech-mode="roll"',
+      'data-speech-scale="normal"','data-speech-scale="large"','data-speech-scale="board"','快捷键速览','<kbd>T</kbd>'])
+      assert.ok(menu.includes(attr),attr)
+    assert.equal(menu.match(/min="0" max="100"/g).length,2)
+    for (const rate of [.5,1,2]) assert.equal(menu.includes('data-speed="'+rate+'"'),!stream)
+    for (const key of ['pin','skipWait','skipPass','jumpEnd'])
+      assert.equal(menu.includes('data-do="'+key+'"'),!stream && !live,key)
+  }
+})
+
+test('开局速览随板子刷新，复用卷宗胜负条款，录像卡按实际 AI 席数提示补齐',()=>{
+  const c={...preset(10),gods:['预言家','女巫','猎人','守卫'],sheriff:true,focus:true,self:'仅首夜'}
+  const panel=setupPanel(c,0)
+  assert.match(panel,/<details class="rule-preview"\s*>.*当前板子规则速览/s)
+  for (const term of ['方案 A','严格多于','仍有毒药','人数相等不提前判胜','屠边','自救仅首夜','奶穿','1.5 票',
+    '交徽或撕徽','焦点对质 · 开启','不限时思考','两整轮无减员']) assert.ok(panel.includes(term),term)
+  const small=setupPanel({...preset(5),sheriff:false,focus:false,gods:['预言家']},0)
+  assert.match(small,/屠城 · 5 席/)
+  assert.match(small,/警长 · 关闭/)
+  assert.doesNotMatch(small,/1\.5 票|双瓶 · 自救|焦点对质 · 开启/)
+  const row={game:'补齐',createdAt:new Date().toISOString(),status:'ended',config:c,frames:{public:22},audioCount:0}
+  assert.match(replayCards([row]),/补跑赛后复盘/)
+  assert.match(replayCards([{...row,postgameCount:9}]),/补齐缺失复盘 \(9\/10\)/)
+  assert.match(replayCards([{...row,hasHuman:true,postgameCount:8}]),/补齐缺失复盘 \(8\/9\)/)
+  assert.doesNotMatch(replayCards([{...row,hasHuman:true,postgameCount:9},{...row,status:'stopped',postgameCount:2}]),/data-backfill/)
 })
