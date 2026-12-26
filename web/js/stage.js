@@ -1,4 +1,4 @@
-import {hasLastWords} from './protocol.js'
+import {COATS_BY_GENDER,hasLastWords,preset,seatGender} from './protocol.js'
 import {minimum} from './cues.js'
 
 // 仅摘录已结清的裁判记录，永远不从发言提取出局、票型或身份。
@@ -120,10 +120,21 @@ export function layout(n,width=1920) {
 
 export const baseHeight=(n,i)=>Math.min(168,2160/n-28)-[0,8,2,3,7,0,3,6,1,4,6,3][i]
 export const raisedHeight=n=>Math.min(220,2120/n)
-const coats=[1,2,3,5,4,6,7,8,2,1,4,5]
+const defaultCoats=preset(12).seats.map(seat=>'coat-'+seat.coat)
 const nightPoses={plot:'wolf',knife:'wolf',inspect:'seer',save:'witch',clash:'witch',poison:'witch',guard:'guard'}
 
-export const idlePose=id=>({asset:'coat-'+coats[id-1],mirror:0,active:false})
+export function seatCoat(f,id) {
+  if (!f) return defaultCoats[id-1]
+  const seats=f.config?.seats ?? []
+  const seat=seats[id-1],gender=seatGender(seat),coats=COATS_BY_GENDER[gender]
+  if (coats.includes(seat?.coat)) return 'coat-'+seat.coat
+  // 老录像只记录了声线。按同一性别的出场次序轮选，离场或跳幕不改变背影。
+  let index=0
+  for (let i=0;i<id-1;i++) if (seatGender(seats[i])===gender) index++
+  return 'coat-'+coats[index%coats.length]
+}
+
+export const idlePose=(id,f)=>({asset:seatCoat(f,id),mirror:0,active:false})
 
 // 已公告离场的席位先等候应有的遗言，避免空衣在下一幕重新站起。
 function awaitingLast(f,id) {
@@ -139,9 +150,12 @@ function awaitingLast(f,id) {
 
 // 只消费 project 的快照。平票取已揭晓的并列席，绝不从暗票或身份表猜测。
 export function poseFor(f,id,cue=0) {
-  const rest=(f.alive.includes(id) || awaitingLast(f,id))?idlePose(id):{asset:'empty',mirror:0,active:false}
-  const pose=(name,to)=>({asset:'pose-'+name,active:true,
-    mirror:Number(to && to!==id?to<id:id>(f.config.n+1)/2)})
+  const rest=(f.alive.includes(id) || awaitingLast(f,id))?idlePose(id,f):{asset:'empty',mirror:0,active:false}
+  const pose=(name,to)=>{
+    const female=seatGender(f.config?.seats?.[id-1])==='female'
+    const suffix=name==='witch'?(female?'':'-m'):(female?'-f':'')
+    return {asset:'pose-'+name+suffix,active:true,mirror:Number(to && to!==id?to<id:id>(f.config.n+1)/2)}
+  }
   if (f.phase==='night') {
     if (!f.observer?.role || f.human || f.seat || !f.reflectionSeat) return rest
     const name=nightPoses[f.fx]

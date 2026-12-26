@@ -5,7 +5,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 from secrets import compare_digest, token_hex
@@ -21,6 +23,8 @@ os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
 
 MODEL = os.environ.get("WEREWOLF_TTS_MODEL", "mlx-community/Ming-3.0-tts-0.5B-bf16")
 RATE = 44100
+SEAT_MAX_CPS, SEAT_TARGET_CPS = 4.5, 4.2
+JUDGE_MAX_CPS, JUDGE_TARGET_CPS = 4.1, 3.85
 ROSTER = json.loads((ROOT / "config/roster.json").read_text("utf8"))
 VOICE_DIR = ROOT / "server/voices"
 VOICES = {s["voice"] for s in ROSTER["seats"]} | {ROSTER["judgeVoice"]}
@@ -32,9 +36,11 @@ DIGITS = "零一二三四五六七八九"
 
 def voice_manifest():
     items = json.loads((VOICE_DIR / "manifest.json").read_text("utf8"))
-    expected = {ROSTER["judgeVoice"]: ("judge", "ref-judge.wav")}
-    expected.update({s["voice"]: ("seat", f'ref-{s["id"]}.wav') for s in ROSTER["seats"]})
-    if len(items) != len(expected) or {v["id"]: (v["role"], v["file"]) for v in items} != expected:
+    expected = {ROSTER["judgeVoice"]: ("judge", "ref-judge.wav", "male")}
+    expected.update({s["voice"]: ("seat", f'ref-{s["id"]}.wav', s["gender"]) for s in ROSTER["seats"]})
+    if any(v.get("gender") not in ("male", "female") for v in items):
+        raise ValueError("声纹性别无效")
+    if len(items) != len(expected) or {v["id"]: (v["role"], v["file"], v["gender"]) for v in items} != expected:
         raise ValueError("声纹清单与席位配置不一致")
     return items
 
@@ -140,9 +146,9 @@ def compress_silence(samples, rate=RATE):
     level = np.abs(samples)
     quiet = level <= max(.001, level.max() * .01)
     edges = np.flatnonzero(np.diff(quiet, prepend=False, append=False)).reshape(-1, 2)
-    keep, fade = round(rate * .16), max(1, round(rate * .015))
+    keep, fade = round(rate * .24), max(1, round(rate * .015))
     chunks, offset = [], 0
-    for start, end in edges[edges[:, 1] - edges[:, 0] > rate * .45]:
+    for start, end in edges[edges[:, 1] - edges[:, 0] > rate * .58]:
         if start == 0 or end == len(samples):
             continue
         left = start + (keep - fade) // 2
@@ -172,6 +178,47 @@ def trimmed_samples(result):
     return samples[max(0, active[0] - margin):active[-1] + 1 + margin]
 
 
+def ffmpeg_bin():
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    local = Path.home() / ".local/bin/ffmpeg"
+    return str(local) if local.is_file() and os.access(local, os.X_OK) else None
+
+
+def stretch_tempo(samples, tempo, rate=RATE):
+    """保音高轻微调慢语速（基于 ffmpeg atempo 内存流），短词与无效系数直通原采样。"""
+    import numpy as np
+    if not (0.65 <= tempo < 0.995) or len(samples) < round(rate * .45):
+        return samples
+    exe = ffmpeg_bin()
+    if not exe:
+        return samples
+    raw = np.ascontiguousarray(samples, dtype=np.float32)
+    proc = subprocess.run(
+        [exe, "-loglevel", "error", "-f", "f32le", "-ar", str(rate), "-ac", "1", "-i", "pipe:0",
+         "-filter:a", f"atempo={tempo:.4f}", "-f", "f32le", "-ar", str(rate), "-ac", "1", "pipe:1"],
+        input=raw.tobytes(), capture_output=True, check=True,
+    )
+    out = np.frombuffer(proc.stdout, dtype=np.float32).copy()
+    return out if out.size and np.isfinite(out).all() else samples
+
+
+def adaptive_tempo(samples, count, voice, rate=RATE):
+    """自适应上限稳速：语速已从容则原生直出，仅当偏快超过上限时保音高平缓回调。"""
+    override = os.environ.get("WEREWOLF_TTS_TEMPO")
+    if override is not None:
+        return float(override)
+    if count < 6 or len(samples) < round(rate * .45):
+        return 1.0
+    cps = count * rate / len(samples)
+    ceiling, target = ((JUDGE_MAX_CPS, JUDGE_TARGET_CPS)
+                       if voice == ROSTER["judgeVoice"] else (SEAT_MAX_CPS, SEAT_TARGET_CPS))
+    if cps <= ceiling:
+        return 1.0
+    return max(0.72, min(0.96, target / cps))
+
+
 def render(model, text, voice, cancelled=None):
     identity = REFERENCES.get(voice) or dict(voice=voice)
     count = len(re.findall(r"\w", TAG.sub("", text)))
@@ -188,8 +235,10 @@ def render(model, text, voice, cancelled=None):
             continue
         if best is None or len(samples) > len(best):
             best = samples
-        if len(best) / RATE >= max(.35, count / 11.5):
+        if len(best) / RATE >= max(.35, count / 9.5):
             break
+    if "ref_audio" in identity:
+        best = stretch_tempo(best, adaptive_tempo(best, count, voice))
     return best
 
 
@@ -241,7 +290,7 @@ def write_audio(game, file, audio, cancelled, publishing):
 
 
 def synthesize(model, *, gameId, file, text=None, voice=None, emotion=None, segments=None,
-               pauseMs=140, cache=None, cancelled=None, publishing=None):
+               pauseMs=220, cache=None, cancelled=None, publishing=None):
     import numpy as np
     start = perf_counter()
     if not valid_game(gameId) or not re.fullmatch(r"(?:p-(?:[1-9]|1[0-2])|d-[1-9]\d*-0|[1-9]\d*-(?:[0-9]|1[0-2]))\.wav", file):

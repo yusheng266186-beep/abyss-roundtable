@@ -64,26 +64,47 @@ def staging(parent, game):
                 os.environ["WEREWOLF_REPLAY_ROOT"] = previous
 
 
-def design(model, item, instruction):
+def design(model, item, instruction, pace=False):
     import numpy as np
     text = item["ref_text"]
     count = len(re.findall(r"[一-龥]", text))
-    for _ in range(4):
+    low, target, high = (3.2, 3.8, 4.3) if item["role"] == "judge" else (3.4, 4.1, 4.6)
+    closest = None
+    slowest_valid = None
+    tries = 5 if pace else 10
+    for _ in range(tries):
         result = next(model.generate(text=text, instruct=instruction,
                                      use_zero_spk_emb=True, lang_code="zh", raw_text=True, trim_silence=False))
         try:
             samples = tts.trimmed_samples(result)
         except RuntimeError:
             continue
-        duration = len(samples) / tts.RATE
-        # 留出续写上下文。排除过快、过慢、长时间无声和仍在强发声处突然结束的候选。
-        if not 3.2 <= count / duration <= 7.5 or len(tts.compress_silence(samples)) != len(samples):
-            continue
+        # 有断层或在强发声处戛然而止的候选不参与语速比较。
         peak = np.max(np.abs(samples))
-        if np.max(np.abs(samples[-round(.012 * tts.RATE):])) > peak * .08:
+        if (np.max(np.abs(samples[-round(.012 * tts.RATE):])) > peak * .08
+                or len(tts.compress_silence(samples)) != len(samples)):
             continue
-        return samples * (.85 / peak)
-    raise RuntimeError("声纹候选未通过质检：" + item["id"])
+        cps = count * tts.RATE / len(samples)
+        if low <= cps <= high:
+            return samples * (.85 / peak)
+        if closest is None or abs(cps - target) < abs(closest - target):
+            closest = cps
+        if slowest_valid is None or cps < slowest_valid[0]:
+            slowest_valid = (cps, samples)
+    # 实机生成时，若模型原生采样均偏快，对最从容的完整候选做保音高柔化调速并修整拉长的气口后复验。
+    if pace and slowest_valid is not None and slowest_valid[0] > high:
+        cps, samples = slowest_valid
+        factor = max(0.68, min(0.95, target / cps))
+        paced = tts.compress_silence(tts.stretch_tempo(samples, factor))
+        peak = np.max(np.abs(paced))
+        new_cps = count * tts.RATE / len(paced)
+        if (low <= new_cps <= high and peak > 0
+                and np.max(np.abs(paced[-round(.012 * tts.RATE):])) <= peak * .08):
+            return paced * (.85 / peak)
+        closest = new_cps
+    # 最接近中位的完整候选仍在区间外时，仅报告偏差，禁止发布。
+    detail = f"（最接近目标的语速为 {closest:.2f} 字/秒）" if closest is not None else ""
+    raise RuntimeError("声纹候选未通过质检：" + item["id"] + detail)
 
 
 def build(model, rebuild):
@@ -105,7 +126,7 @@ def build(model, rebuild):
                 os.link(dest, work / name)
                 continue
             print("设计声纹", item["id"], flush=True)
-            samples = design(model, item, ming3_instruction(style=item["style"]))
+            samples = design(model, item, ming3_instruction(style=item["style"], speed="慢速"), pace=True)
             sf.write(work / name, samples, tts.RATE, subtype="PCM_16")
             files.append((work / name, dest))
         tts.load_references(work, mx.array)

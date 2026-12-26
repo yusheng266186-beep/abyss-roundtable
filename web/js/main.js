@@ -1217,7 +1217,7 @@ function renderHuman() {
   const memory=turnDraft
   if (human.hidden || human.inert) layer(human,true)
   const speech=isSpeech(turn.kind)
-  human.innerHTML=corners+watermark(seat.role,seat.id)+'<header><i class="stamp">'+icon(seat.role)+'</i><h2>'+
+  human.innerHTML=corners+watermark(seat.role,seat.id,view)+'<header><i class="stamp">'+icon(seat.role)+'</i><h2>'+
     seat.id+'号 · '+safe(seat.role)+' · '+safe(turn.label)+'</h2><small>'+safe(turn.audience)+'</small>'+
     (seat.potions?bottles(seat.potions):'')+'<button data-do="own">'+icon('密录')+'查看本席记录</button></header>'+
     (seat.brief?.length?'<div class="brief" aria-label="本席所知">'+seat.brief.map(text=>'<span>'+safe(text)+'</span>').join('')+'</div>':

@@ -117,7 +117,12 @@ data: {"speed":1,"paused":false}
         "judgeVoice":{"type":"string"},
         "seats":{"type":"array","minItems":5,"maxItems":12,"items":{
           "type":"object","additionalProperties":false,"required":["id","model","voice"],
-          "properties":{"id":{"$ref":"#/$defs/id"},"model":{"type":"string"},"voice":{"type":"string"}}}}
+          "properties":{"id":{"$ref":"#/$defs/id"},"model":{"type":"string"},"voice":{"type":"string"},
+            "gender":{"enum":["male","female"]},"coat":{"enum":[1,2,3,4,6,7,8,9]}},
+          "if":{"required":["gender"]},
+          "then":{"if":{"properties":{"gender":{"const":"male"}}},
+            "then":{"properties":{"voice":{"enum":["灵阅川","灵渊霆","灵惊鸿","灵旭扬","灵断尘","灵思齐"]},"coat":{"enum":[1,3,4,7]}}},
+            "else":{"properties":{"voice":{"enum":["灵妙音","灵妩月","灵惜蕊","灵语烟","灵语萱","灵慈萱"]},"coat":{"enum":[2,6,8,9]}}}}}}
       }
     },
     "link":{
@@ -199,7 +204,7 @@ data: {"speed":1,"paused":false}
 | 字段 | 含义与生成条件 |
 | --- | --- |
 | `v`、`version`、`game`、`seq` | 协议版本、局标识和本流序号，见第 1 节。 |
-| `config` | 每帧重发开局板子。`n` 席数，`wolves` 狼数，`gods` 不重复神职名，`villagers` 民数，`self` 自救档，`sheriff` 警长，`focus` 对质，`judgeVoice` 法官声线。按座号升序发满 `seats`，下标为 `id - 1`。每项只含座号、模型显示名和声线。 |
+| `config` | 每帧重发开局板子。`n` 席数，`wolves` 狼数，`gods` 不重复神职名，`villagers` 民数，`self` 自救档，`sheriff` 警长，`focus` 对质，`judgeVoice` 法官声线。按座号升序发满 `seats`，下标为 `id - 1`。新局每项包含座号 `id`、模型显示名 `model`、声线 `voice`、性别 `gender` 和背影编号 `coat`。为兼容旧录像，校验时允许省略后两项。 |
 | `day`、`phase`、`fx` | 第 1 夜与第 1 天共用轮次 1。阶段决定公开演出，阶段与动作名按下表对应。缺省动效时省略 `fx`。 |
 | `alive`、`badge`、`human` | 在场座号数组、持徽席、真人席。无徽或无真人用 0。失主离场至本批判胜前可暂存旧徽，终局不再交接。 |
 | `order`、`direction`、`quiet` | 当天公开轮序，未排定用空数组。顺行 1，逆行 −1。连续完整空轮数，任意减员清零，平安日且整轮无人死亡才加一。 |
@@ -280,9 +285,17 @@ data: {"speed":1,"paused":false}
 - 盲猜、真人共屏和真人私屏都强制三者为 `null`，不含 `identities/potions/thoughts/quote/detail/tags/dialogue`。仅授权私屏可保留 `view.seat`。即使终局翻牌也不恢复水下身份演出。倒影开关只控制绘制，不改变投影数据。
 - 仅在组与组之间完成交接。后端验证未透视、一人一席、在场及权限，继承权益、私讯和旧决定。接管请求见第 7 节，切换会话由服务端完成。点按视角按钮只改变本地显示。
 
+### 席位外观与录像兼容
+
+新局以 `config.seats[id-1]` 为准。组局时显式填写的 `gender` 必须为 `male` 或 `female`，与指定的玩家声线、背影一致。缺少声线时按性别补选，缺少背影时按性别和座号补选。冲突配置在开局前拒绝。组局预设仅作预览，正式发牌会重新抽签。
+
+旧录像保留原声线与原声。舞台和档案优先读合法的 `gender`，缺失或无效时按 `voice` 反查，未知声线按男声兼容。男席使用背影 1、3、4、7，女席使用 2、6、8、9。背影缺失或不属于该组时，按座号从小到大统计同一性别的席位次序，依次循环选用，包含已离场席位。回放无需改写文件。
+
+[美术清单](../web/assets/art/manifest.json) 的 36 项纹理包含 1 张湖景、9 张静立背影、18 张男女成对的动作立绘、1 张旧版朱红立绘、1 张空衣和 6 张身份倒影。人物按 `anchorX` 对齐双靴，兜帽 `coat-5` 仅留作中性素材。两种发言、对质、遗言、狼人、预言家、守卫和猎人的女版使用 `-f` 后缀。女巫男版为 `pose-witch-m`，女版为 `pose-witch`。盲猜、真人共屏和私屏夜间始终只显示静立背影或空衣。
+
 ## 5. Ming-3.0-tts-0.5B-bf16 语音
 
-每局独立洗牌参与者和身份，座号按洗牌后顺序重新编号，模型路由与声线随参与者移动。常驻服务按 `config.seats[id-1].voice` 选玩家声线。以下为 `preset()` 使用的 12 条固定声线与单独的法官声线。模型名是席位显示名，不能据此确定模型服务地址。
+参与者排座、身份、性别和真人随机席号分别抽签。人数为偶数时男女各半，为奇数时等概率决定哪一方多一席，再洗牌分发。男女声线各六条，分池洗牌，同局不重复。背影每组四款用完再洗，跨轮相邻两款不同。真人遵循相同分配。演练时给定 `seed` 可复现抽签。正式接口不接受种子，每局独立随机。模型路由和跨局经验仍按 `model` 匹配。发言、密谋、复盘和录像重配均按本局 `config.seats[id-1].voice` 选声。下表是 `preset()` 的预览顺序，奇数席男声、偶数席女声。法官灵决冥为独立男声。
 
 | 席号 | 声线 | 席号 | 声线 | 席号 | 声线 |
 | --- | --- | --- | --- | --- | --- |
@@ -293,14 +306,16 @@ data: {"speed":1,"paused":false}
 
 [声纹清单](../server/voices/manifest.json) 中每个原声线 ID 对应一段固定参考音和逐字参考稿。服务启动时将已有参考音转为 44100 Hz 单声道浮点波形并常驻内存。每句均向 Ming-3.0 传同一组 `ref_audio` 和 `ref_text`，尚无锚点的声线使用原始 `voice`。席位 `emotions` 为空数组。上游仍可传 `voice_emotion`，语音接口仍接受 `emotion`，该值不参与音色选择和短句缓存。原有语气标签仅交合成引擎。
 
+13 条声纹均用从容略慢的日常聊天语气，参考稿含 28～34 个汉字和 3 处逗号气口。正常播放时玩家目标为每秒 3.5～4.5 字，法官为每秒 3.3～4.2 字。参考音按去除首尾多余静音后的时长和汉字数质检。玩家允许每秒 3.4～4.6 字，目标 4.0 字，法官允许每秒 3.2～4.3 字，目标 3.75 字。每条最多试 10 次，首个语速合格、内部无长静音且结尾无突断的候选即采用。全部不合格则停止发布。
+
 在真机上停止裁判后，从仓库根目录用离线语音环境执行以下命令。
 
 ```sh
-../tts-voice-test/.venv/bin/python server/scripts/build-natural-voices.py
-../tts-voice-test/.venv/bin/python server/scripts/build-natural-voices.py --revoice-replay c7207d2d-1111-4742-8e59-cce91efd508b
+../tts-voice-test/.venv/bin/python server/scripts/build-natural-voices.py --rebuild-anchors
+../tts-voice-test/.venv/bin/python server/scripts/build-natural-voices.py --rebuild-anchors --revoice-replay c7207d2d-1111-4742-8e59-cce91efd508b
 ```
 
-两条命令任选其一。脚本为缺失的声线按风格生成候选，检查语速、时长、静音和尾部能量，加载全部 13 个锚点后重制 13 条静态法官旁白并更新清单时长。`--rebuild-anchors` 会重建已有声纹。自动检查无法判断每个字是否准确，正式使用前应对照参考稿试听，并重启裁判。
+首次切换慢速声纹时两条命令任选其一。`--rebuild-anchors` 会重建全部参考音，省略时只补缺失的声纹。脚本加载全部 13 个锚点后重制 13 条静态法官旁白并更新清单时长。修改清单本身不会改变已有 WAV 的语速。正式使用前应对照参考稿试听、测量语速并重启裁判。
 
 第二条命令以首局为例，可替换为其他已归档的局号。`--regenerate-replay` 与 `--revoice-replay` 等价。脚本按路径去重，使用录像自身的声线分配、密谋分席原文、法官原声分句与赛后发言重配所有已有原声。整局生成成功后替换原声并同步两轨 JSON 和已有增量日志中的 `cues`。保留原有文件名、公开白名单、判决、经验和视角隔离。请事先备份需要保留的旧音频。
 
@@ -319,9 +334,10 @@ data: {"speed":1,"paused":false}
 
 四路 CLI 接入时，常规公开发言建议 80～150 字，篇幅不参与合法性判断。每次发言的 `line` 和对应 `history[].line` 保存同一份完整原文。导演流的 `observer.quote` 保留本席自愿提供的完整心声，两轮狼队密谋的 `observer.dialogue[].text` 分别保留每席完整意见。三者均不截断，不为分页拆分裁判回合。密谋整轮结清后才发送，盲猜、共屏和私屏都不得附带导演字段。
 
-- 短公告保留电影大字。玩家发言默认以宋体全文显示，可切换三行提词卷、调节字号、点句跳读。正文与心声共用四周羽化的雾面，白天正文用浅色，夜晚和强光白板用深青色。立场微签仅摘录本次公开原话中的口头声明，不读取心声、底牌或票箱，不写入裁判事实。
+- 舞台单句公告、发言全文、三行提词卷、战局卷宗和赛后复盘的发言正文统一用常规字重宋体，操作按钮也用宋体。心声、狼队密谋、私记和氛围短注用楷体。主标题、章节信息、席号、模型名和统计读数保留无衬线体，席号与票数使用等宽数字。
+- 短公告保留电影大字。玩家发言默认显示全文，可切换三行提词卷、调节三档字号、点句跳读。正文与心声共用四周羽化的雾面，白天正文用浅色，夜晚和强光白板用深青色。立场微签仅摘录本次公开原话中的口头声明，不读取心声、底牌或票箱，不写入裁判事实。
 - 心声超过 28 字或补充信息较长时，导演可滚动密思折卷或点击「全思」。狼队长篇密谋独立滚动。展开任一卷暂缓录像自动切幕，语音继续，最后一卷收起后恢复自动切幕。线上仍以新快照为准，撤销权限时立即清除旧视角正文及标签。
-- 优先按句末标点切分，每段以 38～60 字为宜，最长 65 字，短句不补字。单句内部连续超过 0.45 秒的静音压缩到 0.16 秒，在接缝处交叉淡化 15 毫秒。至少 8 字的句子若短于 0.35 秒或超过每秒 11.5 字，重试一次并采用较长的有效片段。合成为一段完整、同源可读的录音，`audio` 发送相对页面的地址或同源绝对地址。返回真实音频类型，例如 `audio/wav`。前端用 Fetch 读取整段后建立本地媒体源。
+- 优先按句末标点切分，每段以 38～60 字为宜，最长 65 字，短句不补字。句间默认停顿 220 毫秒，`pauseMs` 可取 0～5000。仅把单句内部连续超过 0.58 秒的静音压缩到 0.24 秒，在接缝处交叉淡化 15 毫秒。至少 8 字的句子若短于 0.35 秒或超过每秒 9.5 字，重试一次并采用较长的有效片段。合成为一段完整、同源可读的录音，`audio` 发送相对页面的地址或同源绝对地址。返回真实音频类型，例如 `audio/wav`。前端用 Fetch 读取整段后建立本地媒体源。
 - `cues` 为按起点严格递增的二元数组，第一项从 0 开始，单位秒，可含小数。每句到下一句起点结束，末句到音频结束。时间以最终拼接和停顿处理后的媒体时钟为准，所有起点均小于录音时长。`cues` 只定位朗读高亮。提词段落和全文以 `line` 为准，保留未合成的标签、标点和换行。`still` 为兼容字段，不拼接到正文。音频载入或解码失败时从原文重新分页。首次播放受浏览器限制时显示「点击开启实时语音」，点击后从头补播当前幕。
 - `links` 每项用 `from/to` 指向席位，`tone=red` 表示质疑，`gold` 表示支持。`cue` 为从 0 起的分句索引，−1 对应预显句，省略时不按分句过滤。`start/until` 可选，为从本幕开始计算的演出秒数。点名光弦只用于演出，不能充作选择。
 - 无录音时省略 `audio/cues`，前端按标点拆分正文。两至五句显示分句点，超过五句可滑动细线或点按上下句，跳到对应的 `voice.currentTime` 或文本段。录像的 0.5、1、2 倍速调整播放与阅读节奏，不改变原始起点。「声画与显示」可独立开关人声与环境音效。直播按同一授权流内的推送顺序展示，当前原声尚未结束时可暂存后续快照，真人待决、换局和撤权优先处理。服务端应在语音可读后再送发言快照。
@@ -409,7 +425,7 @@ data: {"speed":1,"paused":false}
 | GET `/api/session` | 返回 `{admin:true,status}`。 |
 | GET `/api/state` | 返回对局状态。空闲时 `status=idle`，`links={}`。有对局时包括 `game/status/day/phase/alive/human/blindStart/directorPeeked/canTakeover/links/pace`，可选 `fault` 和 `recordingError`。 |
 | GET `/api/health` | 返回 `cli`、`tts`、`active`。常规检查可执行文件、登录标记及 Codex 的 `pool.available/slots/busy`。主动探活改用 `POST /api/health/probe`，提交 `{}` 后返回各自的 `probe`。语音使用 `ok/ready/device/queueLength`，不可用时降级为字幕。 |
-| POST `/api/games` | 提交 `{config,human,blindStart,pace,speed,voice,memory,postgame}`，成功返回 201 和新局状态。板子沿用第 2 节，`human` 为 0（全模型）、具体席号或 `"random"`。随机时先用 `crypto.randomInt(1, n + 1)` 独立均匀选定真人席，再独立洗牌和排座。响应的 `human` 始终为数字，`blindStart` 仅用于未选真人时的盲猜开局。默认 `pace="manual"`、`speed=1`、`voice=true`、`memory=true`、`postgame=true`。关闭记忆会同时跳过读写，仍可在本局展示赛后心得。关闭复盘只发布原终局。前局运行中会先停局归档。 |
+| POST `/api/games` | 提交 `{config,human,blindStart,pace,speed,voice,memory,postgame}`，成功返回 201 和新局状态。板子沿用第 2 节，`human` 为 0（全模型）、具体席号或 `"random"`。随机入席从全部座号中等概率抽选，与底牌、模型、性别相互独立。响应的 `human` 始终为数字，`blindStart` 仅用于未选真人时的盲猜开局。默认 `pace="manual"`、`speed=1`、`voice=true`、`memory=true`、`postgame=true`。关闭记忆会同时跳过读写，仍可在本局展示赛后心得。关闭复盘只发布原终局。前局运行中会先停局归档。 |
 | POST `/api/director/control` | 提交 `{action}`。支持 `step/manual/auto/pause/resume/retry/stop`。调速用 `{action:"speed",speed:0.5}`，可选 0.5、1、2。成功返回更新后的状态。 |
 | POST `/api/takeover` | 提交 `{seat:席号}`。只在未透视、无真人且已结清的可接管边界允许接管在场席。成功返回更新状态、`seat` 和 `links.seat`，原导演凭证立即失效。不可接管返回 409。 |
 | GET `/api/replays` | 返回按开局时间倒序的录像元数据数组，含 `game/createdAt/config/status/hasHuman/frames/audioCount/postgameCount/memory` 及已有的 `result`。运行中隐藏导演轨计数。 |

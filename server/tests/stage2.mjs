@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { match } from '../../tests/fixtures/match.js'
-import { ids, preset, SELF, project, validate, GODS } from '../../web/js/protocol.js'
+import { ids, preset, SELF, project, validate, GODS, COATS_BY_GENDER, VOICES_BY_GENDER,
+  defaultCoat, voiceGender } from '../../web/js/protocol.js'
 import { GameEngine, dealCards, normalizeConfig } from '../game-engine.js'
 import { DirectorPace, displayMs } from '../director-pace.js'
 import { createApp, createServer } from '../index.js'
@@ -138,6 +139,66 @@ test('自由组局补齐白名单字段，固定种子复现所有抽签，不�
     assert.throws(() => normalizeConfig(invalid))
   }
   assert.throws(() => new GameEngine({ human: 8 }))
+})
+
+test('旧配置按声线补齐性别与背影，显式性别可以单独指定，冲突在开局前拒绝', () => {
+  const legacy = { model: preset(5).seats[3].model, voice: '灵慈萱' }
+  const supplied = { gender: 'male', voice: '灵思齐', coat: 7 }
+  const { seats } = normalizeConfig({ n: 5, seats: [legacy, { gender: 'male' }, supplied, { coat: 9 }] })
+  assert.deepEqual(seats[0], { ...legacy, id: 1, gender: 'female', coat: defaultCoat('female', 1) })
+  assert.equal(seats[1].gender, 'male')
+  assert.ok(VOICES_BY_GENDER.male.includes(seats[1].voice))
+  assert.deepEqual(seats[2], { ...supplied, id: 3, model: preset(5).seats[2].model })
+  assert.equal(seats[3].coat, 9)
+  const seatRule = schema.$defs.config.properties.seats.items
+  assert.ok(conforms({ id: 1, ...legacy }, seatRule))
+  for (const item of [{ gender: 'neutral' }, { gender: null }, { gender: 'male', voice: '灵妙音' },
+    { gender: 'female', voice: '灵思齐' }, { gender: 'male', voice: '灵决冥' },
+    { gender: 'female', coat: 4 }, { voice: '灵惜蕊', coat: 1 }, { coat: 5 }, { coat: '1' }, { coat: null }]) {
+    assert.throws(() => normalizeConfig({ seats: [item] }), RangeError)
+    assert.ok(!conforms({ ...seats[0], ...item }, seatRule))
+  }
+})
+
+test('五至十二席逐种子验证性别均衡、模型换声、真人抽签、背影轮换和同局声线唯一', () => {
+  for (let n = 5; n <= 12; n++) {
+    const config = preset(n)
+    const byModel = new Map(config.seats.map(s => [s.model, new Set()]))
+    const majorities = new Set()
+    for (let seed = 0; seed < 64; seed++) {
+      const deal = dealCards(config, seed)
+      const engine = new GameEngine({ config, seed, human: 'random' })
+      const { seats } = engine.config
+      assert.deepEqual(engine.deal, deal)
+      assert.equal(engine.hub.human, deal.humanSeat)
+      assert.deepEqual(seats.map(s => s.gender), deal.genders)
+      assert.equal(new Set(seats.map(s => s.voice)).size, n)
+      const males = deal.genders.filter(g => g === 'male').length
+      assert.equal(Math.abs(2 * males - n), n % 2)
+      majorities.add(Math.sign(2 * males - n))
+      for (const { id, model, voice, coat, gender } of seats) {
+        assert.equal(model, config.seats[deal.seating[id-1]-1].model)
+        assert.equal(voiceGender(voice), gender)
+        assert.ok(COATS_BY_GENDER[gender].includes(coat))
+        byModel.get(model).add(gender)
+      }
+      for (const gender of ['male','female']) {
+        const group = seats.filter(s => s.gender === gender)
+        const voices = deal[gender + 'Voices'], coats = deal[gender + 'Coats']
+        assert.deepEqual(new Set(voices), new Set(VOICES_BY_GENDER[gender]))
+        assert.deepEqual(group.map(s => s.voice), voices.slice(0, group.length))
+        assert.deepEqual(group.map(s => s.coat), coats)
+        assert.equal(new Set(coats.slice(0, 4)).size, Math.min(group.length, 4))
+        assert.equal(new Set(coats.slice(4)).size, Math.max(group.length - 4, 0))
+        assert.ok(coats.every((coat, i) => coat !== coats[i-1]))
+      }
+    }
+    assert.deepEqual(majorities, new Set(n % 2 ? [-1,1] : [0]))
+    for (const genders of byModel.values()) assert.deepEqual(genders, new Set(['male','female']))
+    const draws = Array.from({ length: 4 }, () => JSON.stringify(new GameEngine({ config }).config.seats))
+    assert.ok(new Set(draws).size > 1)
+    assert.deepEqual(config, preset(n))
+  }
 })
 
 for (const n of [5, 7, 8, 9, 12]) {
@@ -1296,7 +1357,11 @@ test('参与者、席号与身份分开抽签，实际调用通道、声线与�
   const first = new GameEngine({config,seed,voice:false,pace:quick(),invoke:(id,request)=>{
     const participant = config.seats[first.deal.seating[id-1]-1]
     assert.equal(request.seatRoute,participant.model)
-    assert.deepEqual(first.config.seats[id-1],{...participant,id})
+    const seat = first.config.seats[id-1]
+    assert.equal(seat.id,id)
+    assert.equal(seat.model,participant.model)
+    assert.equal(seat.gender,first.deal.genders[id-1])
+    assert.equal(voiceGender(seat.voice),seat.gender)
     seen.add(id)
     return answer(id,request)
   }})

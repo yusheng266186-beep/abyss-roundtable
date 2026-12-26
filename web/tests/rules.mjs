@@ -9,12 +9,13 @@ import {timeline as replayTimeline,nearestStep} from '../js/replay-transport.js'
 import {audit} from '../../tests/fixtures/projection-audit.js'
 import {match} from '../../tests/fixtures/match.js'
 import {readFileSync,readdirSync} from 'node:fs'
-import {pages,poseFor,cameraGoal,layout,viewport,spriteBounds,publicTrail} from '../js/stage.js'
+import {pages,idlePose,seatCoat,poseFor,cameraGoal,layout,viewport,spriteBounds,publicTrail} from '../js/stage.js'
 import {minimum,beat,cadence,feedback,judgeClip,extractStance,thoughtTags,formatSpeechHtml} from '../js/cues.js'
 import {reflections,animateSpirit,cinematicLayers} from '../js/salt-lake-gl.js'
 import {paintLake} from '../js/lake-fx.js'
 import {soundStage,seatPan,flipTime} from '../js/sfx.js'
-import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,stripVoiceTags,ACTIONS} from '../js/protocol.js'
+import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,stripVoiceTags,ACTIONS,
+  COATS_BY_GENDER,voiceGender,seatGender,defaultCoat} from '../js/protocol.js'
 import {locks,loadPrefs,savePrefs} from '../js/controls.js'
 import {Director,scenes,examples,highlight,startCustom} from '../../tests/fixtures/mock-director.js'
 
@@ -109,7 +110,7 @@ test('经典剧本、盲猜投影、三段录音及公开轨隔离',()=>{
   assert.equal(new Director('draw').frames.at(-1).result,'和局')
 })
 
-test('五至十二席保留完整的模型与声线配对，法官单独标注',()=>{
+test('五至十二席预设的模型与声线配对完整，背影按性别轮换，法官单独标注',()=>{
   const seats=['OpenAI 6.3Astra·灵阅川','Gemini Neon·灵妙音','Gemini Helium·灵渊霆','OpenAI 6.2Sol·灵妩月',
     '混元 Hy4.1·灵惊鸿','深度 DeepSeek·灵惜蕊','月之暗面 Kimi3.2·灵旭扬','通义 Qwen4Max·灵语烟','稀宇 MiniMax·灵断尘',
     '智谱 GLM-5.4·灵语萱','Claude Opus·灵思齐','字节豆包·灵慈萱']
@@ -117,6 +118,13 @@ test('五至十二席保留完整的模型与声线配对，法官单独标注',
     const config=preset(n)
     assert.equal(config.judgeVoice,'灵决冥')
     assert.deepEqual(config.seats.map(s=>s.model+'·'+s.voice).sort(),seats.slice(0,n).sort())
+    assert.equal(config.seats.filter(s=>s.gender==='female').length,Math.floor(n/2))
+    for (const {id,voice,gender,coat} of config.seats) {
+      assert.equal(gender,voiceGender(voice))
+      assert.equal(coat,defaultCoat(gender,id))
+      assert.equal(idlePose(id).asset,'coat-'+coat)
+      assert.ok(COATS_BY_GENDER[gender].includes(coat))
+    }
   }
 })
 
@@ -476,19 +484,91 @@ test('裁判同源限制、序号丢弃、版本兼容与换局',t=>{
   assert.deepEqual(seen,[['甲',1],['甲',5],['乙',1]])
 })
 
+const artFolder=new URL('../assets/art/',import.meta.url)
+const artManifest=JSON.parse(readFileSync(new URL('manifest.json',artFolder)))
+const art=Object.fromEntries(artManifest.map(entry=>[entry.file.split('.')[0],entry]))
+
+test('男女各九种动作和四种背影严格匹配声线，女巫使用对应版本，旧录像同样适用',()=>{
+  assert.deepEqual(COATS_BY_GENDER,{male:[1,3,4,7],female:[2,6,8,9]})
+  const actions=[
+    [{phase:'speak',speaker:1},'speak-noir','speak-noir-f'],
+    [{phase:'campaign',speaker:1,badge:1},'speak-scarlet','speak-scarlet-f'],
+    [{phase:'focus',speaker:2,pair:[1,2]},'duel','duel-f'],
+    [{phase:'last',speaker:1},'last','last-f'],
+    [{phase:'shot',shot:[1,2]},'hunter','hunter-f'],
+    [{phase:'night',observer:{fx:'knife',source:1,role:'狼人'}},'wolf','wolf-f'],
+    [{phase:'night',observer:{fx:'inspect',source:1,role:'预言家'}},'seer','seer-f'],
+    [{phase:'night',observer:{fx:'guard',source:1,role:'守卫'}},'guard','guard-f'],
+    [{phase:'night',observer:{fx:'save',source:1,role:'女巫'}},'witch-m','witch']
+  ]
+  for (const [gender,voice] of [['male','灵断尘'],['female','灵慈萱']]) {
+    const config=preset(5)
+    const frame={config,alive:ids(5),history:[],day:1,ballots:[],phase:'ready'}
+    for (const coat of COATS_BY_GENDER[gender]) {
+      config.seats[0]={id:1,model:'参赛者',gender,voice,coat}
+      assert.equal(art['coat-'+coat].gender,gender)
+      assert.equal(seatCoat(frame,1),'coat-'+coat)
+      assert.deepEqual(poseFor(frame,1),{asset:'coat-'+coat,active:false,mirror:0})
+      assert.ok(profile(frame,1).includes('assets/art/coat-'+coat+'.webp'))
+    }
+    for (const legacy of [false,true]) {
+      if (legacy) config.seats[0]={id:1,model:'参赛者',voice}
+      for (const [fields,male,female] of actions) {
+        const raw={...frame,...fields}
+        const pose=poseFor(project(raw,true),1)
+        assert.equal(pose.active,true)
+        assert.equal(pose.asset,'pose-'+(gender==='male'?male:female))
+        assert.equal(art[pose.asset].gender,gender)
+        if (raw.phase!=='night') continue
+        const privateFrame={...raw,human:1,seat:{id:1,role:raw.observer.role}}
+        for (const view of [project(raw),project({...raw,human:1},true),project(privateFrame,true,true)]) {
+          assert.deepEqual(poseFor(view,1),idlePose(1,view))
+          assert.equal(view.reflectionSeat,null)
+        }
+      }
+    }
+  }
+})
+
+test('首局旧声线按同性别座次轮换背影，缺失、兜帽或异性背影均纠正，出局不重排',()=>{
+  assert.equal(voiceGender('未知声线'),'male')
+  assert.equal(seatGender({voice:'灵妙音',gender:'未知'}),'female')
+  assert.equal(seatGender({voice:'灵妙音',gender:'male'}),'male')
+  const voices=['灵语萱','灵语烟','灵断尘','灵惊鸿','灵妙音','灵惜蕊','灵渊霆','灵阅川','灵旭扬','灵妩月']
+  const config=preset(10)
+  config.seats=config.seats.map(({id,model})=>({id,model,voice:voices[id-1]}))
+  const view={config,alive:[3,4,6,7,10],history:[],day:2,phase:'night'}
+  const expected=[2,6,1,3,8,9,4,7,1,2]
+  for (const {id,voice} of config.seats) {
+    const asset='coat-'+expected[id-1]
+    assert.equal(idlePose(id,view).asset,asset)
+    assert.equal(art[asset].gender,voiceGender(voice))
+    assert.ok(profile(view,id).includes('assets/art/'+asset+'.webp'))
+    assert.equal(poseFor(view,id).asset,view.alive.includes(id)?asset:'empty')
+  }
+  config.seats[0].coat=1
+  config.seats[1].coat=5
+  config.seats[6].coat=9
+  assert.deepEqual(ids(10).map(id=>seatCoat(view,id)),expected.map(n=>'coat-'+n))
+})
+
 test('九姿态按行动者和公开轮次分配，竞选、点名、警徽及双人对峙朝向正确',()=>{
   const seen=new Set()
+  const action=(view,id)=>poseFor(view,id).asset.replace(/-[fm]$/,'')
   for (const [mode] of simulations) {
     for (const frame of new Director(mode).frames) {
       const view=project(frame,true)
       const actors=ids(view.config.n).filter(id=>poseFor(view,id).active)
-      for (const id of actors) seen.add(poseFor(view,id).asset)
+      for (const id of actors) {
+        seen.add(action(view,id))
+        assert.equal(art[poseFor(view,id).asset].gender,voiceGender(view.config.seats[id-1].voice))
+      }
       if (view.phase==='night') {
         const pose={plot:'wolf',knife:'wolf',inspect:'seer',save:'witch',clash:'witch',poison:'witch',guard:'guard'}[view.fx]
         if (!pose) {assert.deepEqual(actors,[]);continue}
         assert.deepEqual(new Set(actors),new Set(view.pack || [view.source]))
         for (const id of actors) {
-          assert.equal(poseFor(view,id).asset,'pose-'+pose)
+          assert.equal(action(view,id),'pose-'+pose)
           if (view.target && view.target!==id) assert.equal(poseFor(view,id).mirror,Number(id>view.target))
         }
       } else {
@@ -496,17 +576,18 @@ test('九姿态按行动者和公开轮次分配，竞选、点名、警徽及�
         if (view.phase==='pk' || view.phase==='focus') {
           const tied=view.pair || view.ballots.at(-1).leaders
           assert.deepEqual(new Set(actors),new Set(tied))
-          for (const id of tied) assert.equal(poseFor(view,id).asset,'pose-duel')
+          for (const id of tied) assert.equal(action(view,id),'pose-duel')
           if (tied.length===2) assert.deepEqual(actors.map(id=>poseFor(view,id).mirror),[0,1])
         }
         if (view.phase==='shot') {
           const [id,target]=view.shot
           assert.ok(!view.alive.includes(id))
-          assert.deepEqual(poseFor(view,id),{asset:'pose-hunter',active:true,mirror:Number(id>target)})
+          assert.equal(action(view,id),'pose-hunter')
+          assert.equal(poseFor(view,id).mirror,Number(id>target))
         }
         if (view.phase==='last') {
           assert.ok(!view.alive.includes(view.speaker))
-          assert.equal(poseFor(view,view.speaker).asset,'pose-last')
+          assert.equal(action(view,view.speaker),'pose-last')
         }
         if (view.phase==='waiting' || view.phase==='reveal') assert.deepEqual(actors,[])
       }
@@ -514,9 +595,9 @@ test('九姿态按行动者和公开轮次分配，竞选、点名、警徽及�
   }
   assert.deepEqual(seen,new Set(['speak-noir','speak-scarlet','duel','last','wolf','witch','seer','guard','hunter'].map(k=>'pose-'+k)))
   const f={...project(highlight(10).frame),phase:'campaign',speaker:2,links:[{from:2,to:1,cue:1}]}
-  assert.deepEqual(poseFor(f,2),{asset:'pose-speak-noir',active:true,mirror:0})
+  assert.deepEqual(poseFor(f,2),{asset:'pose-speak-noir-f',active:true,mirror:0})
   assert.equal(poseFor(f,2,1).mirror,1)
-  assert.equal(poseFor({...f,badge:2},2).asset,'pose-speak-scarlet')
+  assert.equal(poseFor({...f,badge:2},2).asset,'pose-speak-scarlet-f')
   assert.equal(poseFor({...f,speaker:3},3).asset,'pose-speak-scarlet')
 })
 
@@ -531,7 +612,7 @@ test('盲猜、真人共屏与私屏整夜只站立或空衣，伪造私密字�
       for (const id of ids(f.config.n)) {
         const pose=poseFor(f,id)
         assert.equal(pose.active,false)
-        assert.match(pose.asset,f.alive.includes(id)?/^coat-[1-8]$/:/^empty$/)
+        assert.equal(pose.asset,f.alive.includes(id)?'coat-'+f.config.seats[id-1].coat:'empty')
         assert.equal(pose.mirror,0)
       }
       assert.deepEqual(cameraGoal(f,layout(f.config.n),1920),{zoom:1,pan:0})
@@ -539,14 +620,26 @@ test('盲猜、真人共屏与私屏整夜只站立或空衣，伪造私密字�
   }
 })
 
-test('双靴锚点与原图比在镜像、不同倍率下不变，物理像素双轴封顶，声像随席位从左到右',()=>{
-  const manifest=JSON.parse(readFileSync(new URL('../assets/art/manifest.json',import.meta.url)))
-  assert.equal(manifest.length,26)
-  for (const asset of manifest) for (const mirror of [0,1]) for (const height of [87,168,211.6]) {
+test('三十六项原画与磁盘一一对应，人物标注性别，双靴锚点在镜像和不同倍率下不变',()=>{
+  assert.equal(artManifest.length,36)
+  assert.equal(Object.keys(art).length,36)
+  assert.deepEqual(artManifest.map(a=>a.file).sort(),readdirSync(artFolder).filter(f=>f.endsWith('.webp')).sort())
+  for (const {file,width,height,anchorX,category,gender} of artManifest) {
+    const bytes=readFileSync(new URL(file,artFolder))
+    assert.equal(bytes.toString('ascii',0,4),'RIFF')
+    assert.equal(bytes.toString('ascii',8,12),'WEBP')
+    assert.ok(width>0 && height>0 && anchorX>0 && anchorX<1)
+    if (file==='coat-5.webp') assert.equal(gender,'neutral')
+    else if (category==='idle' || category==='pose') assert.ok(['male','female'].includes(gender),file)
+  }
+  for (const asset of artManifest) for (const mirror of [0,1]) for (const height of [87,168,211.6]) {
     const {x,w,h}=spriteBounds(asset,317,height,mirror)
     assert.ok(Math.abs(x+w*(mirror?1-asset.anchorX:asset.anchorX)-317)<1e-9)
     assert.ok(Math.abs(w/h-asset.width/asset.height)<1e-9)
   }
+})
+
+test('物理像素双轴封顶，声像随席位从左到右',()=>{
   assert.deepEqual(viewport(1440,900,2).pixels,[2880,1800])
   assert.deepEqual(viewport(2560,1080,2).pixels,[3840,2160])
   assert.deepEqual(viewport(2160,800,2).pixels,[3840,1600])
@@ -563,11 +656,11 @@ test('首夜同批死者逐席遗言再退场，后续夜亡和枪下死者直�
   const [dawn,first,second,shot]=frames.slice(start,start+4)
   for (const id of dawn.gone) assert.match(poseFor(dawn,id).asset,/^coat-/)
   for (const id of dawn.gone) assert.match(poseFor({...dawn,phase:'ready',gone:undefined},id).asset,/^coat-/)
-  assert.equal(poseFor(first,first.speaker).asset,'pose-last')
+  assert.equal(poseFor(first,first.speaker).asset,'pose-last-f')
   assert.match(poseFor(first,second.speaker).asset,/^coat-/)
   assert.equal(poseFor(second,first.speaker).asset,'empty')
   assert.equal(poseFor(second,second.speaker).asset,'pose-last')
-  assert.equal(poseFor(shot,shot.shot[0]).asset,'pose-hunter')
+  assert.equal(poseFor(shot,shot.shot[0]).asset,'pose-hunter-f')
   assert.equal(poseFor(shot,shot.shot[1]).asset,'empty')
   assert.equal(poseFor({...dawn,day:2},first.speaker).asset,'empty')
 })
@@ -814,8 +907,6 @@ test('盲猜和真人开局不泄露心声、倒影或夜行，选座优先于�
   assert.match(locks(publicOnly,false).reflection,/未获身份倒影权限/)
 })
 
-const art=Object.fromEntries(JSON.parse(readFileSync(new URL('../assets/art/manifest.json',import.meta.url)))
-  .map(entry=>[entry.file.split('.')[0],entry]))
 const spiritsFor=f=>reflections(f,layout(f.config.n),art,1920)
 const shotAt=(f,age)=>feedback(f,age,layout(f.config.n),1920)
 

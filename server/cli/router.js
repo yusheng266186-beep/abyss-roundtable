@@ -12,9 +12,9 @@ import { invoke as doubao } from './doubao-adapter.js'
 export const roster = JSON.parse(await readFile(new URL('../../config/roster.json', import.meta.url)))
 const defaults = preset(12)
 if (roster.judgeVoice !== defaults.judgeVoice || roster.seats.length !== defaults.n ||
-    defaults.seats.some(({ id, model, voice }, i) => {
+    defaults.seats.some(({ id, model, voice, gender, coat }, i) => {
       const seat = roster.seats[i]
-      return seat.id !== id || seat.model !== model || seat.voice !== voice
+      return seat.id !== id || seat.model !== model || seat.voice !== voice || seat.gender !== gender || seat.coat !== coat
     })) throw new Error('席位与前端契约不一致')
 
 const adapters = { codex, agy, codebuddy, doubao }

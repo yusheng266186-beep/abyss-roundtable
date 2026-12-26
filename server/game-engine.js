@@ -1,6 +1,7 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto'
-import { ACTIONS, GODS, JUDGE_VOICE, MODELS, SELF, around, choices, dawn, describeBallot, hasLastWords, ids, isSpeech,
-  knifeResult, label, mutual, numbers, preset, project, stripVoiceTags, tally, totals, validate, verdict } from '../web/js/protocol.js'
+import { ACTIONS, COATS_BY_GENDER, GODS, JUDGE_VOICE, MODELS, SELF, VOICES_BY_GENDER, around, choices, dawn,
+  defaultCoat, defaultVoice, describeBallot, hasLastWords, ids, isSpeech, knifeResult, label, mutual, numbers, preset, project,
+  stripVoiceTags, tally, totals, validate, verdict, voiceGender } from '../web/js/protocol.js'
 import { invoke, runBatch } from './cli/router.js'
 import { buildSeatContext } from './memory-barrier.js'
 import { decide } from './quality-gate.js'
@@ -30,9 +31,15 @@ export function normalizeConfig(input = {}) {
   const config = { n, wolves, gods: [...gods], villagers, self, sheriff, focus, judgeVoice,
     seats: defaults.seats.map(seat => {
       const { id } = seat
-      const { model = seat.model, voice = seat.voice } = assigned.get(id) || {}
-      if (!MODELS.includes(model) || typeof voice !== 'string') throw new RangeError('模型或声线无效')
-      return { id, model, voice }
+      const item = assigned.get(id) || {}
+      const { model = seat.model } = item
+      if (!MODELS.includes(model) || (item.voice !== undefined && typeof item.voice !== 'string')) throw new RangeError('模型或声线无效')
+      const { gender = voiceGender(item.voice ?? seat.voice) } = item
+      if (gender !== 'male' && gender !== 'female') throw new RangeError('席位性别无效')
+      const { voice = defaultVoice(gender, id), coat = defaultCoat(gender, id) } = item
+      if (item.gender !== undefined && !VOICES_BY_GENDER[gender].includes(voice)) throw new RangeError('声线与席位性别不符')
+      if (!COATS_BY_GENDER[gender].includes(coat)) throw new RangeError('背影与席位性别不符')
+      return { id, model, voice, gender, coat }
     }) }
   const { errors } = validate(config)
   if (errors.length) throw new RangeError(errors.join('，'))
@@ -60,11 +67,29 @@ export function dealCards(config, seed) {
     }
     return items
   }
+  function coats(pool, count) {
+    const first = shuffle([...pool])
+    if (count <= first.length) return first.slice(0, count)
+    // 最多六人同一性别。第二轮首款若与上轮末款相同，等概率换到其余位置。
+    const next = shuffle([...pool])
+    if (next[0] === first.at(-1)) {
+      const i = 1 + draw(next.length - 1)
+      next[0] = next[i]
+      next[i] = first.at(-1)
+    }
+    return first.concat(next.slice(0, count - first.length))
+  }
   const { n, wolves, gods, villagers } = config
   const deck = shuffle([...Array(wolves).fill('狼人'), ...gods, ...Array(villagers).fill('平民')])
   const roles = Object.fromEntries(ids(n).map(id => [id, deck[id - 1]]))
-  return { roles, queue: shuffle(ids(n).filter(id => roles[id] === '狼人')),
+  const deal = { roles, queue: shuffle(ids(n).filter(id => roles[id] === '狼人')),
     direction: draw(2) ? 1 : -1, first: shuffle(ids(n)), last: shuffle(ids(n)), seating: shuffle(ids(n)) }
+  // 追加独立抽签，保留已有种子对应的身份、轮序和模型排座。
+  const males = Math.floor(n / 2) + (n % 2 ? draw(2) : 0)
+  return { ...deal, genders: shuffle([...Array(males).fill('male'), ...Array(n - males).fill('female')]),
+    maleVoices: shuffle([...VOICES_BY_GENDER.male]), femaleVoices: shuffle([...VOICES_BY_GENDER.female]),
+    maleCoats: coats(COATS_BY_GENDER.male, males), femaleCoats: coats(COATS_BY_GENDER.female, n - males),
+    humanSeat: draw(n) + 1 }
 }
 
 function lightLinks(line, from, alive) {
@@ -107,7 +132,8 @@ export class GameEngine {
   constructor(options = {}) {
     const { human: requested = 0, seed, preview = false, voice = true, game = randomUUID() } = options
     const config = normalizeConfig(options.config)
-    const human = requested === 'random' ? randomInt(1, config.n + 1) : requested
+    this.deal = dealCards(config, seed)
+    const human = requested === 'random' ? this.deal.humanSeat : requested
     if (!Number.isInteger(human) || human < 0 || human > config.n) throw new RangeError('真人席号无效')
     this.controller = new AbortController()
     this.signal = this.controller.signal
@@ -124,9 +150,14 @@ export class GameEngine {
     this.invoke = options.invoke || invoke
     this.tts = options.ttsClient || ttsClient
     this.audioPath = options.audioPath || resolveAudioPath
-    this.deal = dealCards(config, seed)
-    const { roles, direction, queue, seating } = this.deal
-    config.seats = seating.map((participant, i) => ({ ...config.seats[participant - 1], id: i + 1 }))
+    const { roles, direction, queue, seating, genders, maleVoices, femaleVoices, maleCoats, femaleCoats } = this.deal
+    const next = { male: 0, female: 0 }
+    config.seats = seating.map((participant, i) => {
+      const gender = genders[i], index = next[gender]++
+      const voice = (gender === 'male' ? maleVoices : femaleVoices)[index]
+      const coat = (gender === 'male' ? maleCoats : femaleCoats)[index]
+      return { id: i + 1, model: config.seats[participant - 1].model, gender, voice, coat }
+    })
     const bottles = config.gods.includes('女巫')
     this.s = { config, roles, direction, queue, day: 1, alive: ids(config.n), badge: 0, order: [],
       heal: bottles, poison: bottles, stage: [], quiet: 0, history: [], ballots: [], checks: [],

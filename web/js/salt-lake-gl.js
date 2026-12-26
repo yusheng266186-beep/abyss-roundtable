@@ -663,7 +663,7 @@ function renderer(gl,art) {
   let bw,bh,rw,rh
   gl.bindFramebuffer(gl.FRAMEBUFFER,fb)
   gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,shore,0)
-  const sprites=Object.fromEntries(Object.keys(art).filter(k=>k!=='lake' && k!=='scarlet').map(k=>[k,texture(4,art[k].img)]))
+  const sprites=Object.fromEntries(Object.keys(art).filter(k=>k!=='lake').map(k=>[k,texture(4,art[k].img)]))
   const drawFilm=filmRenderer(gl,sprites,art['fx-smoke-sprite'])
   gl.useProgram(a.program)
   gl.uniform1i(a.figure,4)
@@ -706,7 +706,7 @@ function renderer(gl,art) {
       gl.uniform1f(a.reaction,c.reaction)
       gl.uniform1f(a.mirror,c.mirror)
       gl.uniform1f(a.cloth,Number(c.asset!=='empty'))
-      gl.uniform1f(a.scarlet,Number(c.asset==='pose-speak-scarlet'))
+      gl.uniform1f(a.scarlet,Number(c.asset==='pose-speak-scarlet' || c.asset==='pose-speak-scarlet-f'))
       gl.uniform1f(a.retreat,c.retreat)
       gl.drawArrays(gl.TRIANGLE_STRIP,0,4)
     }
@@ -1076,14 +1076,14 @@ export async function mountLake(canvas,mist,level) {
     v.departures=[]
     seats=xs.map((_,i)=>{
       const id=i+1,pose=poseFor(f,id)
-      const old=n===seats.length && !clearNight && !reset && seats[i]
-      const exiting=!reset && !clearNight && prev?.game===f.game && (seats[i]?.pose.asset==='pose-last' || seats[i]?.pose.asset==='pose-hunter')
+      const old=prev?.game===f.game && n===seats.length && !clearNight && !reset && seats[i]
+      const exiting=old && ['pose-last','pose-last-f','pose-hunter','pose-hunter-f'].includes(old.pose.asset)
       const dying=pose.asset==='empty' && (f.gone?.includes(id) || exiting)
       const c=old || {id,hover:0,lift:Number(pose.active),layers:[]}
       c.startLift=c.lift
       if (dying) {
         v.departures.push(id)
-        if (!old || old.pose.asset==='empty') changePose(c,idlePose(id),0,true)
+        if (!old || old.pose.asset==='empty') changePose(c,idlePose(id,f),0,true)
       }
       changePose(c,pose,0,!dying && !old)
       for (const l of c.layers) l.from=l.alpha
@@ -1185,7 +1185,7 @@ export async function mountLake(canvas,mist,level) {
         h*=v.zoom
         if (!moving) h=Math.min(h,Math.min(x/anchor,(v.w-x)/(1-anchor))*meta.height/meta.width*.98)
         const speaking=id===prev.speaker && prev.phase!=='night'
-        const tint=asset==='pose-speak-noir' || asset==='pose-last' ? .34 : 1
+        const tint=asset==='pose-speak-noir' || asset==='pose-speak-noir-f' || asset==='pose-last' || asset==='pose-last-f' ? .34 : 1
         const lifted=speaking && !empty?lift*tint:0
         actors.push({...spriteBounds(meta,x,h,mirror),asset,mirror,id,lifted,retreat,hover:c.hover,reaction:empty?0:reaction,
           alpha:layer.alpha*c.opacity,dead,y:0})

@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { ACTIONS, GODS, SELF, MODELS, JUDGE_VOICE, around, choices, dawn, ids, isSpeech,
+import { ACTIONS, GODS, SELF, MODELS, JUDGE_VOICE, VOICE_GENDER, VOICES_BY_GENDER, COATS_BY_GENDER, around, choices, dawn, ids, isSpeech,
   mutual, preset, tally, verdict } from '../../web/js/protocol.js'
 import { finalPayload } from '../json.js'
 import { buildSeatContext } from '../memory-barrier.js'
@@ -37,7 +37,18 @@ function env(t, key, value) {
 }
 
 test('核对全部席位、声线、情绪、通道与法官', () => {
-  assert.deepEqual(roster.seats.map(({ id, model, voice }) => ({ id, model, voice })), preset(12).seats)
+  assert.deepEqual(roster.seats.map(({ id, model, voice, gender, coat }) => ({ id, model, voice, gender, coat })), preset(12).seats)
+  assert.deepEqual(VOICES_BY_GENDER, {
+    male: ['灵阅川','灵渊霆','灵惊鸿','灵旭扬','灵断尘','灵思齐'],
+    female: ['灵妙音','灵妩月','灵惜蕊','灵语烟','灵语萱','灵慈萱']
+  })
+  assert.equal(Object.keys(VOICE_GENDER).length, 13)
+  assert.equal(VOICE_GENDER[JUDGE_VOICE], 'male')
+  for (const { voice, gender, coat } of roster.seats) {
+    assert.equal(VOICE_GENDER[voice], gender)
+    assert.ok(VOICES_BY_GENDER[gender].includes(voice))
+    assert.ok(COATS_BY_GENDER[gender].includes(coat))
+  }
   assert.deepEqual(roster.seats.map(s => s.model), MODELS)
   assert.equal(roster.judgeVoice, JUDGE_VOICE)
   assert.equal(roster.timeoutMs, 180000)
@@ -492,19 +503,19 @@ class TestModel:
         if '_' in voice: raise ValueError('该组合不可用')
         signal=np.pad(np.tile([.2,-.2],4410),(5000,6000))+.005
         yield SimpleNamespace(audio=signal, sample_rate=RATE)
-def run(voice,emotion,pause=140):
-    return synthesize(TestModel(),text='测'*90,voice=voice,emotion=emotion,gameId='game',file='1-1.wav',pauseMs=pause)
+def run(voice,emotion,**options):
+    return synthesize(TestModel(),text='测'*90,voice=voice,emotion=emotion,gameId='game',file='1-1.wav',**options)
 r=run('灵阅川','生气')
 assert voices==['灵阅川']*4,voices
 x,sr=sf.read(sys.argv[1])
 assert sr==RATE and sf.info(sys.argv[1]).subtype=='PCM_16'
 length=8820+2*round(.060*RATE)
-gap=round(.14*RATE)
+gap=round(.22*RATE)
 assert len(x)==2*length+gap and not x[length:length+gap].any()
 assert abs(20*np.log10(abs(x).max())+1.5)<.01
 assert r['duration']==len(x)/RATE and [p[0] for p in r['cues']]==[0,(length+gap)/RATE]
 assert abs(r['genSec']/r['duration']-r['rtf'])<1e-10
-assert run('灵阅川','惊讶',0)['cues'][1][0]==length/RATE
+assert run('灵阅川','惊讶',pauseMs=0)['cues'][1][0]==length/RATE
 assert voices[-2:]==['灵阅川','灵阅川']
 run('无效音色','自造情绪')
 assert voices[-2:]==['灵决冥','灵决冥']
@@ -516,6 +527,11 @@ for n in (1,2):
     assert r['cues']==[[0,'过。'],[(length+gap)/RATE,'过。']]
 assert voices[-2:]==['灵阅川','灵妙音'] and len(cache)==2
 assert len(voices)==14,voices
+assert run('灵阅川','中性',pauseMs=5000)['cues'][1][0]==(length+5*RATE)/RATE
+for pause in (-1,5001):
+    try: run('灵阅川','中性',pauseMs=pause)
+    except ValueError: pass
+    else: raise AssertionError(pause)
 for n in (1,10,12):
     r=synthesize(TestModel(),gameId='game',file=f'p-{n}.wav',text='下次先核对投票。',voice='灵阅川')
     assert r['cues']==[[0,'下次先核对投票。']]
@@ -805,9 +821,12 @@ test('十三条自然声纹按原声线绑定，固定参考音文，不让情�
   items.forEach((v,i)=>{
     assert.equal(v.role,i?'seat':'judge')
     assert.equal(v.file,'ref-'+(i || 'judge')+'.wav')
-    assert.match(v.style,/自然日常口语对话.*清晰易辨识.*禁止新闻播音腔与朗诵腔/)
-    assert.match(v.ref_text,/^[一-龥，。？！]+$/)
-    assert.ok(v.ref_text.replace(/[^一-龥]/g,'').length>=30 && v.ref_text.length<=42)
+    assert.equal(v.gender,VOICE_GENDER[v.id])
+    assert.match(v.style,/日常聊天.*语速从容略慢.*清晰舒缓.*咬字松弛稳重.*句间自然停顿.*禁止新闻播音腔与朗诵腔/)
+    assert.doesNotMatch(v.style,/快|短促|果断/)
+    assert.match(v.ref_text,/^(?:[一-龥]+，){3}[一-龥]+[。？！]$/)
+    const count=v.ref_text.replace(/[^一-龥]/g,'').length
+    assert.ok(count>=28 && count<=34)
   })
   const python=process.env.WEREWOLF_TTS_PYTHON || process.env.TTS_PYTHON || '../tts-voice-test/.venv/bin/python'
   execFileSync(python,['-B','-c',`
@@ -816,6 +835,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import numpy as np
 from server import tts_daemon as t
+for i,gender in [(0,'female'),(1,'female'),(2,'male'),(3,'未知'),(4,None)]:
+    items=t.voice_manifest()
+    items[i]['gender']=gender
+    with patch.object(t.json,'loads',return_value=items):
+        try: t.voice_manifest()
+        except ValueError: pass
+        else: raise AssertionError((i,gender))
 stereo=np.array([[.2,0],[-.2,0]]*500,dtype=np.float32)
 with patch('pathlib.Path.is_file',lambda p:p.name=='ref-1.wav'), patch('soundfile.read',return_value=(stereo,t.RATE)) as read:
     t.load_references()
@@ -850,14 +876,14 @@ from server import tts_daemon as t
 for rate in (1000,44100):
     quiet=lambda seconds: np.zeros(round(seconds*rate),dtype=np.float32)
     tone=np.tile(np.array([.3,-.3],np.float32),rate//5)
-    original=np.concatenate([quiet(.6),tone,quiet(.45),tone,quiet(.7)])
+    original=np.concatenate([quiet(.6),tone,quiet(.5),tone,quiet(.58),tone,quiet(.7)])
     assert np.array_equal(t.compress_silence(original,rate),original)
     gap=quiet(2)
     gap[:rate]=.0009
     gap[rate:]=-.0009
-    x=np.concatenate([tone,gap,tone,quiet(.7),tone])
+    x=np.concatenate([tone,gap,tone,quiet(.58+1/rate),tone])
     y=t.compress_silence(x,rate)
-    n=round(.16*rate)
+    n=round(.24*rate)
     assert y.dtype==np.float32 and len(y)==3*len(tone)+2*n
     assert np.array_equal(y[:len(tone)],tone) and np.array_equal(y[-len(tone):],tone)
     assert max(abs(np.diff(y[len(tone):len(tone)+n])))<.0002
@@ -867,7 +893,7 @@ class Model:
     def generate(self,**kwargs):
         assert kwargs['voice']=='灵阅川'
         yield SimpleNamespace(sample_rate=t.RATE,audio=np.tile([.1,-.1],round(self.durations.pop(0)*t.RATE/2)))
-for times in [(.1,2),(.6,1.8),(.6,.4),(0,2),(.6,0),(2,)]:
+for times in [(.1,2),(.6,1.8),(.6,.4),(0,2),(.6,0),(1.2,3),(2,)]:
     model=Model(times)
     x=t.render(model,'大家今天晚上去哪里吃饭呢？','灵阅川')
     assert len(x)==round(max(times)*t.RATE) and not model.durations
@@ -931,30 +957,47 @@ assert dest.read_text()=='保留'
 `,dir])
 })
 
-test('参考音候选逐字使用清单，剔除短音、断层和突断，耗尽候选拒绝发布',()=>{
+test('法官与玩家分别质检慢速参考音，拒绝每秒六字、断层和突断，十次内命中即停',()=>{
   const python=process.env.WEREWOLF_TTS_PYTHON || process.env.TTS_PYTHON || '../tts-voice-test/.venv/bin/python'
   execFileSync(python,['-B','-c',`
-import runpy
+import math,runpy
 from types import SimpleNamespace
 import numpy as np
 m=runpy.run_path('server/scripts/build-natural-voices.py')
 t=m['tts']
-item=t.voice_manifest()[1]
-tone=np.tile([.12,-.12],t.RATE*3)
-bad=np.concatenate([tone[:t.RATE*2],np.zeros(t.RATE),tone[t.RATE*2:]])
 class Model:
     def __init__(self, samples):
-        self.samples=iter(samples)
+        self.samples=list(samples)
     def generate(self, **kw):
         assert kw==dict(text=item['ref_text'],instruct='风格',use_zero_spk_emb=True,
                         lang_code='zh',raw_text=True,trim_silence=False)
-        yield SimpleNamespace(sample_rate=t.RATE,audio=next(self.samples))
-good=np.pad(tone,(0,t.RATE//8))
-out=m['design'](Model([tone[:t.RATE],bad,tone,good]),item,'风格')
-assert len(out)==len(tone)+round(.06*t.RATE) and abs(float(out.max())-.85)<.0001
-try: m['design'](Model([bad]*4),item,'风格')
-except RuntimeError as error: assert item['id'] in str(error)
-else: raise AssertionError('未拒绝异常参考音')
+        yield SimpleNamespace(sample_rate=t.RATE,audio=self.samples.pop(0))
+for item,low,high in zip(t.voice_manifest()[:2],(3.2,3.4),(4.3,4.6)):
+    def sample(cps):
+        size=len([c for c in item['ref_text'] if c.isalpha()])*t.RATE/cps
+        length=math.floor(size) if cps==low else math.ceil(size)
+        tail=round(.06*t.RATE)
+        return np.pad(np.resize(np.array([.12,-.12],np.float32),length-tail),(0,tail))
+    good=sample(3.9)
+    broken=good.copy()
+    broken[t.RATE:2*t.RATE]=0
+    cut=good[:-round(.06*t.RATE)]
+    fast=sample(6)
+    model=Model([broken,cut,sample(low-.01),sample(high+.01)]+[fast]*5+[good,fast])
+    out=m['design'](model,item,'风格')
+    assert len(model.samples)==1 and len(out)==len(good) and abs(float(out.max())-.85)<.0001
+    for edge in (low,high):
+        x=sample(edge)
+        assert len(m['design'](Model([x]),item,'风格'))==len(x)
+    for rejected in ([fast]*10,[broken,cut]*5,[sample(low-.01),sample(high+.01)]*5):
+        model=Model([*rejected,good])
+        try: m['design'](model,item,'风格')
+        except RuntimeError as error: assert item['id'] in str(error) and len(model.samples)==1
+        else: raise AssertionError('未拒绝异常参考音')
+    if t.ffmpeg_bin():
+        slowed=m['design'](Model([sample(5.5)]*5),item,'风格',pace=True)
+        cps=len([c for c in item['ref_text'] if c.isalpha()])*t.RATE/len(slowed)
+        assert low<=cps<=high, f'调速后仍在区间外: {cps}'
 `])
 })
 

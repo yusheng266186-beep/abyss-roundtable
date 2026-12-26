@@ -43,8 +43,8 @@ function record(f,h,line=h.line,person=h.speaker) {
     <p>${safe(line)}</p>${targets?'<div class="chips">'+targets+'</div>':''}</article>`
 }
 const thread=list=>'<div class="thread">'+list.join('')+'</div>'
-export function watermark(role,id) {
-  const name=role?spirit[role]:idlePose(id).asset
+export function watermark(role,id,view) {
+  const name=role?spirit[role]:idlePose(id,view).asset
   return `<img class="watermark ${role?'spirit':'coat'}" alt="" src="assets/art/${name}.webp">`
 }
 export function profile(f,id,canJoin) {
@@ -63,7 +63,7 @@ export function profile(f,id,canJoin) {
   })
   const thoughts=f.identities?(f.thoughts || []).filter(t=>t.id===id):[]
   return heading('卷宗',id+' 号 · 角色档案','第 '+f.day+' 轮')+`<div id="scroll">
-    <div class="portrait">${watermark(role,id)}
+    <div class="portrait">${watermark(role,id,f)}
       <div class="chops">${stamp(role || '卷宗')}<strong>${safe(seat.model)}</strong></div>
       <div class="voice-line">${icon('voice')}${safe(seat.voice)}声线 ${wave}</div>
       <div class="chips">${status}</div>
@@ -80,9 +80,10 @@ export function profile(f,id,canJoin) {
 }
 
 // 私屏密录单独打开，不把身份或私记写入可共享的角色档案。
-export function journal({seat}) {
+export function journal(view) {
+  const {seat}=view
   return heading('密录',seat.id+' 号 · 本席密录','仅本席可见')+`<div id="scroll">
-    <div class="portrait">${watermark(seat.role,seat.id)}<h3>${icon(seat.role)}${safe(seat.role)}</h3>
+    <div class="portrait">${watermark(seat.role,seat.id,view)}<h3>${icon(seat.role)}${safe(seat.role)}</h3>
     <p>${safe(seat.rights)}</p>${seat.potions?bottles(seat.potions):''}</div>
     ${seat.records.map(t=>`<article class="secret"><p>${safe(t)}</p></article>`).join('') || empty('暂无记录')}</div>`
 }
@@ -173,7 +174,7 @@ export function setupPanel(d,assigned,perspective='god',online) {
         <small class="view-hint">${assigned?icon('锁定')+locked:'盲猜观战支持中途点人接管'}</small></div>
       <div id="balance">${balance(d)}</div></div>
       <div class="altars">${GODS.map((x,i)=>opt('gods',x,d.gods.includes(x),watermark(x)+icon(x)+'<b>'+x+'</b><small>'+skills[i]+'</small>')).join('')}</div></div>
-      <div class="cast-title"><strong>${icon('真人')}真人接管</strong>${opt('seat','random',assigned==='random','随机入席')}<small>再点取消 · 未选时全员由模型扮演，模型和声线将在开局时随机排座</small>
+      <div class="cast-title"><strong>${icon('真人')}真人接管</strong>${opt('seat','random',assigned==='random','随机入席')}<small>再点取消 · 模型与性别分别抽签，声线和背影按性别匹配</small>
         <small>法官 · ${safe(d.judgeVoice || JUDGE_VOICE)}</small></div>
       <div id="cast-list">${d.seats.map(({id,model,voice})=>opt('seat',id,assigned===id,
         `<em class="coin">${id}</em><span>${assigned===id?icon('真人')+'真人接管':safe(model)}</span><small>${safe(voice)}${wave}</small>`)).join('')}</div>

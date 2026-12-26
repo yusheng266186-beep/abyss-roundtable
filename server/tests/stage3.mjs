@@ -10,11 +10,11 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createApp } from '../index.js'
 import { createReplayStore } from '../recorder.js'
-import { connect, preset, project } from '../../web/js/protocol.js'
+import { COATS_BY_GENDER, connect, preset, project, voiceGender } from '../../web/js/protocol.js'
 import { ReplayDirector } from '../../web/js/replay-director.js'
 import { timeline, replaySteps, transport, roundButtons, previewStep, replayAudio } from '../../web/js/replay-transport.js'
 import { audit } from '../../tests/fixtures/projection-audit.js'
-import { readingMs, speechScript } from '../../web/js/stage.js'
+import { idlePose, poseFor, readingMs, speechScript } from '../../web/js/stage.js'
 import { displayMs } from '../director-pace.js'
 import { entryMode, liveAddress, shareAddress, locks, clearAdmin, settings } from '../../web/js/controls.js'
 import { hall, setupPanel, healthLamps, sessionPanel, replayCards, profile, report, logPanel, livePanel, memoryPanel } from '../../web/js/panels.js'
@@ -291,12 +291,40 @@ test('故障留在原回合，盲猜只见脱敏徽章，重试后自动演播�
   assert.equal(app.state().status, 'ended')
 })
 
+test('开局接口拒绝声影冲突，旧配置入局后真人共屏、私屏和档案使用同一套背影', async t => {
+  const { api, request, control } = await theatre(t)
+  const seats = preset(12).seats.map(({ id, model, voice }) => ({ id, model, voice }))
+  for (const extra of [{ gender: 'female' }, { coat: 2 }]) {
+    const res = await api('games', { config: { seats: [{ ...seats[0], ...extra }] }, voice: false })
+    assert.equal(res.status, 400)
+  }
+  const launch = await api('games', { config: { n: 12, seats }, human: 'random', voice: false })
+  assert.equal(launch.status, 201)
+  const { human, links } = launch.json
+  const shared = project((await request(links.public)).latest, true)
+  const personal = project((await request(links.seat)).latest, true, true)
+  assert.equal(personal.seat.id, human)
+  assert.deepEqual(shared.config.seats, personal.config.seats)
+  assert.equal(new Set(shared.config.seats.map(s => s.voice)).size, 12)
+  for (const { id, gender, voice, coat } of shared.config.seats) {
+    assert.equal(gender, voiceGender(voice))
+    assert.ok(COATS_BY_GENDER[gender].includes(coat))
+    for (const view of [shared, personal]) {
+      assert.equal(view.phase, 'night')
+      assert.deepEqual(poseFor(view, id), { asset: 'coat-' + coat, mirror: 0, active: false })
+      assert.ok(profile(view, id).includes('assets/art/coat-' + coat + '.webp'))
+    }
+  }
+  await control('stop')
+})
+
 test('真实裁判双轨落盘后装入录像，断网逐幕定位、读取 WAV、查卷与终局复盘', async t => {
   const { app, api, request, replayRoot, control } = await theatre(t)
   const launch = (await api('games', { config, voice: true })).json
   const stream = await request(liveAddress(launch))
   for (let i=0;i<100 && !stream.latest;i++) await wait(2)
   assert.ok(stream.latest.observer)
+  const seats = stream.latest.config.seats
   assert.equal((await api('state')).json.directorPeeked, true)
   assert.equal((await api('takeover', { seat: 1 })).status, 409)
   await control('auto')
@@ -337,6 +365,8 @@ test('真实裁判双轨落盘后装入录像，断网逐幕定位、读取 WAV�
       const frame = replay.seek(index)
       const view = project(frame, true)
       assert.equal(replay.frame, frame)
+      assert.deepEqual(view.config.seats, seats)
+      for (const { id, coat } of seats) assert.equal(idlePose(id, view).asset, 'coat-' + coat)
       assert.ok(!frame.seat)
       if (view.audio) assert.deepEqual(Buffer.from(await replay.audio.get(view.audio).arrayBuffer()), voice)
       if (!full) {
@@ -734,19 +764,36 @@ test('直播同局快照在原声收尾后展示，不向裁判补发步进',asy
   assert.equal(app.current(),next)
 })
 
-test('全站采用无衬线和等宽数字，字幕、席号与星盘不叠加粗描边和套框',async()=>{
+test('三字体视觉均衡契约：发言与按钮用宋体，心声与密谋用楷体，标题与数字用无衬线，禁用粗描边、重字重与套框',async()=>{
   const css=await readFile(new URL('../../web/salt-lake.css',import.meta.url),'utf8')
   for (const font of ['sans','display']) assert.match(css,new RegExp('--'+font+':[^;]*sans-serif;'))
-  assert.match(css,/--song:\s*var\(--display\)/)
-  assert.doesNotMatch(css,/Songti|STSong|SimSun|Georgia|Times New Roman|(?<!sans-)\bserif\b|text-stroke/i)
-  assert.doesNotMatch(css,/font(?:-weight)?:\s*(?:[7-9]\d\d|bold(?:er)?)\b|box-shadow:[^;}]*\binset\b/i)
+  assert.match(css,/--song:[^;]*Songti SC[^;]*serif;/)
+  assert.match(css,/--kai:[^;]*Kaiti SC[^;]*serif;/)
+  assert.doesNotMatch(css,/SimSun|Georgia|Times New Roman|text-stroke/i)
+  assert.doesNotMatch(css,/font(?:-weight)?\s*:\s*(?:[\w-]+\s+)*(?:[7-9]\d\d|1000|bold(?:er)?)\b|box-shadow\s*:[^;}]*\binset\b/i)
   for (const [,shadow] of css.matchAll(/text-shadow:\s*([^;}]+)/g))
     assert.doesNotMatch(shadow.replace(/rgba?\([^)]+\)/g,''),/,/,'文字只保留一层微影')
   assert.match(css,/\.corners\s*\{\s*display:\s*none/)
   const rule=selector=>css.split('\n'+selector+' {')[1]?.split('}')[0]
-  for (const selector of ['.transcript','#below.fold .mind','.wolf-lines','.review-grid p'])
-    assert.match(rule(selector),/font:\s*400 [^;]*var\(--sans\)/,selector)
-  assert.match(css,/\.seat \.vote-tally \{[^}]*font:500 [^}]*font-variant-numeric:tabular-nums/)
+  for (const selector of ['.transcript','.lines button','.review-grid p'])
+    assert.match(rule(selector),/font:\s*400 [^;]*var\(--song\)/,selector)
+  for (const selector of ['#surface p','.entry p']) {
+    assert.match(rule(selector),/font-family:\s*var\(--song\)/,selector)
+    assert.match(rule(selector),/font-weight:\s*400\b/,selector)
+  }
+  assert.match(rule('#surface'),/font-family:\s*var\(--song\)/,'单句测宽与正文同字体')
+  assert.match(rule('#surface p'),/transform:\s*scaleX\(var\(--fit\)\)/)
+  for (const selector of ['#below.fold .mind','.wolf-lines','.private-note','#below small','.declaration small'])
+    assert.match(rule(selector),/font:\s*400 [^;]*var\(--kai\)/,selector)
+  for (const selector of ['#bar','#surface header button,#below.fold button','#report button','.quick-nav','.row .submit','#postgame button'])
+    assert.match(rule(selector),/var\(--song\)/,selector)
+  for (const selector of ['h1','#chapter','.seat','.seat .plate','.speech-roll .speaker','.seat .vote-tally','#parts.meter','.metrics strong'])
+    assert.match(rule(selector),/font:\s*[45]00 [^;]*var\(--(?:sans|display)\)/,selector)
+  assert.match(rule('.seat-ref'),/font:\s*500 \.96em var\(--sans\)/)
+  const tabular=new Set([...css.matchAll(/([^{}]+)\{[^{}]*font-variant-numeric:\s*tabular-nums/g)]
+    .flatMap(([,selectors])=>selectors.trim().split(/\s*,\s*/)))
+  for (const selector of ['.seat','.seat-ref','.seat .vote-tally','#parts.meter','.metrics strong','table'])
+    assert.ok(tabular.has(selector),selector+' 应使用等宽数字')
   for (const [selector,width] of [['.star-seat text',1.5],['.flow',1.3],['.flow.heavy,.legend .heavy',2.2],
     ['.flow.changed,.legend .changed',2],['.flow.shot',2.2]])
     assert.equal(parseFloat(rule(selector).split('stroke-width:')[1]),width,selector)
@@ -757,13 +804,15 @@ test('全文和心声共用四边羽化柔雾，保留三档字号与常驻触�
   const css=await readFile(new URL('../../web/salt-lake.css',import.meta.url),'utf8')
   assert.match(css,/\.speech-roll:before,#below\.fold:before\s*\{[^}]*mask-image:[^}]*mask-composite:intersect/)
   assert.match(css,/\.night #surface\.prompter,#below\.fold\s*\{[^}]*--mist:radial-gradient/)
-  const bare=['#surface.prompter','.speech-roll','.speech-roll header','#surface header button','.caption',
+  const bare=['#surface.prompter','#surface p','.speech-roll','.speech-roll header','#surface header button','.caption',
+    '.transcript','.lines button','#below.fold .mind',
     '#below.fold','#below.fold header','#below.fold button','.change-mode','[data-do=replay]','[data-do=transcript]']
   for (const [,selectors,body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     if (selectors.split(',').some(s=>bare.some(name=>s.trim().endsWith(name))))
       assert.doesNotMatch(body,/\b(?:border(?:-width)?|box-shadow|background(?:-color)?)\s*:/,selectors)
   }
-  for (const size of ['normal','large','board']) assert.ok(css.includes('[data-speech-scale='+size+']'))
+  for (const [size,type,leading] of [['normal','.345','.49'],['large','.39','.56'],['board','.45','.64']])
+    assert.ok(css.includes('[data-speech-scale='+size+'] {--type:'+type+'rem;--leading:'+leading+'rem'),size)
   assert.match(css,/\.wolf-lines>div \{[^}]*border:none/)
   assert.match(css,/\.wolf-lines>div:before \{[^}]*height:1px;[^}]*linear-gradient/)
   assert.match(css,/#bar \{[^}]*opacity:1/)
