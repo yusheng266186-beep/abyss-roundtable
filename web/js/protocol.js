@@ -201,22 +201,29 @@ export function connect(stream,onFrame,onStatus) {
   const url=new URL(stream,location.href)
   if (url.origin!==location.origin) throw Error('仅接受同源裁判')
   const source=new EventSource(url)
-  let current
+  let current,closed=false
   source.onopen=()=>onStatus('已连接裁判')
   source.onerror=()=>onStatus('等待裁判重连')
   source.onmessage=event=>{
+    if (closed) return
     const frame=JSON.parse(event.data)
     if ((frame.v??frame.version)!==2 || !Number.isSafeInteger(frame.seq) || frame.seq<1) return
     if (frame.game===current?.game && frame.seq<=current.seq) return
     current=frame
     onFrame(frame)
   }
-  return async (choice,note)=>{
+  const send=async (choice,note)=>{
     const {game,seat}=current
     const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({v:2,version:2,game,turn:seat.turn.id,seat:seat.id,choice,note})})
     if (!res.ok) throw Error('提交未送达，请重试')
   }
+  send.close=()=>{
+    closed=true
+    source.onopen=source.onerror=null
+    source.close()
+  }
+  return send
 }
 
 export function describeBallot(b) {

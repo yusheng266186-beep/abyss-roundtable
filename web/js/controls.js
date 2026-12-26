@@ -1,5 +1,21 @@
 import {icon,safe,corners} from './icons.js'
 
+// 先分离带凭证的观演入口，只有干净的本机入口才探测控制面。
+export async function entryMode(query) {
+  if (query.has('stream')) return {stream:query.get('stream') || '/game/events?s='}
+  if (query.has('s')) return {stream:'/game/events?s='+encodeURIComponent(query.get('s'))}
+  if (!query.size) {
+    try {
+      const session=await fetch('/api/session')
+      if (session.status===200 && (await session.json()).admin===true) return {admin:true}
+    } catch { /* 静态预览没有裁判 */ }
+  }
+  return {}
+}
+
+export const liveAddress=({links,blindStart,human})=>blindStart || human?links.public:links.director
+export const shareAddress=(origin,links,key)=>origin+'/?stream='+encodeURIComponent(key==='seat'?links.seat:links.public)
+
 const shortcuts={voice:'V',effects:'M',reflection:'I',bright:'B'}
 export function toggle(name,label,on=false,rule=false) {
   return `<button class="toggle" role="switch" aria-checked="${on}" ${rule?'data-key':'data-do'}="${name}">

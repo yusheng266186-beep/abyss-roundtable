@@ -351,3 +351,39 @@
 2. 只计明确提交的非法选择。点击禁选席、停留、断线和网络失败均不计。第一、第二次非法仅向本人用新 `seq` 重发相同回合、原合法选项、中文 `error` 和 `attempts=1/2`。其他人的已锁定选择不变。
 3. 第三份仍非法，按表中首项直接结清并记录，撤去本回合的 `turn`，不得再发第四次请求机会。本人主动选择首项可立即结清。共同选择待全组锁定后才一次公布允许公开的结果。
 4. 成功收件返回 2xx，例如 204。前端不读取响应体，保持等待，后续结果和规则退回均走 SSE。非 2xx 或网络错误只触发重试提示，不能代替规则退回。裁判应为已收件的本人推送更新，不能在公开流泄露提交先后、改错或锁定进度。
+
+## 7. 同源导演控制面 API 与部署约定
+
+### 7.1 入口与授权
+
+第 1～6 节的快照与定案协议保持冻结。本节为本机干净根路径补充管理能力。用 Node.js 启动裁判，默认访问 `http://127.0.0.1:3900/`。本机直接 GET 无查询串的根页面时，服务器下发 `arena_admin`，属性为 `Path=/api; HttpOnly; SameSite=Strict`。导演入口同源探测 `GET /api/session`，仅在返回 200 且 `admin: true` 时启用管理能力。静态服务、探测失败或离线调试入口保留离线演练。
+
+带 `?stream=` 或 `?s=` 的页面不探测或请求控制面，仅使用第 1～6 节的观演和本席定案通道。管理接口核验令牌、同源请求头及来源页。受限来源页（包括带 `stream`、`s`、`seat`、`public`、`view` 的 Referer）即使附带管理 Cookie 也返回 403。浏览器写操作携带同源 Origin，POST 使用 `application/json`。本机启动脚本可使用本次运行的 `ADMIN_TOKEN` 作为 `X-Admin-Token`，不得写入投屏地址或页面源码。
+
+### 7.2 管理接口
+
+| 请求 | 请求内容与响应 |
+| --- | --- |
+| GET `/api/session` | 返回 `{admin:true,status}`。 |
+| GET `/api/state` | 返回对局状态。空闲时 `status=idle`，`links={}`。有对局时包括 `game/status/day/phase/alive/human/blindStart/directorPeeked/canTakeover/links/pace`，可选 `fault` 和 `recordingError`。 |
+| GET `/api/health` | 返回 `cli`、`tts`、`active`。常规检查可执行文件、登录标记及 Codex 的 `pool.available/slots/busy`。追加 `?active=1` 实际调用可用的命令行工具，返回各自的 `probe`。语音使用 `ok/ready/device/queueLength`，不可用时降级为字幕。 |
+| POST `/api/games` | 提交 `{config,human,blindStart,pace,speed,voice}`，成功返回 201 和新局状态。板子沿用第 2 节，`human` 为席号或 0，`blindStart` 仅用于未选真人时的盲猜开局。默认 `pace="manual"`、`speed=1`、`voice=true`。前局运行中会先停局归档。 |
+| POST `/api/director/control` | 提交 `{action}`。支持 `step/manual/auto/pause/resume/retry/stop`。调速用 `{action:"speed",speed:0.5}`，可选 0.5、1、2。成功返回更新后的状态。 |
+| POST `/api/takeover` | 提交 `{seat:席号}`。只在未透视、无真人且已结清的可接管边界允许接管在场席。成功返回更新状态、`seat` 和 `links.seat`，原导演凭证立即失效。不可接管返回 409。 |
+| GET `/api/replays` | 返回按开局时间倒序的录像元数据数组，含 `game/createdAt/config/status/hasHuman/frames/audioCount` 及已有的 `result`。运行中隐藏导演轨计数。 |
+| GET `/api/replays/:id?view=public` | 返回单轨 `{meta,frames}`。默认公开轨。终局或停止后可取 `view=director`，运行中请求全知轨返回 403。两轨均不含私屏对象。 |
+| DELETE `/api/replays/:id` | 删除两轨及其原声，成功返回 204。当前局仍在运行时返回 409。 |
+
+`status` 还可为 `running/ended/stopped/failed`。运行中出现 `fault.retryable=true` 时在原回合等待 `retry`，未透视时只返回脱敏提示。节奏状态 `pace` 包含 `mode/speed/paused/waiting/buffered/stopped`。步进与倍速只控制已结清画面的展示，真人与模型行动均无倒计时。
+
+### 7.3 页内直播、分享与回放
+
+导演台读取 `/api/state`，对运行中局在页内调用 `connect`。纯 AI 透视局连接 `links.director` 并默认透视。盲猜或真人局仅连接 `links.public`。一旦订阅导演流即视为已透视，本机切换显示不会恢复接管资格。导演页始终保留干净地址，不导航到状态中的 `entry`。真实切幕只消费 SSE，媒体结束和本幕分句不发步进指令。离开直播时调用返回函数的 `.close()` 释放连接。切到演示或录像不隐式终止后台对局。
+
+共屏地址由 `origin + '/?stream=' + encodeURIComponent(links.public)` 生成。私屏用 `links.seat`，仅交给本人在独立设备打开。换局后旧凭证失效，应分发新链接。只有监听 `0.0.0.0` 时，状态和体检接口才提供非内部 IPv4 的 `lanOrigins` 候选列表，回环监听时为空。选择可达的局域网地址替换分享链接的 `origin`，导演继续访问回环地址。
+
+真实录像保存在 `replays/<局号>/`。播放器只加载所选轨道，时间轴沿原始快照索引，继续使用第 3～4 节的投影规则。已发布的席位 WAV 通过 `/voice/<局号>/<文件名>.wav` 读取，支持 Range。当前页预载席位原声与所需的法官录音后即可断网播放，缺失片段按字幕演出。
+
+### 7.4 启动与退出
+
+双击根目录的 `start-arena.command`，或在终端使用 `HOST=0.0.0.0 PORT=3900 ./start-arena.command` 开放教室局域网。脚本检查 Node.js 和端口，生成临时管理令牌，启动 `server/index.js` 并轮询体检。裁判监听后异步预热 Ming-3.0，`WEREWOLF_TTS_DISABLED=1` 时跳过。就绪后脚本打开本机根页。Ctrl+C 或关闭终端时脚本向本次启动的裁判发送 SIGTERM 并等待退出，由裁判归档、回收模型进程以及本地语音子进程。

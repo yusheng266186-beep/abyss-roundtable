@@ -109,10 +109,11 @@ export function logPanel(f,tab=1) {
 
 const sceneMarks=['轮次','狼人','查杀','守卫','奶穿','金水','预言家','解药','毒药','bright','voice','对质','警徽','冠','警徽','撕徽',
   '密录','亮票','对质','改票','放逐','枪决','真人','星盘','bright','轮次','空轮','对话']
-export const hallTabs=[['setup','自由组局','S'],['debug','模拟剧场','D'],['scenes','高光与审计','Tab']]
-export function hall() {
+export const hallTabs=[['setup','自由组局','S'],['live','真实对局与录像','联机演播台'],['debug','模拟剧场','D'],['scenes','高光与审计','Tab']]
+export function hall(admin=false) {
+  const tabs=hallTabs.filter(([key])=>admin || key!=='live')
   return corners+`<div class="sheet-title">${stamp('setup')}<h2>剧场大厅</h2>
-    <div class="tabs" role="tablist" aria-label="剧场大厅">${hallTabs.map(([key,name,shortcut])=>
+    <div class="tabs" role="tablist" aria-label="剧场大厅">${tabs.map(([key,name,shortcut])=>
       `<button id="tab-${key}" role="tab" data-hall="${key}" aria-controls="hall-body"
         title="${name}（${shortcut}）">${icon(key)}${name}</button>`).join('')}</div>${closeButton}</div>
     <div id="hall-body" role="tabpanel"></div>`
@@ -150,12 +151,17 @@ function stepper(key,label,n,max) {
   return `<strong>${label}</strong><div class="stepper" data-count="${key}" data-max="${max}">
     ${step(-1,'减少','减')}<output>${n}</output>${step(1,'增加','加')}</div>`
 }
-export function setupPanel(d,assigned,perspective='god') {
+export function setupPanel(d,assigned,perspective='god',online) {
   const locked='真人对局默认共屏，身份倒影已为公平锁定'
   const opt=(key,v,selected,text=v)=>`<button class="${selected?'selected':''}" data-key="${key}" data-value="${v}" aria-pressed="${selected}"
     ${key==='perspective' && assigned?'aria-disabled="true" title="'+locked+'"':''}>${text}</button>`
   const skills=['逐夜查验','救治与毒杀','离场反击','守护一席']
   const see=!assigned && perspective==='god'
+  const disabled=validate(d).errors.length?'disabled':''
+  const options=online?`<div class="row broadcast">
+    <strong>${icon('live')}节奏模式</strong><div class="segments">${opt('pace','manual',online.pace==='manual','手动步进')}${opt('pace','auto',online.pace==='auto','自动演播')}</div>
+    <strong>${icon('voice')}本地配音</strong><div class="segments">${opt('voice','on',online.voice,'Ming-3.0 语音')}${opt('voice','off',!online.voice,'纯字幕')}</div>
+    <small>仅真实对局生效</small></div>`:''
   return `<div class="setup-body"><div class="ruleset">
       <div class="row"><strong>人数</strong><div class="segments">${ids(8).map(i=>opt('n',i+4,d.n===i+4)).join('')}</div>
       ${stepper('wolves','狼人',d.wolves,4)}${stepper('villagers','平民',d.villagers,6)}</div>
@@ -169,14 +175,18 @@ export function setupPanel(d,assigned,perspective='god') {
         <small>法官 · ${safe(d.judgeVoice || JUDGE_VOICE)}</small></div>
       <div id="cast-list">${d.seats.map(({id,model,voice})=>opt('seat',id,assigned===id,
         `<em class="coin">${id}</em><span>${assigned===id?icon('真人')+'真人接管':safe(model)}</span><small>${safe(voice)}${wave}</small>`)).join('')}</div>
-      <div class="row start"><span id="valid" role="status">${validText(d)}</span><button class="submit" data-do="start" ${validate(d).errors.length?'disabled':''}>开启新局 ${icon('next')}</button></div>`
+      ${options}
+      <div class="row start"><span id="valid" role="status">${validText(d)}</span>
+        ${online?`<button class="secondary" data-do="start" ${disabled}>${icon('debug')}离线演示</button>
+          <button class="submit" data-do="launch" ${disabled}>开启真实 AI 对局 ${icon('next')}</button>`:
+        `<button class="submit" data-do="start" ${disabled}>开启新局 ${icon('next')}</button>`}</div>`
 }
 
-export function report(f,stream) {
+export function report(f,stream,live=false) {
   if (!f.result) return f.phase==='reveal'?'<button data-do="matrix">'+icon('亮票')+'查看完整票型</button>':''
   return corners+`<div class="scroll-title">${stamp('勋章')}<h2>盐湖真相复盘馆</h2><small>${icon('趋势')}逐轮存活与减员</small>
     <button data-do="matrix">${icon('星盘')}关系星盘</button>
-    ${stream?'':'<button data-do="restart">'+icon('replay')+'重演本局</button><button data-do="setup">开启新局 '+icon('next')+'</button>'}
+    ${stream?'':'<button data-do="restart">'+icon('replay')+(live?'本局录像':'重演本局')+'</button><button data-do="setup">开启新局 '+icon('next')+'</button>'}
     <button data-do="recap" aria-controls="recap" aria-expanded="false">${icon('fold')}<span>展开复盘</span></button></div>
     <div class="recap" id="recap" inert>
       <h3>${icon('卷宗')}全席身份与命运 <small>点选底牌查看角色档案</small></h3>${finaleRoster(f)}
@@ -191,3 +201,76 @@ export function ceremony(f) {
   return '<div class="declaration"><small>第 '+f.day+' 轮　／　'+safe(title[f.result])+'</small><h2>'+safe(f.result)+'</h2></div>'
 }
 export const finalDelay=f=>finaleTime(f.config.n,f.result)+'s'
+
+// 联机演播台各区独立更新，体检和轮次变化不打断录像馆滚动。
+export function livePanel() {
+  return `<section class="diagnosis"><div class="row">
+    <h3>${icon('审计')}系统体检</h3><small>常规检查读取本机状态，主动探活会实际调用模型</small>
+    <button class="secondary" data-do="probe">${icon('live')}主动探活</button></div>
+    <div id="lamps">正在读取本机状态…</div></section>
+    <div class="broadcast-desk"><section><h3>${icon('live')}联机演播台</h3><div id="session"></div></section>
+    <section><h3>${icon('debug')}历史真实录像馆<button data-do="reload">${icon('replay')}刷新</button></h3>
+    <div id="archive">正在读取录像…</div></section></div>`
+}
+
+const providers={codex:'OpenAI Codex',agy:'Antigravity · agy',codebuddy:'CodeBuddy',doubao:'豆包 CLI'}
+export function healthLamps({cli,tts},probes={}) {
+  const lamp=(name,ok,status,detail)=>`<div class="lamp ${ok?'lit':'dim'}">
+    <b><i></i>${name}</b><span>${safe(status)}</span><small>${safe(detail)}</small></div>`
+  const models=Object.entries(providers).map(([key,name])=>{
+    const {pool,authMarker,executable,probe=probes[key]}=cli[key]
+    const ready=executable && (pool?pool.script && pool.available>0:authMarker)
+    const status=!executable?'未安装':probe!==undefined?(probe?'探活通过':'探活失败'):ready?'就绪':'待检查'
+    const detail=pool?'独立槽位 '+(pool.available??'—')+' / '+(pool.slots??'—')+' · '+(pool.busy?'锁占用':'锁空闲'):
+      authMarker?'已发现登录凭据':'未发现登录凭据'
+    return lamp(name,executable && (probe??ready),status,detail)
+  })
+  const ready=tts.ok && tts.ready
+  models.push(lamp('Ming-3.0',ready,ready?'就绪':'字幕降级',(tts.device || '设备未连接')+' · 队列 '+(tts.queueLength??'—')))
+  return models.join('')
+}
+
+export function sharePanel({links,human,lanOrigins=[]},origin) {
+  if (!links.public) return ''
+  const targets=[location.origin,...lanOrigins]
+  const destination=lanOrigins.length?`<div class="targets"><small>链接地址</small>${targets.map((url,i)=>
+    `<button data-origin="${safe(url)}" aria-pressed="${origin===url}">${i?safe(url):'本机'}</button>`).join('')}</div>`:
+    '<small>仅限本机 · 跨设备请以 HOST=0.0.0.0 启动</small>'
+  const row=(key,label,hint)=>`<div class="row invitation share-${key}"><div><b>${icon(key==='seat'?'锁定':'view')}${label}</b>
+    <small>${hint}</small></div><button data-copy="${key}" aria-label="复制${label}">${icon('复制')}复制</button>
+    <button data-open="${key}" aria-label="新窗口打开${label}">${icon('打开')}打开</button></div>`
+  return destination+row('public','学生盲猜 / 教室共屏链接','仅收公开信息，可投大屏')+
+    (links.seat?row('seat','真人独立设备私屏链接',human+' 号 · 仅在独立设备打开，勿投大屏'):'')
+}
+
+const gameStatus={idle:'空闲',running:'运行中',ended:'已结束',stopped:'已终止',failed:'故障停局'}
+export function sessionPanel(state,watching,origin) {
+  const {status,fault,day,pace,human,blindStart,recordingError}=state
+  const running=status==='running'
+  const mode=pace?.paused?'已暂停':pace?.mode==='auto'?'自动演播':'手动步进'
+  const title=fault?.retryable?'故障待重试':gameStatus[status]
+  const detail=day?`第 ${day} 轮 · ${human?'真人共屏':blindStart?'盲猜观战':'导演透视'} · ${mode} ${pace.speed}×`:'可在自由组局开启真实 AI 对局'
+  return `<div class="row status-line"><strong>${title}</strong><small>${detail}</small></div>
+    ${fault?`<p class="danger">${safe(fault.message)}</p>`:''}
+    ${recordingError?`<p class="danger">${safe(recordingError)}</p>`:''}
+    <div class="row live-actions">
+      ${running && fault?.retryable?'<button class="submit" data-do="retry">'+icon('replay')+'断点重试</button>':''}
+      ${running?'<button class="secondary" data-do="resumeLive">'+icon('live')+(watching?'返回直播':'接回直播')+'</button>':''}
+      ${running?'<button class="danger" data-do="terminate">终止本局</button>':'<button class="secondary" data-hall="setup">自由组局 '+icon('next')+'</button>'}
+    </div>${sharePanel(state,origin)}`
+}
+
+export function replayCards(rows) {
+  return rows.map(({game,createdAt,config:c,result,status,frames,audioCount,hasHuman})=>{
+    const id=safe(game),running=status==='running'
+    const time=new Date(createdAt).toLocaleString('zh-CN',{hour12:false})
+    return `<article class="recording">
+      <div class="row"><strong>${time}</strong><small title="${id}">局号 ${id.slice(0,8)}</small>
+        <b class="outcome ${result==='狼人胜'?'danger':''}">${safe(result || gameStatus[status])}</b></div>
+      <p>${c.n} 人 · ${c.wolves} 狼 · ${safe(c.gods.join('、') || '无神职')} · ${c.villagers} 民${c.sheriff?' · 警长':''}${c.focus?' · 对质':''}${hasHuman?' · 含真人':''}</p>
+      <div class="row"><small>${frames.director??frames.public} 幕 · ${audioCount} 段原声</small>
+        ${running?'':`<button data-watch="director" data-game="${id}">${icon('view')}全知回放</button>`}
+        <button data-watch="public" data-game="${id}">${icon('auto')}公开回放</button>
+        <button data-remove="${id}" class="danger" ${running?'disabled':''}>删除</button></div></article>`
+  }).join('') || empty('尚无真实录像，开局后自动归档。')
+}

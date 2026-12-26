@@ -888,3 +888,45 @@ kbd {font:600 .2rem/1.73 var(--sans);color:var(--gold)}
 @media (prefers-reduced-motion:reduce) {
   #surface,.speech-roll,.speech-roll *,#below,#below.fold *,#sheet *,#sheet *:before,.ending #report *,#popover,details::details-content {animation:none!important;transition:none!important}
 }
+
+/* 联机演播台沿用大厅的金线、刻印和矿石玻璃。投屏区不显示凭证原文。 */
+.hall:has(#tab-live) .tabs {width:12.75rem;gap:.14rem}
+#sheet.hall:has(#tab-live):is(.setup,.live) {max-height:min(8.85rem,calc(100% - 1.1rem))}
+#sheet .broadcast {margin-top:.14rem;padding-top:.12rem;border-top:1px solid var(--line);gap:.16rem}
+.broadcast small {margin-left:auto}
+.secondary,.targets button,.invitation button,.recording button {border:1px solid var(--line);border-radius:.07rem;
+  color:var(--gold);background:linear-gradient(115deg,#eac68412,#c7934608);padding:.06rem .15rem;font:600 .22rem/1.36 var(--sans)}
+#script.fault {color:#fff6dc;background:#912b1f;border-color:#ffb582}
+#sheet .danger,#sheet .share-seat :is(b,small) {color:var(--red)}
+#sheet.live .diagnosis h3 {margin:.12rem .1rem}
+.diagnosis .secondary,.status-line small,.invitation div,.recording small:first-child {margin-left:auto}
+#lamps {display:grid;grid-template-columns:1.14fr repeat(4,1fr);gap:.1rem;margin:.03rem 0 .05rem}
+.lamp {display:grid;gap:.04rem;padding:.12rem .16rem;font-size:.215rem;line-height:1.3;
+  background:linear-gradient(108deg,#76d3cc13,#30716c08);box-shadow:inset 0 .012rem #9ee2df3d}
+.lamp i {display:inline-block;vertical-align:.025rem;margin-right:.12rem;border-radius:50%;width:.115rem;height:.115rem;
+  background:currentColor;color:var(--jade);box-shadow:0 0 .12rem currentColor}
+.lamp span {color:var(--jade);font-size:.2rem}
+.lamp.dim :is(i,span) {color:var(--red)}
+#sheet .lamp small {font-size:.19rem}
+.broadcast-desk {display:grid;grid-template-columns: .94fr 1.06fr;gap:.42rem}
+#sheet.live .broadcast-desk h3 {margin:.12rem 0;min-height:.48rem}
+.broadcast-desk h3 button {font:500 .21rem var(--sans);margin-left:.14rem}
+.status-line {justify-content:space-between}
+.status-line strong {color:var(--jade)}
+.live-actions {margin:.13rem 0 .17rem}
+.live-actions .danger {margin-left:auto;font-size:.22rem}
+.targets {display:flex;align-items:center;gap:.08rem;flex-wrap:wrap}
+.targets button {font:500 .19rem var(--sans);padding-inline:.12rem;color:var(--muted)}
+.targets [aria-pressed=true] {color:var(--gold);border-color:#edc98b99;background:#e8b05724}
+.invitation {padding:.13rem .03rem;gap:.1rem;border-top:1px solid var(--line);margin-top:.09rem}
+.invitation div {display:grid;gap:.045rem;margin:0 auto 0 0}
+.invitation b {font:700 .25rem var(--song)}
+#sheet.invite {inset:50% auto auto 50%;width:10.5rem;translate:-50% -50%}
+.invite .sheet-title {margin-bottom:.16rem}
+#archive {overflow:auto;overscroll-behavior:contain;max-height:4.72rem;scrollbar-gutter:stable;padding-right:.07rem}
+.recording {padding:.12rem .18rem;margin-bottom:.12rem;border-radius:.06rem;
+  background:radial-gradient(ellipse at top right,#cf9c5021,transparent 72%),#24525c33;box-shadow:inset 0 0 0 1px #ebcc8d24}
+.recording .outcome {margin-left:auto;font:700 .22rem var(--song);color:var(--jade);letter-spacing:.016rem}
+#sheet .recording p {font-size:.21rem;margin:.04rem 0 .08rem}
+.recording .row:last-child small {margin:0 auto 0 0}
+.recording button {padding:.06rem .1rem;font-size:.2rem}

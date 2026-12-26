@@ -1,4 +1,5 @@
 import http from 'node:http'
+import { networkInterfaces } from 'node:os'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { channel } from 'node:diagnostics_channel'
 import { open, realpath } from 'node:fs/promises'
@@ -47,6 +48,15 @@ function local(req, url) {
 
 function restricted(url) {
   return ['s', 'stream', 'seat', 'public', 'view'].some(k => url.searchParams.has(k))
+}
+
+function lanOrigins(req, url) {
+  const address = req.socket.server?.address()
+  if ((address?.address ?? process.env.HOST) !== '0.0.0.0') return []
+  const port = address?.port || url.port || 80
+  return [...new Set(Object.values(networkInterfaces()).flat()
+    .filter(item => !item.internal && item.family === 'IPv4')
+    .map(item => 'http://' + item.address + ':' + port))]
 }
 
 async function serveFile(req, res, path, range = false) {
@@ -259,10 +269,10 @@ export function createApp(options = {}) {
       }
       if (!get && !headers['x-admin-token'] && headers.origin !== url.origin) error(403, '仅接受同源管理指令')
       if (path === '/api/session' && get) return send(res, 200, { admin: true, status: active?.status || 'idle' })
-      if (path === '/api/state' && get) return send(res, 200, state())
+      if (path === '/api/state' && get) return send(res, 200, { ...state(), lanOrigins: lanOrigins(req, url) })
       if (path === '/api/health' && get) {
         const [providers, voice] = await Promise.all([probe({ activeProbe: query.get('active') === '1' }), tts.health()])
-        return send(res, 200, { cli: providers, tts: { model: 'Ming-3.0', ...voice },
+        return send(res, 200, { cli: providers, tts: { model: 'Ming-3.0', ...voice }, lanOrigins: lanOrigins(req, url),
           active: active ? { game: active.engine.game, status: active.status } : null })
       }
       if (post && ['/api/games','/api/director/control','/api/takeover'].includes(path)) {
@@ -361,7 +371,10 @@ if (import.meta.main) {
   const server = createServer()
   const host = process.env.HOST || '127.0.0.1'
   const port = Number(process.env.PORT || 3900)
-  server.listen(port, host, () => console.log('裁判已启动 http://' + host + ':' + server.address().port))
+  server.listen(port, host, () => {
+    console.log('裁判已启动 http://' + host + ':' + server.address().port)
+    if (process.env.WEREWOLF_TTS_DISABLED !== '1') speech.health().catch(() => {})
+  })
   let stopping = false
   async function shutdown() {
     if (stopping) return
