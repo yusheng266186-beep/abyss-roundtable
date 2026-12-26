@@ -22,7 +22,7 @@ withPage(async page=>{
       }
     }).observe(document,{childList:true,subtree:true})
     const gl=WebGL2RenderingContext.prototype
-    const {bindTexture,texImage2D,drawArrays,clear,uniform1f,uniform4f,getUniformLocation}=gl
+    const {bindTexture,texImage2D,drawArrays,clear,uniform1f,uniform2f,uniform4f,getUniformLocation}=gl
     const keys=new WeakMap(),state={}
     window.seenPoses=new Set()
     window.decoded=new Set()
@@ -34,6 +34,10 @@ withPage(async page=>{
     gl.uniform1f=function(loc,value) {
       state[keys.get(loc)]=value
       return uniform1f.call(this,loc,value)
+    }
+    gl.uniform2f=function(loc,x,y) {
+      state[keys.get(loc)]=[x,y]
+      return uniform2f.call(this,loc,x,y)
     }
     gl.uniform4f=function(loc,...args) {
       state[keys.get(loc)]=args
@@ -128,6 +132,11 @@ withPage(async page=>{
   const hidden=async()=>{
     assert.deepEqual(await layers(),[])
     assert.deepEqual(await page.evaluate(()=>window.drawn.filter(name=>/^pose-(wolf|seer|witch|guard)$/.test(name))),[])
+    if (await effect()==='night') {
+      const camera=await page.evaluate(()=>window.camera)
+      assert.deepEqual([camera.zoom,camera.pan,camera.shake,camera.flash,camera.shade,camera.blade,camera.shock,
+        camera.energy,camera.gun,camera.finale],[1,0,[0,0],0,0,0,-1,0,[0,0],0])
+    }
     assert.equal(await button.getAttribute('aria-checked'),'false')
     assert.equal(await button.getAttribute('aria-disabled'),'true')
     assert.ok(await button.getAttribute('title'))
@@ -731,6 +740,13 @@ withPage(async page=>{
       assert.equal(await el('.role').count(),f.config.n)
       assert.match(await txt('#report'),/逐夜行动与实际死因/)
       assert.equal(await txt('.declaration h2'),f.result)
+      assert.deepEqual(await layers(),[])
+      if (f.result==='狼人胜') {
+        const pack=Object.values(f.roles).filter(role=>role==='狼人')
+        await page.waitForFunction(n=>window.drawn.filter(name=>name==='wolf').length===n,pack.length)
+        assert.ok(await el('.role').evaluateAll(list=>list.every(node=>Number(getComputedStyle(node).opacity)>.99)))
+        assert.deepEqual(await layers(),pack.map(()=>'wolf'))
+      }
     }
   }
   assert.deepEqual(await page.evaluate(()=>[...window.seenPoses].sort()),
@@ -739,6 +755,7 @@ withPage(async page=>{
   assert.ok(pans.some(x=>x<-.4) && pans.some(x=>x>.4) && pans.every(x=>Math.abs(x)<=.72))
   console.log('通过  清单全部解码、九种姿态实际绘制、双侧席位声像')
   console.log('通过  六种倒影实际绘制、双狼同幕、八种背影、盲猜与真人共屏/私屏零身份纹理绘制')
+  console.log('通过  公开夜幕与真人私屏无震屏、闪帧、染色及行动定位，狼人胜全席翻牌后绘制狼群')
   console.log('通过  '+seen.length+' 个场景逐一点击、语音翻句、静音、改票、真人点选与三次纠错、三种终局')
   await page.waitForFunction(()=>Number(getComputedStyle(document.querySelector('#report')).opacity)>.95)
   await control('restart')

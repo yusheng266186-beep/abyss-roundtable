@@ -8,6 +8,7 @@ import {layout} from './stage.js'
 import {icon,bottles,astrolabe,corners} from './icons.js'
 import {constellationGraph} from './charts.js'
 import {soundStage,flipTime} from './sfx.js'
+import {minimum} from './cues.js'
 import {safe,changes,profile,journal,watermark,logPanel,hall,hallTabs,setupPanel,balance,validText,report,ceremony,finalDelay} from './panels.js'
 
 const $=selector=>document.querySelector(selector)
@@ -109,7 +110,7 @@ function caption(box,eyebrow,text,detail='') {
 function publicLine(text,index=0) {
   const eyebrow=view.phase==='night' && view.speaker?'仅导演':view.speaker?'公开':'公告'
   caption($('#surface'),eyebrow,text)
-  lake.cue(index)
+  lake.cue(index,text,reading()/1000)
   const current=Math.max(0,index)
   for (const [i,b] of [...dots.children].entries()) b.setAttribute('aria-current',i===current)
   if (dots.scrollWidth>dots.clientWidth) dots.children[current]?.scrollIntoView({block:'nearest',inline:'center'})
@@ -187,13 +188,22 @@ function schedule(ms) {
   },ms)
 }
 function reading() {
-  const min={night:3300,plot:4700,shot:3450,reveal:4300,waiting:2380,duel:3850,dawn:3750,exile:3350}
-  return Math.max(min[view.fx] || 3250,(parts[part]?.length || 0)*205+810,Math.min(6500,(view.quote?.length || 0)*168))
+  return Math.max(minimum[view.phase==='pk'?'duel':view.fx] || 3250,(parts[part]?.length || 0)*205+810,Math.min(6500,(view.quote?.length || 0)*168))
+}
+// 翻牌、亮票和帷幕与本幕共用倍速，控制条及抽屉的动画始终按实时运行。
+function syncAnimations() {
+  for (const anim of stage.getAnimations({subtree:true})) {
+    if (anim.effect.target.closest('#seats,#scores,#report,#curtain') || anim.animationName==='float-in' && anim.effect.target.matches('#surface,#summary'))
+      anim.updatePlaybackRate(speed)
+  }
 }
 function changeSpeed(value) {
   if (speed===value) return
   const left=due?Math.max(1,(due-performance.now())*speed):0
   speed=value
+  const age=lake.changeRate(speed)
+  syncAnimations()
+  if (!paused && !panel) sound.play(view,speed,age)
   voice.playbackRate=speed
   if (left) schedule(left)
   sound.touch()
@@ -258,7 +268,9 @@ voice.addEventListener('playing',()=>{
   cancelAnimationFrame(voiceFrame)
   followVoice()
 })
-voice.addEventListener('ended',()=>{if (auto) schedule(760)})
+voice.addEventListener('ended',()=>{
+  if (auto) schedule(Math.max(760,(minimum[view.phase==='pk'?'duel':view.fx] || 0)-lake.age*1000))
+})
 $('#surface').onclick=()=>{if (!panel) invoke('replay')}
 dots.onclick=e=>{
   e.stopPropagation()
@@ -384,6 +396,7 @@ function visual(f,reset=false) {
     }
     for (const a of $('#report').getAnimations()) a.startTime=document.timeline.currentTime
   }
+  if (speed!==1) syncAnimations()
 }
 function render(next,speak=false,reset=false) {
   stop()
@@ -407,7 +420,7 @@ function render(next,speak=false,reset=false) {
   part=f.still && f.audio?-1:0
   dots.innerHTML=parts.length>1?parts.map((_,i)=>'<button data-part="'+i+'" aria-label="回看第 '+(i+1)+' 句"></button>').join(''):''
   publicLine(f.still || f.cues?.[0]?.[1] || parts[0],part)
-  if (!scrubbing) sound.play(f)
+  if (!scrubbing) sound.play(f,speed,lake.age)
   if (f.audio) {
     prepareVoice(f.audio)
     if (speak) playVoice()
@@ -440,7 +453,7 @@ function jump(index,speak=true) {
   auto=false
   director=highlight(index)
   privateSeat=!!director.frame.seat
-  render(director.frame,speak,!god || privateSeat)
+  render(director.frame,speak,true)
   if (!privateSeat && !god && frame.observer?.fx) notice('学生盲猜已隐藏夜行，隔离观演可切换上帝透视')
 }
 

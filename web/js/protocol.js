@@ -13,7 +13,8 @@
 
 // v 与 version 均为 2。fx 是本幕演出名，动作只消费快照，不反写裁判。
 // 公开：speech/duel + links[{from,to,tone:'red'|'gold',cue?}]，waiting + voters，
-// reveal + ballots（含 changes），dawn/exile + gone，shot + shot，badge/transfer/tear
+// run/stay + candidates（stay 另含 stage），reveal + ballots（含 changes），
+// dawn/exile + gone，shot + shot，badge/transfer/tear
 // + source/target，finale + result/roles/recap。history 的 gone、shot 标记公开出局。
 // 私密：仅 observer 可带 fx=plot/knife/guard/inspect/save/poison/clash、source、target、
 // pack、inspectResult、clash、identities、potions、thoughts。共屏按整夜单幕投影。
@@ -141,7 +142,7 @@ export function mutual(alive,answers) {
 const publicEvents = {
   speak:'speech',last:'speech',campaign:'speech',pk:'speech',focus:'duel',
   waiting:'waiting',reveal:'reveal',dawn:'dawn',exile:'exile',shot:'shot',
-  badge:'badge',end:'finale'
+  run:'run',stay:'stay',badge:'badge',end:'finale'
 }
 // 首夜与放逐的直接死者留遗言，枪下死者不再发言。
 export const hasLastWords=(phase,day)=>phase==='exile' || (phase==='dawn' && day===1)
@@ -166,6 +167,8 @@ export function project(frame,god=false,privateSeat=false) {
     if (fx) pub.fx=fx
     if (fx==='speech' || fx==='duel') fields.push('speaker','pair','audio','cues','still','links')
     if (phase==='waiting') fields.push('kind','voters')
+    if (phase==='run' || phase==='stay') fields.push('candidates')
+    if (phase==='stay') fields.push('stage')
     if (phase==='reveal') fields.push('kind')
     if (phase==='dawn' || phase==='exile' || phase==='shot') fields.push('gone','shot')
     if (phase==='badge' || phase==='transfer') fields.push('source','target')
@@ -178,7 +181,7 @@ export function project(frame,god=false,privateSeat=false) {
   for (const key of fields) if (key in frame) pub[key]=frame[key]
   if (seat) return privateSeat?{...pub,seat}:pub
   if (!god || !observer || frame.human || privateSeat) return pub
-  if (phase==='waiting') {
+  if (phase==='waiting' || phase==='run' || phase==='stay') {
     const {identities,thoughts,potions}=observer
     return {...pub,identities,thoughts,potions}
   }
@@ -330,14 +333,14 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
     const candidates=s.order.filter(id=>run[id].action==='参选')
     const line=candidates.length?numbers(candidates)+'参选。':'无人参选。'
     publish('报名',line)
-    yield frame('run',prefix()+' · 警长竞选',line)
+    yield frame('run',prefix()+' · 警长竞选',line,{candidates})
     yield* speak('campaign',candidates)
     if (candidates.length) {
       const stay=yield* ask('stay',candidates)
       s.stage=candidates.filter(id=>stay[id].action==='留选')
       const list=s.stage.length?numbers(s.stage)+'留选。':'全部退水。'
       publish('退水',list)
-      yield frame('stay',prefix()+' · 退水',list)
+      yield frame('stay',prefix()+' · 退水',list,{candidates,stage:s.stage})
       const leaders=s.stage.length>1?yield* vote('elect'):s.stage
       s.badge=leaders.length===1?leaders[0]:0
       ballots=[]
@@ -431,6 +434,7 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
       const clash=!!save && save===s.guard && action==='救'
       const fx=action==='救'?(clash?'clash':'save'):action==='毒'?'poison':kind==='check'?'inspect':kind
       yield nightFrame({title:prefix()+' · '+role,line:line+'。',speaker:id,source:id,target,clash,
+        ...(clash?{guardian:active('守卫')}:{}),
         fx:target?fx:'pass',inspectResult:kind==='check' && target?(roles[target]==='狼人'?'查杀':'金水'):undefined})
     }
     const deaths=dawn(s.alive,{knife:s.knife,guard:s.guard,save,poison})

@@ -7,7 +7,10 @@ import {simulations,story,annotate} from '../js/sim-scenarios.js'
 import {timeline,audit} from '../js/debug-studio.js'
 import {readFileSync} from 'node:fs'
 import {poseFor,cameraGoal,layout,viewport,spriteBounds} from '../js/stage.js'
-import {soundStage,seatPan} from '../js/sfx.js'
+import {minimum,beat,cadence,feedback} from '../js/cues.js'
+import {reflections,animateSpirit} from '../js/salt-lake-gl.js'
+import {paintLake} from '../js/lake-fx.js'
+import {soundStage,seatPan,flipTime} from '../js/sfx.js'
 import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,ACTIONS,match} from '../js/protocol.js'
 import {locks} from '../js/controls.js'
 import {Director,scenes,examples,highlight,startCustom} from '../js/mock-director.js'
@@ -714,4 +717,193 @@ test('盲猜和真人开局不泄露心声、倒影或夜行，选座优先于�
   delete publicOnly.observer
   assert.match(locks(publicOnly,false).view,/公开观战流/)
   assert.match(locks(publicOnly,false).reflection,/未获身份倒影权限/)
+})
+
+const art=Object.fromEntries(JSON.parse(readFileSync(new URL('../assets/art/manifest.json',import.meta.url)))
+  .map(entry=>[entry.file.split('.')[0],entry]))
+const spiritsFor=f=>reflections(f,layout(f.config.n),art,1920)
+const shotAt=(f,age)=>feedback(f,age,layout(f.config.n),1920)
+
+test('报名和留选整组定案后按轮序公开，暗选中禁止候选席与退水信息外流',()=>{
+  const {frames}=new Director('extra')
+  const run=frames.find(f=>f.phase==='run'),stay=frames.find(f=>f.phase==='stay')
+  assert.deepEqual(run.candidates,[1,2,5])
+  assert.deepEqual(stay.candidates,run.candidates)
+  assert.deepEqual(stay.stage,[1,2])
+  for (const f of [run,stay]) {
+    const dirty={...f,locked:[2],source:1,target:5,guardian:3,observer:{...f.observer,fx:'knife',stage:[5],target:2}}
+    for (const g of [false,true]) {
+      const pub=project(dirty,g)
+      assert.equal(pub.fx,f.phase)
+      assert.deepEqual(pub.candidates,[1,2,5])
+      assert.deepEqual(pub.stage,f.phase==='stay'?[1,2]:undefined)
+      for (const key of ['source','target','guardian','locked','pack']) assert.ok(!(key in pub))
+      assert.deepEqual(spiritsFor(pub),[])
+    }
+    const pending={...dirty,phase:'turn',stage:[1],human:1,seat:{id:1}}
+    for (const own of [true,false]) {
+      const view=project(pending,true,own)
+      assert.ok(!view.stage && !view.candidates && !view.fx)
+    }
+  }
+})
+
+test('演播保护时长、字符重音与标点停顿',()=>{
+  assert.deepEqual(minimum,{
+    knife:4100,inspect:4300,save:4000,poison:4000,guard:3800,clash:4400,shot:4200,
+    reveal:4600,badge:3800,transfer:3900,tear:3900,duel:4000,plot:4500,dawn:4000,
+    exile:3900,night:3500,waiting:2600
+  })
+  const energy=cadence('对，错',3)
+  assert.ok(energy(.47)>0 && energy(2.61)>0 && energy(.47)!==energy(2.61))
+  assert.equal(energy(1.5),0)
+  assert.equal(energy(3.1),0)
+})
+
+test('六次冲击按幕龄采样，闪帧限于 120 毫秒，空刀与无正票不命中',()=>{
+  for (const [index,at] of [[2,.68],[4,1.10],[6,1.18],[15,.48],[17,.95],[21,.5]]) {
+    const f=project(highlight(index).frame,true)
+    const hit=shotAt(f,at)
+    assert.equal(hit.flash,1)
+    assert.ok(hit.shade>=.2 && hit.shade<=.45)
+    assert.ok(Math.hypot(...hit.shake)>5)
+    assert.ok(shotAt(f,at+.06).flash>.49)
+    assert.equal(shotAt(f,at+.121).flash,0)
+    assert.deepEqual(shotAt(f,at+.43).shake,[0,0])
+    assert.deepEqual(shotAt(f,at-.01).shake,[0,0])
+    assert.deepEqual(shotAt(f,at),hit)
+  }
+  const skip={...project(highlight(2).frame,true),target:undefined}
+  assert.equal(shotAt(skip,.68).flash,0)
+  assert.ok(spiritsFor(skip).every(l=>!l.action))
+  const none={...project(highlight(17).frame),ballots:[{leaders:[]}]}
+  assert.equal(shotAt(none,.95).flash,0)
+  assert.equal(shotAt(project(highlight(5).frame,true),1.18).flash,0)
+})
+
+test('方向、位移、回落、奶穿双影碎盾与最后一席翻牌后的狼群',()=>{
+  for (const [index,at] of [[2,.65],[3,.68],[4,1.05],[5,1.1],[7,.76],[8,.73],[21,.42]]) {
+    const f=project(highlight(index).frame,true)
+    const layers=spiritsFor(f)
+    const l=layers.find(l=>l.id===f.reflectionSeat)
+    const sample=age=>({...animateSpirit(l,age,1920)})
+    const start=sample(0),hit=sample(at),rest=sample(2.81)
+    assert.equal(l.mirror,Number(l.target<l.origin))
+    assert.ok(hit.w>start.w && hit.y<start.y)
+    assert.ok((hit.cx-start.cx)*(l.target-l.origin)>0)
+    assert.equal(rest.w,start.w)
+    assert.equal(rest.cx,start.cx)
+    assert.deepEqual(sample(at),hit)
+    if (index===2) assert.equal(hit.w,start.w*1.34)
+    if (index===5) assert.equal(hit.w,start.w*1.28)
+    if (index===4) {
+      const shield=layers.find(l=>l.asset==='guard')
+      assert.equal(shield.id,f.guardian)
+      assert.equal(animateSpirit(shield,1.05,1920).alpha,1)
+      assert.equal(animateSpirit(shield,1.4,1920).alpha,0)
+    }
+  }
+  const end=project(new Director('full').frames.at(-1))
+  const win={...end,result:'狼人胜'}
+  const wolves=spiritsFor(win)
+  assert.deepEqual(wolves.map(l=>l.id),end.finale.order.filter(id=>end.roles[id]==='狼人'))
+  assert.equal(wolves.length,4)
+  for (const l of wolves) {
+    assert.equal(animateSpirit(l,flipTime(11)+.61,1920).alpha,0)
+    assert.equal(animateSpirit(l,flipTime(11)+2,1920).alpha,1)
+  }
+  for (const f of [{...win,phase:'night'},{...win,roles:{}},end,project(highlight(26).frame)]) assert.deepEqual(spiritsFor(f),[])
+})
+
+test('所有技能伪装为夜幕，盲猜、真人共屏与本席私屏均不产生虚影、染色、镜头或额外粒子',t=>{
+  // 记录实际绘制指令，覆盖透视字段误放顶层的情况。私屏按钮选择反馈不参与技能。
+  const gradient={addColorStop(){}}
+  globalThis.document={createElement:()=>({getContext:()=>({createRadialGradient:()=>gradient,fillRect(){}})})}
+  t.after(()=>{delete globalThis.document})
+  const night=highlight(0).frame
+  function draw(f) {
+    const calls=[]
+    const c={canvas:{width:1920,height:1080},createLinearGradient:()=>gradient}
+    for (const name of ['resetTransform','clearRect','setTransform','fillRect','drawImage','beginPath','moveTo','lineTo','stroke','ellipse'])
+      c[name]=(...args)=>calls.push([name,c.globalAlpha,...args])
+    const v={...viewport(1920,1080),zoom:1,pan:0,time:9,age:.71,night:1,closing:0,finale:0,
+      departures:[],layers:spiritsFor(f),...shotAt(f,.71)}
+    paintLake(c,f,v,layout(f.config.n),{legal:[]})
+    return calls
+  }
+  const expected=draw(project(night))
+  for (const fx of [...Object.keys(minimum),'run','stay','speech','finale']) {
+    const spy={fx,role:'狼人',speaker:3,source:3,target:5,guardian:4,reflectionSeat:3,reflectionRole:'狼人',
+      shot:[3,5],pack:[3,7],inspectResult:'查杀',clash:true,links:[{from:3,to:5}],candidates:[3],stage:[3],
+      voters:[3],gone:[5],pair:[3,5],result:'狼人胜',finale:{order:ids(7)},roles:night.observer.identities,
+      shake:[4,5],flash:1,shade:.4,layers:['wolf'],audio:'私密'}
+    const raw={...night,...spy,observer:spy},human={...raw,human:2,seat:{id:2,role:'守卫'}}
+    for (const view of [project(raw),project(human,true),project(human,true,true),project({...raw,human:1},true),project(raw,true,true)]) {
+      assert.equal(view.fx,'night')
+      assert.deepEqual(spiritsFor(view),[])
+      for (const key of Object.keys(spy)) if (!['fx','reflectionRole','reflectionSeat'].includes(key)) assert.ok(!(key in view),key)
+      for (const time of Object.values(beat)) {
+        const {shade,flash,shock,shake,focus}=shotAt(view,time)
+        assert.deepEqual([shade,flash,shock,shake,focus],[0,0,-1,[0,0],960])
+      }
+      assert.deepEqual(draw(view),expected)
+    }
+  }
+})
+
+test('音效按席位和倍速调度，撤权后切断旧声道，三种非导演夜幕只播放同一段居中环境声',t=>{
+  const starts=[],pans=[],cuts=[]
+  function param() {
+    return {setTargetAtTime(){},setValueAtTime(){},linearRampToValueAtTime(){},exponentialRampToValueAtTime(){}}
+  }
+  function node() {
+    return {gain:param(),frequency:param(),pan:param(),playbackRate:param(),Q:param(),connect:n=>n,
+      start:at=>starts.push(at),stop(){},disconnect:()=>cuts.push(true)}
+  }
+  globalThis.window=globalThis
+  globalThis.AudioContext=class {
+    currentTime=0
+    sampleRate=80
+    createBuffer(){return {getChannelData:()=>new Float32Array(240)}}
+    createGain=node
+    createBiquadFilter=node
+    createMediaElementSource=node
+    createDynamicsCompressor=node
+    createAnalyser=node
+    createOscillator=node
+    createBufferSource=node
+    createStereoPanner() {
+      const p=node()
+      pans.push(p.pan)
+      return p
+    }
+  }
+  t.after(()=>{delete globalThis.AudioContext;delete globalThis.window})
+  const sound=soundStage({muted:false})
+  sound.unlock()
+  function play(f,speed=1,age=0) {
+    starts.length=pans.length=cuts.length=0
+    sound.play(f,speed,age)
+    return {times:[...starts],pan:pans.map(p=>p.value)}
+  }
+  const night=play(project(highlight(0).frame))
+  assert.deepEqual(night.pan,[0])
+  for (const [index,onset] of [[2,.65],[4,1.05],[5,1.15],[6,1.15],[15,.48],[17,.85],[21,.32]]) {
+    const raw=highlight(index).frame,f=project(raw,true)
+    for (const rate of [.5,1,2]) {
+      const {times,pan}=play(f,rate)
+      assert.ok(times.includes(onset/rate),f.fx)
+      assert.ok(pan.includes(seatPan(f.config.n,f.shot?.[1] || f.target || f.source || f.ballots.at(-1).leaders[0])))
+      assert.ok(play(f,rate,.2).times.includes((onset-.2)/rate))
+    }
+    if (f.phase==='night') {
+      const human={...raw,human:1,seat:{id:1,role:'狼人'}}
+      for (const view of [project(raw),project(human,true),project(human,true,true)]) {
+        assert.deepEqual(play(view),night)
+        assert.equal(cuts.length,1)
+      }
+    }
+  }
+  sound.muteEffects(true)
+  assert.deepEqual(play(project(highlight(6).frame,true)),{times:[],pan:[]})
 })

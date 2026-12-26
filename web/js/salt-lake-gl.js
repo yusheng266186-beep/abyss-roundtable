@@ -1,36 +1,75 @@
+import {beat,clamp,ease,feedback,cadence} from './cues.js'
+import {flipTime} from './sfx.js'
 import {paintLake} from './lake-fx.js'
 import {layout,viewport,idlePose,poseFor,cameraGoal,baseHeight,raisedHeight,spriteBounds} from './stage.js'
 
 // 人物与镜像共用沿岸的高分辨率透明纹理，原点在靴底。
 const BAND=288
+const cores={hunter:[.917,.84],seer:[.69,.39],guard:[.68,.39]}
 const spirits={
   狼人:['wolf',[1,.04,.02]],预言家:['seer',[.44,.85,1]],
   女巫:['witch',[.38,.83,.72]],猎人:['hunter',[1,.56,.18]],
   守卫:['guard',[.38,.72,1]],平民:['villager',[1,.88,.65]]
 }
-function reflections(f,xs,art,W) {
-  if (!f.reflectionRole) return []
-  const [asset,color]=spirits[f.reflectionRole]
-  const {width,height,anchorX:anchor}=art[asset]
-  const dose=f.fx==='save' || f.fx==='clash'?1:f.fx==='poison'?-1:0
-  const hue=dose>0?[.47,1,.73]:dose<0?[.74,.33,.98]:color
-  const glow='#'+hue.map(c=>Math.round(c*255).toString(16).padStart(2,'0')).join('')
-  const pack=f.fx==='plot' || f.fx==='knife'
-  const actors=pack && f.pack?.length?f.pack:[f.reflectionSeat]
-  return actors.map(id=>{
-    const origin=xs[id-1], secondary=id!==f.reflectionSeat
-    const w=secondary?395:asset==='wolf'?733:699
-    const h=w*height/width
-    // 两端向画内留出主体空间，中部烟尾朝远离字幕的一侧消散。
-    const mirror=Number(origin<420 || (origin>W/2 && origin<W-420))
-    const margin=w*(1-anchor)
-    const center=Math.min(W-margin,Math.max(margin,origin))
-    return {id,asset,anchor,hue,glow,dose,mirror,w,h,x:center-w*(mirror?1-anchor:anchor),
-      y:secondary?34:8,age:0,alpha:0,goal:secondary?.74:1}
+// 水底虚影只取获准的行动席。终局只读完整翻开的公开身份，忽略局中推演表。
+export function reflections(f,xs,art,W) {
+  const finale=f.phase==='end' && f.result==='狼人胜' && f.finale?.order.length===xs.length &&
+    f.finale.order.every(id=>f.roles?.[id])
+  if (!finale && !f.reflectionRole) return []
+  const {fx}=f
+  const pack=fx==='plot' || fx==='knife'
+  const actors=finale?f.finale.order.filter(id=>f.roles[id]==='狼人'):
+    pack && f.pack?.length?[...f.pack]:[f.reflectionSeat]
+  if (fx==='clash' && f.guardian) actors.unshift(f.guardian)
+  return actors.map((id,i)=>{
+    const role=finale?'狼人':fx==='clash' && id===f.guardian?'守卫':f.reflectionRole
+    const [asset,color]=spirits[role]
+    const {width,height,anchorX:anchor}=art[asset]
+    const dose=asset!=='witch'?0:fx==='save' || fx==='clash'?1:fx==='poison'?-1:0
+    const hue=dose>0?[.47,1,.73]:dose<0?[.74,.33,.98]:color
+    const glow='#'+hue.map(c=>Math.round(c*255).toString(16).padStart(2,'0')).join('')
+    const origin=xs[id-1],secondary=pack && id!==f.reflectionSeat
+    const target=xs[(f.shot?.[1] || f.target)-1]
+    const action=!secondary && target && ['knife','inspect','save','poison','guard','clash','shot'].includes(fx)?fx:null
+    const mirror=Number(action && target!==origin?target<origin:
+      finale?origin>W/2:origin<420 || (origin>W/2 && origin<W-420))
+    const width0=finale?Math.min(924,W*2/actors.length):secondary?395:asset==='wolf'?733:699
+    const delay=finale?flipTime(xs.length-1)+.62+i*.1:0
+    return {id,asset,anchor,core:cores[asset] || [anchor,.56],hue,glow,dose,mirror,origin,target,action,secondary,finale,delay,width0,
+      ratio:height/width,opacity:secondary?.74:1,evil:f.inspectResult==='查杀'}
   })
 }
-const clamp=x=>Math.min(1,Math.max(0,x))
-const ease=x=>clamp(x)**2*(3-2*clamp(x))
+
+const charge={
+  knife:[beat.claw,.34,.42],inspect:[1.1,.28,.1],save:[beat.save,.25,.14],
+  poison:[beat.poison,.32,.31],guard:[beat.guard,.29,.16],clash:[beat.clash,.31,.21],shot:[.42,.24,.09]
+}
+// 每帧从锚点重建，位移、尺寸与角度都不累加。火光与粒子也使用这里算出的核心坐标。
+export function animateSpirit(l,a,W) {
+  const {origin,target,action,secondary,finale,mirror,asset,anchor}=l
+  const age=Math.max(0,a-l.delay)
+  const [at,growth,reach]=charge[action] || [1,0,0]
+  const k=action?ease(age/at)*(1-ease((age-1.2)/1.6)):0
+  const burst=action?k*Math.exp(-(((age-at)/.15)**2)):0
+  const dir=mirror?-1:1
+  const fracture=action==='clash' && asset==='guard'?ease((age-beat.clash)/.32):0
+  const w=l.width0*(1+k*growth+(finale?.14*ease(age/1.8):0)),h=w*l.ratio
+  const margin=w*(1-anchor)*.95
+  const step=action?(target-origin)*reach*k*k:0
+  const core=Math.min(W-margin,Math.max(margin,origin+step))
+  const jolt=action==='shot'?-dir*burst*25:fracture*38*Math.sin(age*141)
+  const x=core-w*(mirror?1-anchor:anchor)+jolt
+  const y=(secondary?34:8)-k*h*.091+(finale?35*(1-ease(age/1.2)):0)
+  let tilt=action==='inspect'?-.14*k:action==='poison'?-.11*k:0
+  if (action==='shot') {
+    // 枪管经过原画高度的 75.5%，轴线向下约 19 度，绕枪身转向岸上胸口。
+    tilt=-(.325+Math.atan2(.755*h+y+110,Math.abs(target-core-jolt)))*ease(a/beat.fire)*(1-ease((a-.6)/1.7))
+  }
+  const alpha=l.opacity*ease(age/(finale?.86:action?.34:.63))*(1-fracture)
+  const hue=action==='inspect' && age>=beat.inspect?(l.evil?spirits.狼人[1]:[1,.8,.36]):l.hue
+  Object.assign(l,{age,x,y,w,h,tilt,alpha,power:k,burst,fracture,light:hue,cx:core+jolt,cy:y+h*(asset==='seer'?.39:.56)})
+  return l
+}
 
 const vertex=`#version 300 es
 uniform vec4 bounds;
@@ -83,7 +122,9 @@ in vec2 uv;
 out vec4 pixel;
 uniform sampler2D plate,shore,noiseMap;
 uniform float time,night,pk,shot,age,blade,dawn,finale,closing,energy;
-uniform vec2 gun,size,cover;
+uniform vec2 gun,size,cover,shake;
+uniform float focus,shade,flash,shock,voiceX;
+uniform vec3 tint;
 uniform float horizon,zoom,pan,band;
 float sat(float a){return clamp(a,0.,1.);}
 float ring(vec2 d,float age,float speed) {
@@ -91,7 +132,7 @@ float ring(vec2 d,float age,float speed) {
   return sin(diff*.155)*exp(-abs(diff)*.038)*sat(1.-age*.43);
 }
 void main(){
-  vec2 screen=vec2(uv.x,1.-uv.y)*size;
+  vec2 screen=vec2(uv.x,1.-uv.y)*size-shake;
   vec2 pivot=vec2(size.x*.5,horizon);
   vec2 p=pivot+(screen-pivot-vec2(pan,0.))/zoom;
   float z=p.y-horizon, t=time;
@@ -125,9 +166,20 @@ void main(){
     vec3 m=texture(noiseMap,wind*vec2(.32,.29)+vec2(t*.008,-t*.031)).rgb;
     wave=(n.r-.5)*2.4+(m.g-.5)*1.55+(n.b-.5)*.35;
     wave*=sat(.08+z*.027)*(1.5+night*.7);
-    if(shot>.49 && shot<2.82) hit=ring(vec2(p.x-gun.y,z*2.7),shot-.49,582.);
-    if(blade>0. && age>.55 && age<2.8){
-      hit+=ring(vec2(p.x-blade,z*2.),age-.55,275.);
+    if(shock>=0.) hit=ring(vec2(p.x-focus,z*2.15),shock,814.);
+    if(shot>.5 && shot<2.82) hit+=ring(vec2(p.x-gun.y,z*2.7),shot-.50,582.);
+    if(energy>0.) {
+      float d=length(vec2(p.x-voiceX,z*2.8));
+      wave+=sin(d*.143-age*17.)*energy*4.*exp(-d*.005);
+    }
+    if(blade>0. && age<2.8){
+      float swell=exp(-abs(p.x-mix(gun.x,blade,smoothstep(.18,.68,age)))*.0032);
+      swell*=smoothstep(0.,.45,age)*(1.-smoothstep(.72,2.8,age));
+      wave+=swell*(n.r-.5)*25.;
+      hit+=swell*(.36+.5*m.r);
+    }
+    if(blade>0. && age>.68 && age<2.8){
+      hit+=ring(vec2(p.x-blade,z*2.),age-.68,475.);
       float splinter=sat(1.-abs(p.x-blade)/119.)*sat(1.-z/258.)*sat(2.8-age);
       wave+=splinter*(n.b-.5)*22.;
     }
@@ -138,36 +190,67 @@ void main(){
     lake+=vec3(.105,.125,.125)*glint*max(0.,1.-z*.007);
     float salt=texture(noiseMap,p*vec2(.00053,.0062)+vec2(t*.005,-t*.017)).b;
     lake+=vec3(.65,.84,.90)*(salt-.5)*.029*(1.-.65*night);
-    lake+=vec3(.37,.024,.001)*abs(hit);
+    lake+=tint*abs(hit)*.39;
   }
   if(dawn>0.) {
     float halo=exp(-length(vec2((p.x-size.x*.54)*.26,z+78.))*.0045);
     lake+=vec3(.68,.38,.105)*halo*dawn;
   }
   if(finale!=0.){
-    vec2 moon=vec2(p.x-size.x*.775,abs(z)+wave*2.-320.);
-    float halo=exp(-length(moon)*.0035);
+    float t=age;
+    float radius=min(horizon*.33,size.x*.115);
+    float mx=p.x-.5*size.x;
+    float rise=horizon*(.26+.33*closing);
+    vec2 moon=vec2(mx,abs(z)-rise);
+    float distanceToMoon=length(moon);
+    float fog=texture(noiseMap,p*vec2(.000019,.000068)+vec2(t*.0033,-t*.0007)).r;
+    float cloud=texture(noiseMap,p*vec2(.000052,.00025)+vec2(-t*.005,.05)).g;
+    float bank=exp(-abs(z)*.004)*(.38+.44*fog+.18*cloud);
+    float luminosity=dot(lake,vec3(.3,.5,.2));
     vec3 sky;
     if(finale<0.) {
-      sky=lake*vec3(.23,.057,.108)+vec3(.42,.013,.011)*halo;
-      float craters=texture(noiseMap,moon*.00016).r*.31+texture(noiseMap,moon*.0007).g*.17;
-      float limb=1.-smoothstep(28.,95.,length(moon+vec2(-22.,26.)));
-      vec3 disc=vec3(.96,.23,.071)*(.66+.71*limb-craters);
-      sky=mix(sky,disc,1.-smoothstep(83.,85.,length(moon)));
-      sky+=vec3(.13,.017,.01)*exp(-abs(length(moon)-85.)*.12);
-      sky+=vec3(.24,.018,.012)*exp(-abs(z)*.006);
+      float limb=abs(distanceToMoon-radius);
+      float flicker=texture(noiseMap,moon*.00043+vec2(t*.014,0.)).b;
+      float corona=exp(-limb*(.021+.022*flicker))+.64*exp(-limb*.004);
+      sky=lake*vec3(.115,.031,.055)+vec3(.4,.023,.009)*bank;
+      if(z<0.) {
+        float craters=texture(noiseMap,moon*.00018).r*.27+texture(noiseMap,moon*.00067).g*.12;
+        float shadow=smoothstep(.56,1.13,length(moon+vec2(-.16,.16)*radius)/radius);
+        vec3 disc=vec3(.16,.007,.019)+vec3(.92,.117,.035)*shadow*(1.13-craters);
+        sky+=vec3(.58,.026,.014)*corona*(.76+.24*fog);
+        sky=mix(sky,disc,1.-smoothstep(radius-2.,radius,distanceToMoon));
+        sky+=vec3(1.,.29,.071)*exp(-limb*.31)*(.7+flicker);
+        sky+=vec3(.165,.027,.016)*exp(-abs(moon.y)*.049);
+      }else{
+        float ripple=texture(noiseMap,vec2(mx*.000048,z*.0029-t*.064)).g;
+        float path=abs(mx+wave*(5.+z*.042))/(radius*.44+z*.42);
+        float sheen=exp(-path*path*1.8);
+        sky+=vec3(.95,.053,.016)*sheen*(.34+.31*ripple+.15*wave);
+        sky+=vec3(1.,.38,.15)*sheen*smoothstep(.69,.98,ripple+.16*wave);
+        sky+=vec3(.36,.012,.012)*exp(-abs(mx)*.0018)*(.45+.19*wave);
+      }
     }else if(finale==1.){
-      sky=lake*vec3(.96,.865,.755)+vec3(.27,.195,.115)*halo;
-      sky+=vec3(.32,.15,.055)*exp(-abs(z)*.009);
-      float ray=(p.x-size.x*.72)/(p.y+size.y*.52);
-      float shafts=texture(noiseMap,vec2(ray*.28+t*.0009,.04)).r;
-      float gaps=texture(noiseMap,vec2(ray*.075+t*.0007,.07)).g;
-      sky+=vec3(1.,.75,.33)*pow(shafts*gaps,2.)*.27*(1.-smoothstep(-25.,110.,z));
+      float ray=(p.x-size.x*.81)/(p.y+size.y*.50);
+      float shafts=texture(noiseMap,vec2(ray*.049+t*.0009,.04)).r;
+      float gaps=texture(noiseMap,vec2(ray*.17+t*.001,.07)).g;
+      float rays=smoothstep(.31,.8,shafts*.74+gaps*.26)*(.71+.29*cloud);
+      float sunrise=exp(-length(vec2((p.x-size.x*.66)*.41,z+92.))*.004);
+      vec3 amber=vec3(1.,.71,.30);
+      sky=lake*vec3(.96,.78,.61)+vec3(.16,.072,.023)*bank;
+      if(z<0.){
+        sky+=vec3(.28,.28,.24)*(fog-.5)*smoothstep(.52,.91,luminosity);
+        sky+=vec3(.42,.34,.26)*bank*cloud;
+      }
+      sky+=amber*(.55*sunrise+.38*rays)*(.4+.6*exp(-max(z,0.)*.005));
+      sky+=vec3(.095,.148,.175)*smoothstep(0.,230.,z);
     }else{
-      float fog=texture(noiseMap,at*vec2(.023,.082)+vec2(t*.003,0.)).r;
-      sky=vec3(.89,.95,1.)*(dot(lake,vec3(.3,.5,.2))+.45*fog*exp(-abs(z)*.004));
+      float mist=exp(-abs(z)*.0021)*(.41+.31*fog+.18*cloud);
+      sky=vec3(.79,.89,.98)*(.85*luminosity+.1);
+      sky=mix(sky,vec3(.81,.89,.92),mist*.84);
+      sky+=vec3(.13,.17,.19)*exp(-distanceToMoon*.0038);
+      sky+=vec3(.18,.16,.15)*(1.-smoothstep(radius*.63-2.,radius*.63,distanceToMoon));
+      if(z>0.) sky+=vec3(.12,.16,.22)*fog+.044*wave;
     }
-    sky=mix(sky,lake*vec3(.17,.39,.57),smoothstep(40.,285.,z)*.88);
     lake=mix(lake,sky,closing);
   }
   if(abs(screen.y-horizon)<band-1.){
@@ -188,7 +271,16 @@ void main(){
     lake+=edge*vec3(.19,.062,.018)*(.23+pk+.73*night);
     lake+=edge*vec3(.67,.64,.48)*(.5+.5*sin(p.x*.046+t*3.2))*(.47+energy);
   }
-  if(shot<.3) lake*=.42+.58*exp(-abs(p.x-gun.x)*.003);
+  if(shade>0.) {
+    vec2 axis=(p-vec2(focus,horizon-91.))/size;
+    float away=smoothstep(.065,.44,length(axis*vec2(1.18,.82)));
+    float edge=smoothstep(.25,.72,length(uv-.5));
+    float weight=shade*(away*.64+edge*.36);
+    float vapor=texture(noiseMap,uv*vec2(.058,.041)+vec2(.011*age,.008*age)).r;
+    lake*=1.-weight*(vec3(1.13)-tint*.29);
+    lake+=tint*weight*(.13+.42*vapor*vapor)*edge;
+  }
+  if(flash>0.) lake+=mix(tint,vec3(1.),.29)*flash*.55;
   pixel=vec4(lake+grain*.012,1.);
 }`
 
@@ -201,12 +293,19 @@ out vec4 pixel;
 uniform sampler2D spirit,noiseMap;
 uniform vec4 bounds;
 uniform vec3 hue;
-uniform float time,age,alpha,anchor,mirror,witch,dose;
+uniform float age,alpha,anchor,mirror,witch,dose,tilt,power,burst,fracture,pad,waterline;
+uniform vec2 core;
 void main(){
-  vec2 q=vec2(uv.x,1.-uv.y);
+  float depth=waterline-(bounds.y+uv.y*bounds.w);
+  if(depth<0.) {pixel=vec4(0.);return;}
+  vec2 q=vec2(uv.x,1.-uv.y)*(1.+2.*pad)-pad;
   if(mirror>0.) q.x=1.-q.x;
-  vec2 p=vec2(bounds.x+uv.x*bounds.z,q.y*bounds.w);
-  float t=time;
+  vec2 p=vec2(bounds.x+uv.x*bounds.z,depth);
+  vec2 origin=vec2(anchor,.755);
+  vec2 d=(q-origin)*bounds.zw;
+  q=origin+mat2(cos(tilt),-sin(tilt),sin(tilt),cos(tilt))*d/bounds.zw;
+  q.x+=fracture*(texture(noiseMap,vec2(.01,q.y*.16)).r-.5)*.61;
+  float t=age;
   vec2 smoke=texture(noiseMap,q*.049+vec2(t*.002,t*-.001)).rg-.5;
   float distanceToCore=length((q-vec2(anchor,.54))*vec2(1.45,1.));
   float spread=alpha*1.7-distanceToCore+.28*smoke.r;
@@ -222,7 +321,7 @@ void main(){
     ripple=sin(d*.15)*exp(-abs(d)*.038)*(1.-age*.46);
   }
   q.y+=.009*sin(t*2.15)*smoothstep(.0,.5,q.y);
-  q+=smoke*(.006+.041*drift+.12*(1.-alpha));
+  q+=smoke*(.006+.041*drift+.12*(1.-alpha)+.057*power*drift);
   q.x+=wave*.0015+sin(q.y*31.+t*1.55)*(.0006+.008*drift);
   q.y+=ripple*.04+.002*sin(q.x*16.+t*1.4);
   vec4 f=texture(spirit,q);
@@ -239,7 +338,15 @@ void main(){
   }
   f.rgb*=vec3(.98,.99,1.)*(.94+.07*sin(t*2.15));
   f.rgb+=hue*((.037+.09*abs(ripple))*(1.-drift)+.25*max(0.,ripple));
-  pixel=f*ink*(.68+.32*smoothstep(.15,.74,q.x));
+  if(power>0.){
+    vec2 ray=(q-core)*vec2(1.5,1.);
+    float flame=texture(noiseMap,q*vec2(.105,.041)+vec2(-age*.024,age*.082)).g;
+    float streak=exp(-abs(ray.y+smoke.x*.022)*72.)*exp(-abs(ray.x)*3.);
+    f.rgb*=1.+power*(.09+.46*flame);
+    f.rgb+=hue*(power*.17*flame*f.a+burst*(.21*f.a+.58*streak));
+    f.rgb+=mix(hue,vec3(1.),.52)*exp(-length(ray)*13.)*(.34*power+.55*burst);
+  }
+  pixel=f*ink*(.68+.32*smoothstep(.15,.74,q.x))*smoothstep(0.,32.,depth);
 }`
 
 function build(gl,fragment) {
@@ -356,7 +463,9 @@ function renderer(gl,art) {
     gl.disable(gl.BLEND)
     gl.viewport(0,0,sw,sh)
     gl.useProgram(b.program)
-    for (const key of ['time','night','pk','shot','age','blade','dawn','finale','closing','energy']) gl.uniform1f(b[key],v[key])
+    for (const key of ['time','night','pk','shot','age','blade','dawn','finale','closing','energy','voiceX','focus','shade','shock','flash']) gl.uniform1f(b[key],v[key])
+    gl.uniform3fv(b.tint,v.tint)
+    gl.uniform2f(b.shake,...v.shake)
     gl.uniform2f(b.size,W,H)
     gl.uniform4f(b.bounds,0,0,W,H)
     gl.uniform2f(b.cover,...cover)
@@ -376,13 +485,18 @@ function renderer(gl,art) {
     gl.enable(gl.BLEND)
     gl.useProgram(r.program)
     gl.uniform2f(r.size,W,H)
-    gl.uniform1f(r.time,v.time)
+    gl.uniform1f(r.waterline,H-Y-v.shake[1])
     for (const layer of v.layers) {
+      if (!layer.alpha) continue
+      const pad=layer.tilt?.26:0
       gl.bindTexture(gl.TEXTURE_2D,sprites[layer.asset])
-      gl.uniform4f(r.bounds,projectX(v,layer.x),H-Y-(layer.h+layer.y)*zoom,layer.w*zoom,layer.h*zoom)
-      gl.uniform3fv(r.hue,layer.hue)
+      gl.uniform4f(r.bounds,projectX(v,layer.x-layer.w*pad)+v.shake[0],H-Y-v.shake[1]-(layer.h*(1+pad)+layer.y)*zoom,
+        layer.w*zoom*(1+2*pad),layer.h*zoom*(1+2*pad))
+      gl.uniform1f(r.pad,pad)
+      gl.uniform2f(r.core,...layer.core)
+      gl.uniform3fv(r.hue,layer.light)
       gl.uniform1f(r.witch,Number(layer.asset==='witch'))
-      for (const key of ['age','alpha','anchor','mirror','dose']) gl.uniform1f(r[key],layer[key])
+      for (const key of ['age','alpha','anchor','mirror','dose','tilt','power','burst','fracture']) gl.uniform1f(r[key],layer[key])
       gl.drawArrays(gl.TRIANGLE_STRIP,0,4)
     }
     gl.bindTexture(gl.TEXTURE_2D,null)
@@ -396,6 +510,9 @@ function flatRenderer(ctx,art) {
   return (v,actors)=>{
     const {w,h,y,cover:[cw,ch],zoom}=v
     ctx.setTransform(ctx.canvas.width/w,0,0,ctx.canvas.height/h,0,0)
+    ctx.fillStyle='#07151f'
+    ctx.fillRect(0,0,w,h)
+    ctx.translate(...v.shake)
     ctx.drawImage(art.lake.img,projectX(v,(w-cw)/2),y-ch*zoom*552/1080,cw*zoom,ch*zoom)
     for(const c of actors) {
       ctx.save()
@@ -410,14 +527,23 @@ function flatRenderer(ctx,art) {
     }
     ctx.fillStyle='rgba(1,12,34,'+v.night*.84+')'
     ctx.fillRect(0,0,w,h)
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(0,y,w,h-y)
+    ctx.clip()
     for (const l of v.layers) {
+      if (!l.alpha) continue
       ctx.save()
       ctx.translate(projectX(v,l.x+(l.mirror?l.w:0)),y+l.y*zoom)
       ctx.scale(l.mirror?-zoom:zoom,zoom)
+      ctx.translate(l.w*l.anchor,l.h*.755)
+      ctx.rotate(l.tilt)
+      ctx.translate(-l.w*l.anchor,-l.h*.755)
       ctx.globalAlpha=l.alpha*.91
       ctx.drawImage(art[l.asset].img,0,0,l.w,l.h)
       ctx.restore()
     }
+    ctx.restore()
   }
 }
 
@@ -461,6 +587,19 @@ export async function mountLake(canvas,mist,level) {
   const v={time:0,night:0,pk:0,layers:[],shot:9,gun:[0,0],zoom:1,pan:0}
   const ui={hover:0,selected:0,legal:[],cue:0,cueStart:0}
   let seats=[],xs=[],prev,last,start,goalNight,goal,enabled=true,moving,labels,dpr
+  let rate=1,baseAge=0,spirits=[],rhythm,offset=''
+  const hud=canvas.parentElement.querySelectorAll('#summary,#surface,#below')
+  const ageAt=now=>Math.max(0,baseAge+(now-start)*rate/1000)
+  function changeRate(next) {
+    const now=performance.now()
+    baseAge=ageAt(now)
+    start=now
+    rate=next
+    return baseAge
+  }
+  function castSpirits(f) {
+    spirits=enabled?reflections(f,xs,art,v.w):[]
+  }
   let sample=0,elapsed=0,slow=0,steady=0,ceiling
   function resolution(scale) {
     v.scale=scale
@@ -485,12 +624,7 @@ export async function mountLake(canvas,mist,level) {
     xs=layout(seats.length,v.w)
     v.pan*=v.w/before
     goal=cameraGoal(prev,xs,v.w)
-    const layers=enabled?reflections(prev,xs,art,v.w):[]
-    for (const l of layers) {
-      const old=v.layers.find(a=>a.id===l.id && a.goal)
-      if (old) {l.alpha=old.alpha;l.age=old.age}
-    }
-    v.layers=layers
+    castSpirits(prev)
     paint(performance.now(),0)
   }
   resize()
@@ -522,36 +656,29 @@ export async function mountLake(canvas,mist,level) {
     v.finale=f.result?({'好人胜':1,'狼人胜':-1,'和局':2})[f.result]:0
     goalNight=Number(f.phase==='night')
     goal=cameraGoal(f,target,v.w)
-    const next=enabled?reflections(f,target,art,v.w):[]
-    const old=[]
-    if (!reset && next.length && n===seats.length) for (const l of v.layers) {
-      if (!l.goal || l.alpha<.01) continue
-      const same=next.find(r=>r.id===l.id && r.asset===l.asset && r.x===l.x && r.dose===l.dose)
-      if (same) same.alpha=l.alpha
-      else {l.goal=0;old.push(l)}
-    }
-    if (instant) for (const l of next) {l.alpha=l.goal;l.age=3}
-    v.layers=old.concat(next)
-    if (instant) v.night=goalNight
+    baseAge=0
+    rhythm=null
+    castSpirits(f)
+    if (instant || reset) v.night=goalNight
     if (f.fx==='dawn') v.night=.94
     ui.hover=ui.selected=ui.cue=ui.cueStart=ui.invalid=0
     ui.legal=[...new Set(f.seat?.turn?.choices.map(c=>c.target).filter(Boolean))]
 
     // 撤权时连同正在淡出的夜行纹理、跟焦偏移一起清除。私屏选中环不驱动姿态。
     const clearNight=!f.identities && (goalNight || prev?.phase==='night' || reset && prev?.identities)
-    if (clearNight && prev?.identities) {v.zoom=1;v.pan=0}
+    if (reset || clearNight) {v.zoom=1;v.pan=0}
     v.departures=[]
     seats=xs.map((_,i)=>{
       const id=i+1,pose=poseFor(f,id)
-      const old=n===seats.length && !clearNight && seats[i]
-      const exiting=prev?.game===f.game && (seats[i]?.pose.asset==='pose-last' || seats[i]?.pose.asset==='pose-hunter')
+      const old=n===seats.length && !clearNight && !reset && seats[i]
+      const exiting=!reset && !clearNight && prev?.game===f.game && (seats[i]?.pose.asset==='pose-last' || seats[i]?.pose.asset==='pose-hunter')
       const dying=pose.asset==='empty' && (f.gone?.includes(id) || exiting)
       const c=old || {id,hover:0,lift:Number(pose.active),layers:[]}
       if (dying) {
         v.departures.push(id)
         if (!old || old.pose.asset==='empty') changePose(c,idlePose(id),0,true)
       }
-      changePose(c,pose,0,!dying && (!old || (reset && prev?.game!==f.game)))
+      changePose(c,pose,0,!dying && !old)
       for (const l of c.layers) l.from=l.alpha
       c.since=0
       c.dying=dying
@@ -577,7 +704,14 @@ export async function mountLake(canvas,mist,level) {
   }
   function paint(now,dt) {
     v.time+=dt
-    v.age=Math.max(0,(now-start)/1000)
+    v.age=ageAt(now)
+    dt*=rate
+    Object.assign(v,feedback(prev,v.age,xs,v.w))
+    const shift=v.flash?Math.round(v.shake[0]*.11)+'px '+Math.round(v.shake[1]*.14)+'px':''
+    if (shift!==offset) {
+      offset=shift
+      for (const el of hud) el.style.translate=shift
+    }
     const approach=1-Math.exp(-dt*4.2)
     for (const key of ['zoom','pan']) {
       v[key]+=(goal[key]-v[key])*approach
@@ -593,18 +727,16 @@ export async function mountLake(canvas,mist,level) {
       if (u===1) moving=null
     }
     v.shot=prev.shot?v.age:9
-    v.gun=prev.shot?prev.shot.map(id=>xs[id-1]):[0,0]
+    v.gun=prev.shot?prev.shot.map(id=>xs[id-1]):[xs[prev.source-1] || 0,0]
     v.blade=prev.fx==='knife' && prev.target?xs[prev.target-1]:0
     v.night+=(goalNight-v.night)*(1-Math.exp(-dt*2.2))
     v.pk=Number(prev.phase==='pk')
-    for (const l of v.layers) {
-      l.age+=dt
-      l.alpha+=(l.goal-l.alpha)*(1-Math.exp(-dt*(l.goal?3.6:5.5)))
-    }
-    if (v.layers.length && !v.layers[0].goal) v.layers=v.layers.filter(l=>l.goal || l.alpha>.003)
+    v.layers=spirits.filter(l=>v.age>=l.delay)
+    for (const l of v.layers) animateSpirit(l,v.age,v.w)
     v.dawn=prev.fx==='dawn'?Math.sin(Math.PI*clamp(v.age/3.5)):0
     v.closing=ease(v.age*.87)
-    v.energy=prev.speaker?level() || .32*(1+Math.sin(v.time*6)):0
+    v.voiceX=xs[prev.speaker-1] || 0
+    v.energy=prev.speaker && !goalNight?(level() ?? rhythm?.(v.age-ui.cueStart) ?? 0):0
     const actors=[],n=seats.length
     v.heights=[]
     for (const [i,c] of seats.entries()) {
@@ -618,7 +750,7 @@ export async function mountLake(canvas,mist,level) {
       const base=baseHeight(n,i)*(1-.045*retreat)
       const height=base+(raisedHeight(n)-base)*lift+charge*6
       const breath=1+.004*Math.sin(v.time*1.87+id*2.13)
-      const delay=prev.shot ? .49 : .21
+      const delay=beat[prev.fx] ?? .21
       const down=c.dying?ease((v.age-delay)/1.13):0
       const k=c.dying?ease((down-.28)/.67):ease((v.age-c.since)/(prev.shot ? .27 : .53))
       const label=labels[i]
@@ -652,14 +784,15 @@ export async function mountLake(canvas,mist,level) {
   }
   function toggleReflections(on) {
     enabled=on
-    v.layers=on?reflections(prev,xs,art,v.w):[]
+    castSpirits(prev)
     if (!on) paint(performance.now(),0)
   }
-  return {update,toggleReflections,hover(id){ui.hover=id;ui.since=v.time},select(id){ui.selected=id},
+  return {update,changeRate,get age(){return ageAt(performance.now())},toggleReflections,hover(id){ui.hover=id;ui.since=v.time},select(id){ui.selected=id},
     warn(id){ui.invalid=id;ui.warningAt=v.time},
-    cue(index){
+    cue(index,text,duration){
       ui.cue=index
-      ui.cueStart=v.age
+      ui.cueStart=ageAt(performance.now())
+      rhythm=prev.speaker && !goalNight?cadence(text,duration):null
       if (prev.links) for (const c of seats) changePose(c,poseFor(prev,c.id,index),v.age)
     }}
 }

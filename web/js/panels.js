@@ -185,4 +185,4 @@ export function ceremony(f) {
   const title={'好人胜':'晨光重返盐湖','狼人胜':'血月淹没盐湖','和局':f.quiet===2?'连续两整轮无减员':'无人幸存'}
   return '<div class="declaration"><small>第 '+f.day+' 轮　／　'+safe(title[f.result])+'</small><h2>'+safe(f.result)+'</h2></div>'
 }
-export const finalDelay=f=>finaleTime(f.config.n)+'s'
+export const finalDelay=f=>finaleTime(f.config.n,f.result)+'s'
