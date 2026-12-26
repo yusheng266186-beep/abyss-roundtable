@@ -7,6 +7,8 @@ withPage(async page=>{
   const {scenes,highlight,Director}=await import('../js/mock-director.js')
   const {layout}=await import('../js/stage.js')
   const manifest=require('../assets/art/manifest.json')
+  const fxManifest=require('../assets/fx/manifest.json')
+  const fxFiles=fxManifest.map(a=>a.file.slice(0,-5)).sort()
   const viewports=[[393,852],[1024,1024],[1280,720],[1440,900],[2520,1080],[2560,1600],[3840,2160],[1920,1080]]
   const errors=[]
   page.setDefaultTimeout(6000)
@@ -23,10 +25,17 @@ withPage(async page=>{
       }
     }).observe(document,{childList:true,subtree:true})
     const gl=WebGL2RenderingContext.prototype
-    const {bindTexture,texImage2D,drawArrays,clear,uniform1f,uniform2f,uniform4f,getUniformLocation}=gl
+    const {bindTexture,texImage2D,generateMipmap,drawArrays,drawArraysInstanced,clear,uniform1f,uniform2f,uniform4f,getUniformLocation}=gl
     const keys=new WeakMap(),state={}
     window.seenPoses=new Set()
     window.decoded=new Set()
+    window.mipmaps=new Set()
+    window.film=new Set()
+    window.sceneFilm=new Set()
+    window.filmErrors=[]
+    document.addEventListener('click',e=>{
+      if (e.target.closest('[data-scene]')) window.sceneFilm.clear()
+    },true)
     gl.getUniformLocation=function(program,key) {
       const loc=getUniformLocation.call(this,program,key)
       if (loc) keys.set(loc,key)
@@ -67,9 +76,15 @@ withPage(async page=>{
       if (image instanceof Image) names.set(bound,image.src.split('/').pop().split('.')[0])
       return texImage2D.apply(this,args)
     }
+    gl.generateMipmap=function(target) {
+      const name=names.get(bound)
+      if (name?.startsWith('fx-') && this.getParameter(this.UNPACK_PREMULTIPLY_ALPHA_WEBGL)) window.mipmaps.add(name)
+      return generateMipmap.call(this,target)
+    }
     gl.clear=function(mask) {
       window.drawn=[]
       window.sprites=[]
+      window.frameFilm=[]
       return clear.call(this,mask)
     }
     gl.drawArrays=function(...args) {
@@ -82,6 +97,18 @@ withPage(async page=>{
       if (!name) window.camera={...state}
       bound=null
       return drawArrays.apply(this,args)
+    }
+    gl.drawArraysInstanced=function(mode,first,count,instances) {
+      const name=names.get(bound)
+      drawArraysInstanced.call(this,mode,first,count,instances)
+      window.frameFilm.push(name)
+      if (document.querySelector('#stage').dataset.fx==='night') window.filmErrors.push('公开夜幕绘制 '+name)
+      if (name?.startsWith('fx-')) {
+        if (name==='fx-smoke-sprite'?instances<1:instances!==2) window.filmErrors.push([name,instances])
+        window.film.add(name)
+        window.sceneFilm.add(name)
+      }
+      bound=null
     }
   })
   const base='http://salt.test/'
@@ -134,6 +161,7 @@ withPage(async page=>{
     assert.deepEqual(await layers(),[])
     assert.deepEqual(await page.evaluate(()=>window.drawn.filter(name=>/^pose-(wolf|seer|witch|guard)$/.test(name))),[])
     if (await effect()==='night') {
+      assert.deepEqual(await page.evaluate(()=>window.frameFilm),[])
       const camera=await page.evaluate(()=>window.camera)
       assert.deepEqual([camera.zoom,camera.pan,camera.shake,camera.flash,camera.shade,camera.blade,camera.shock,
         camera.energy,camera.gun,camera.finale],[1,0,[0,0],0,0,0,-1,0,[0,0],0])
@@ -612,7 +640,9 @@ withPage(async page=>{
   assert.equal(await el('#lake').getAttribute('data-renderer'),'webgl2')
   assert.equal(await el('.seat').count(),7)
   assert.match(await txt('#below'),/他全说中了/)
-  assert.deepEqual(await page.evaluate(()=>[...window.decoded].sort()),manifest.map(a=>a.file).sort())
+  assert.deepEqual(await page.evaluate(()=>[...window.decoded].sort()),[...manifest,...fxManifest].map(a=>a.file).sort())
+  assert.deepEqual(await page.evaluate(()=>[...window.mipmaps].sort()),fxFiles)
+  console.log('通过  12/12 张电影特效解码、尺寸校验、预乘透明上传与多级纹理生成')
   // 从绘制时的着色器参数反算双靴，而不是用按钮的位置去验证按钮自身。
   async function geometry() {
     const stats=await page.evaluate(async art=>{
@@ -717,7 +747,8 @@ withPage(async page=>{
       const button=name=>document.querySelector('[data-do="'+name+'"]').click()
       const fps=times=>Math.round((times.length-1)*10000/(times.at(-1)-times[0]))/10
       const rows=[]
-      for (const [name,i] of [['平民','next'],['狼人',1],['守卫',3],['预言家',5],['女巫',8],['猎人',21],['开关','reflection']]) {
+      for (const [name,i] of [['平民','next'],['密谋',1],['狼爪',2],['守护',3],['奶穿',4],['金水',5],['查杀',6],
+        ['解药',7],['毒药',8],['加冕',13],['交徽',14],['撕徽',15],['揭票',17],['开枪',21],['开关','reflection']]) {
         const steps=[]
         await new Promise(resolve=>{
           function sample(t) {
@@ -826,11 +857,23 @@ withPage(async page=>{
   check()
   console.log('通过  1920×1080 WebGL2 镜面变化、档案、盲猜、历轮矩阵、道具隔离、折叠、全屏、前后步进')
   const seen=[]
+  const shots={
+    2:['claw'],3:['aegis'],4:['aegis','elixir','shatter'],5:['astrolabe','check-gold'],
+    6:['astrolabe','check-crimson'],7:['elixir'],8:['venom'],13:['emblem'],14:['emblem'],
+    15:['emblem','emblem-shatter'],21:['muzzle']
+  }
   for (let i=0;i<scenes.length;i++) {
     await scene(i)
     const f=highlight(i).frame
     assert.equal(await effect(),f.observer?.fx || f.fx || f.phase,scenes[i][0])
-    await page.waitForTimeout(i===6?1300:i===4?1170:720)
+    // 以真正到达的动画帧为准，避免在 0.73 秒毒雾破水前读取上一帧。
+    await page.waitForFunction(()=>window.camera.age>=.72)
+    if (i!==0 && i!==22 && i!==23) {
+      const expected=[...(shots[i] || []),'smoke-sprite'].map(name=>'fx-'+name).sort()
+      await page.waitForFunction(names=>names.every(name=>window.sceneFilm.has(name)),expected)
+      const actual=await page.evaluate(()=>[...window.sceneFilm].sort())
+      assert.deepEqual(actual,expected,scenes[i][0])
+    }
     check()
     seen.push(scenes[i][0])
     const art={1:'wolf',2:'wolf',3:'guard',4:'witch',5:'seer',6:'seer',7:'witch',8:'witch',10:'witch',21:'hunter'}[i]
@@ -928,12 +971,16 @@ withPage(async page=>{
   }
   assert.deepEqual(await page.evaluate(()=>[...window.seenPoses].sort()),
     manifest.filter(a=>a.file.startsWith('pose-')).map(a=>a.file.split('.')[0]).sort())
+  assert.deepEqual(await page.evaluate(()=>[...window.film].sort()),fxFiles)
+  assert.deepEqual(await page.evaluate(()=>window.filmErrors),[])
+  console.log('通过  核心动作逐幕实绘、11 张大特效本体和镜像双实例、四格粒子批绘、公开夜幕零特效')
   const pans=await page.evaluate(()=>window.panners.map(p=>p.pan.value))
   assert.ok(pans.some(x=>x<-.4) && pans.some(x=>x>.4) && pans.every(x=>Math.abs(x)<=.72))
   console.log('通过  清单全部解码、九种姿态实际绘制、双侧席位声像')
   console.log('通过  六种倒影实际绘制、双狼同幕、八种背影、盲猜与真人共屏/私屏零身份纹理绘制')
   console.log('通过  公开夜幕与真人私屏无震屏、闪帧、染色及行动定位，狼人胜全席翻牌后绘制狼群')
   console.log('通过  '+seen.length+' 个场景逐一点击、语音翻句、静音、改票、真人点选与三次纠错、三种终局')
+  if (process.argv.includes('--fx')) return check()
   await page.waitForFunction(()=>Number(getComputedStyle(document.querySelector('#report')).opacity)>.95)
   await control('restart')
   assert.equal(await effect(),'night')

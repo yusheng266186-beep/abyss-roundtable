@@ -1,6 +1,6 @@
-import {beat,clamp,ease,feedback,cadence} from './cues.js'
+import {beat,clamp,ease,feedback,cadence,canPlayFx} from './cues.js'
 import {flipTime} from './sfx.js'
-import {paintLake} from './lake-fx.js'
+import {paintLake,gunLine,tearHeight} from './lake-fx.js'
 import {layout,viewport,idlePose,poseFor,cameraGoal,baseHeight,raisedHeight,spriteBounds} from './stage.js'
 
 // 人物与镜像共用沿岸的高分辨率透明纹理，原点在靴底。
@@ -13,6 +13,7 @@ const spirits={
 }
 // 水底虚影只取获准的行动席。终局只读完整翻开的公开身份，忽略局中推演表。
 export function reflections(f,xs,art,W) {
+  if (!canPlayFx(f)) return []
   const finale=f.phase==='end' && f.result==='狼人胜' && f.finale?.order.length===xs.length &&
     f.finale.order.every(id=>f.roles?.[id])
   if (!finale && !f.reflectionRole) return []
@@ -27,7 +28,6 @@ export function reflections(f,xs,art,W) {
     const {width,height,anchorX:anchor}=art[asset]
     const dose=asset!=='witch'?0:fx==='save' || fx==='clash'?1:fx==='poison'?-1:0
     const hue=dose>0?[.47,1,.73]:dose<0?[.74,.33,.98]:color
-    const glow='#'+hue.map(c=>Math.round(c*255).toString(16).padStart(2,'0')).join('')
     const origin=xs[id-1],secondary=pack && id!==f.reflectionSeat
     const target=xs[(f.shot?.[1] || f.target)-1]
     const action=!secondary && target && ['knife','inspect','save','poison','guard','clash','shot'].includes(fx)?fx:null
@@ -35,16 +35,16 @@ export function reflections(f,xs,art,W) {
       finale?origin>W/2:origin<420 || (origin>W/2 && origin<W-420))
     const width0=finale?Math.min(924,W*2/actors.length):secondary?395:asset==='wolf'?733:699
     const delay=finale?flipTime(xs.length-1)+.62+i*.1:0
-    return {id,asset,anchor,core:cores[asset] || [anchor,.56],hue,glow,dose,mirror,origin,target,action,secondary,finale,delay,width0,
+    return {id,asset,anchor,core:cores[asset] || [anchor,.56],hue,dose,mirror,origin,target,action,secondary,finale,delay,width0,
       ratio:height/width,opacity:secondary?.74:1,evil:f.inspectResult==='查杀'}
   })
 }
 
 const charge={
-  knife:[beat.claw,.34,.42],inspect:[1.1,.28,.1],save:[beat.save,.25,.14],
+  knife:[.52,.34,.68],inspect:[1.1,.28,.1],save:[beat.save,.25,.14],
   poison:[beat.poison,.32,.31],guard:[beat.guard,.29,.16],clash:[beat.clash,.31,.21],shot:[.42,.24,.09]
 }
-// 每帧从锚点重建，位移、尺寸与角度都不累加。火光与粒子也使用这里算出的核心坐标。
+// 每帧从锚点重建，位移、尺寸与角度都不累加。
 export function animateSpirit(l,a,W) {
   const {origin,target,action,secondary,finale,mirror,asset,anchor}=l
   const age=Math.max(0,a-l.delay)
@@ -67,8 +67,103 @@ export function animateSpirit(l,a,W) {
   }
   const alpha=l.opacity*ease(age/(finale?.86:action?.34:.63))*(1-fracture)
   const hue=action==='inspect' && age>=beat.inspect?(l.evil?spirits.狼人[1]:[1,.8,.36]):l.hue
-  Object.assign(l,{age,x,y,w,h,tilt,alpha,power:k,burst,fracture,light:hue,cx:core+jolt,cy:y+h*(asset==='seer'?.39:.56)})
+  Object.assign(l,{age,x,y,w,h,tilt,alpha,power:k,burst,fracture,light:hue,cx:core+jolt})
   return l
+}
+
+// 各层描述同一瞬间的实体与镜像。坐标原点在左上，流速相对于贴图，旋转绕原画锚点。
+const white=[1,1,1]
+const modes={wipe:0,rise:1,radial:2,eyes:3}
+export function cinematicLayers(f,v,xs,art) {
+  if (!canPlayFx(f)) return []
+  const {age:a,y:Y,heights}=v,{fx}=f
+  const x=id=>xs[id-1],target=x(f.target),source=x(f.source)
+  const layers=[]
+  function add(asset,cx,cy,h,mode,progress,smokeOut,flow,options={}) {
+    if (progress<=0 || smokeOut>=1) return
+    const meta=art[asset]
+    const {angle=0,mirror=false,alpha=1,dye=white,direction=[0,1],shine=-1,soot=0}=options
+    const w=mode==='eyes'?h*3:meta.width*h/meta.height
+    const dx=mode==='eyes'?0:(.5-meta.anchorX)*w*(mirror?-1:1),dy=(.5-(meta.anchorY ?? .5))*h
+    const cos=Math.cos(angle),sin=Math.sin(angle)
+    layers.push({asset,mode,progress:clamp(progress),smokeOut:clamp(smokeOut),flow,direction,dye,alpha,shine,soot,
+      x:cx+dx*cos-dy*sin,y:cy+dy*cos+dx*sin,w,h,cos,sin,mirror,reflect:mode!=='eyes',blend:meta.blend || 'normal'})
+  }
+  if (fx==='knife' && target) {
+    const d=a-.48,k=ease(d/.24),left=target<source
+    add('fx-claw',target+(left?1:-1)*58*(1-k),Y-239+54*k,362+67*k+17*d,
+      'wipe',d/.232,(a-1.17)/1.33,[.023,.034,.024],{mirror:left,direction:[.56,.44]})
+  }
+  if (fx==='inspect' && target) {
+    const d=a-beat.inspect,evil=d>=0 && f.inspectResult==='查杀',warm=ease(d/.42)
+    const tremble=evil?Math.sin(125*d)*ease(d/.04)*(1-ease(d/.26)):0
+    add('fx-astrolabe',target+9*tremble,Y-279,241+113*ease(a/.8),
+      'radial',a/.74,evil?d/.34:(d-.17)/1.51,[.012,-.014,.007],{
+        angle:a*.285+.049*tremble,alpha:evil?1-.83*ease(d/.16):1-.21*warm,
+        dye:evil?white:[1+.39*warm,1+.12*warm,1-.29*warm],shine:evil?-1:warm})
+    if (evil) {
+      add('fx-check-crimson',target,Y-288,690,'wipe',d/.104,(d-.56)/1.68,[.04,-.066,.023],
+        {alpha:.86+.14*Math.cos(d*31)*Math.exp(-Math.max(d,0)*3)})
+      // 两眼只取红狼原画的眼眶，随身份倒影一起关闭。
+      if (v.layers.length) add('wolf',target,Y+209,97,'eyes',d/.29,(d-1.03)/1.21,[.009,0,.006])
+    } else if (f.inspectResult==='金水') {
+      add('fx-check-gold',target,Y-237,576,'wipe',d/.55,(d-1.17)/1.59,[.002,.058,.024])
+    }
+  }
+  const clash=fx==='clash',overload=clash?ease(a/beat.clash):0
+  const oscillation=overload*Math.sin(23*a+42*a*a)
+  const heat=overload*(.8+.2*oscillation)
+  const dye=[1+.61*heat,1-.42*heat,1-.43*heat]
+  if (target && (!clash || a<beat.clash)) {
+    if (fx==='guard' || clash) {
+      add('fx-aegis',target+oscillation*7,Y-131,387+7*oscillation,'rise',
+        (a-(clash?0:.12))/.57,(a-1.93)/1.47,[.01,-.036,.008],{dye,shine:(a-.46)/1.13})
+    }
+    if (fx==='save' || clash) {
+      const k=ease((a-.43)/.8)
+      add('fx-elixir',target-oscillation*8,Y-217,497+28*k-8*oscillation,'rise',
+        clash?a/.63:(a-.49)/.86,(a-2.15)/1.54,[.026,-.083,.031],{dye,angle:.065*Math.sin(a*3.5)})
+    }
+  }
+  if (clash) {
+    const d=Math.max(0,a-beat.clash),k=1-Math.exp(-d*6)
+    add('fx-shatter',target,Y-143-59*k+51*d*d,166+392*k+94*d,'radial',
+      d/.18,(d-.43)/1.65,[.018,-.028,.013],{angle:-.12*d})
+  }
+  if (fx==='poison' && target) {
+    const d=a-beat.poison
+    add('fx-venom',target,Y-222,506+22*ease(d/.61),'rise',d/.54,(a-2.05)/1.69,
+      [-.022,-.056,.02],{angle:-.041*Math.sin(3*d)})
+  }
+  if (fx==='shot') {
+    const {x:gx,y:gy,angle,distance}=gunLine(f,v,xs)
+    const d=a-.30,burn=ease(d/.22),smoke=ease((a-.52)/.42)
+    const w=Math.min(416,distance*1.04+86)*(.6+.4*burn)
+    // 炽白焰芯在原画的 (202,525)，将该点绕枪口旋转。
+    const reach=w*(.5-202/1536),offset=w*(.5-525/1024)*2/3
+    add('fx-muzzle',gx+Math.cos(angle)*reach-Math.sin(angle)*offset,
+      gy+Math.sin(angle)*reach+Math.cos(angle)*offset-63*smoke*d,w*2/3,
+      'wipe',d/.158,(a-.59)/1.61,[.106,-.048,.033],{angle,direction:[1,0],soot:smoke})
+  }
+  if ((fx==='badge' || fx==='transfer') && target) {
+    const k=ease(a/beat[fx]),top=Y-heights[f.target-1]-145
+    const cx=source?source+(target-source)*k:target
+    const cy=source?top-153*Math.sin(Math.PI*k):top*k-89*(1-k)
+    add('fx-emblem',cx,cy,228-39*k,'radial',a/.41,(a-2.19)/1.32,[.009,-.019,.005],
+      {shine:(a-.85)/1.08,angle:(k-1)*.41})
+  }
+  if (fx==='tear') {
+    const d=a-.45,k=ease(a/.45),top=Y-tearHeight
+    if (d<0) {
+      add('fx-emblem',source+9*k*Math.sin(a*138),top,191+27*k,'radial',1,0,[0,-.032,.009],
+        {angle:k*.07*Math.cos(a*83),shine:k,dye:[1+k*.67,1+k*.21,1]})
+    } else {
+      const grow=1-Math.exp(-d*5)
+      add('fx-emblem-shatter',source,top-16*grow+97*d*d,149+178*grow+103*d,
+        'radial',d/.135,(d-.53)/1.48,[.012,-.026,.008],{angle:.24*d})
+    }
+  }
+  return layers
 }
 
 const vertex=`#version 300 es
@@ -274,13 +369,18 @@ void main(){
   if(shade>0.) {
     vec2 axis=(p-vec2(focus,horizon-91.))/size;
     float away=smoothstep(.065,.44,length(axis*vec2(1.18,.82)));
+    if(shot<3.5){
+      axis.x=(p.x-gun.x)/size.x;
+      away=min(away,smoothstep(.065,.44,length(axis*vec2(1.18,.82))));
+    }
     float edge=smoothstep(.25,.72,length(uv-.5));
     float weight=shade*(away*.64+edge*.36);
     float vapor=texture(noiseMap,uv*vec2(.058,.041)+vec2(.011*age,.008*age)).r;
     lake*=1.-weight*(vec3(1.13)-tint*.29);
+    lake*=1.-shade*(1.-night)*vec3(.54,.42,.29)*exp(-abs(z+197.)*.0035);
     lake+=tint*weight*(.13+.42*vapor*vapor)*edge;
   }
-  if(flash>0.) lake+=mix(tint,vec3(1.),.29)*flash*.55;
+  if(flash>0.) lake+=mix(tint,vec3(1.),.21)*flash*(blade>0.?.24:.41);
   pixel=vec4(lake+grain*.012,1.);
 }`
 
@@ -342,16 +442,159 @@ void main(){
     vec2 ray=(q-core)*vec2(1.5,1.);
     float flame=texture(noiseMap,q*vec2(.105,.041)+vec2(-age*.024,age*.082)).g;
     float streak=exp(-abs(ray.y+smoke.x*.022)*72.)*exp(-abs(ray.x)*3.);
-    f.rgb*=1.+power*(.09+.46*flame);
-    f.rgb+=hue*(power*.17*flame*f.a+burst*(.21*f.a+.58*streak));
-    f.rgb+=mix(hue,vec3(1.),.52)*exp(-length(ray)*13.)*(.34*power+.55*burst);
+    f.rgb*=1.+power*(.05+.26*flame);
+    f.rgb+=hue*(power*.11*flame*f.a+burst*(.1*f.a+.32*streak));
+    f.rgb+=mix(hue,vec3(1.),.52)*exp(-length(ray)*13.)*(.19*power+.36*burst);
   }
   pixel=f*ink*(.68+.32*smoothstep(.15,.74,q.x))*smoothstep(0.,32.,depth);
 }`
 
-function build(gl,fragment) {
+// 同一四边形的第二个实例沿水线翻转。图集四格共享一份实例缓冲，不为单个粒子切换纹理。
+const fxVertex=`#version 300 es
+layout(location=0) in vec4 box;
+layout(location=1) in vec4 pose;
+layout(location=2) in vec4 ink;
+uniform vec2 size,shift;
+uniform float zoom,horizon;
+out vec2 uv,world;
+flat out vec4 pigment,axes;
+flat out float tile,water;
+void main(){
+  tile=pose.z;
+  water=float(tile<0. && gl_InstanceID==1);
+  pigment=ink;
+  vec2 corner=vec2(gl_VertexID & 1,gl_VertexID >> 1)-.5;
+  vec2 extent=box.zw*vec2(pose.w,1.);
+  mat2 rotation=mat2(pose.x,pose.y,-pose.y,pose.x);
+  axes=vec4(pose.x,-pose.y,pose.y,pose.x)/extent.xyxy;
+  // 缩掉四格图集中各自的透明留白，保持原有纹素比例。
+  vec2 pad=tile<0.?vec2(.055)+vec2(26.*water)/box.zw:vec2(tile==1.?-.06:tile==3.?-.19:-.12);
+  vec2 local=corner*(1.+pad*2.);
+  uv=local+.5;
+  world=box.xy+rotation*(local*extent);
+  vec2 p=world;
+  if(water>0.) p.y=horizon*2.-p.y;
+  vec2 screen=p*zoom+shift;
+  gl_Position=vec4(screen/size*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);
+}`
+const cinematicFx=`#version 300 es
+precision highp float;
+uniform sampler2D film,noiseMap;
+uniform vec3 flow;
+uniform vec2 direction;
+uniform float horizon,age,progress,smokeOut,shine,soot,mode;
+in vec2 uv,world;
+flat in vec4 pigment,axes;
+flat in float tile,water;
+out vec4 pixel;
+void main(){
+  if(tile>=0.){
+    vec2 cell=vec2(mod(tile,2.),floor(tile*.5));
+    vec2 q=uv;
+    if(tile<.5) q+=(texture(noiseMap,q*.017+age*vec2(.007,.018)).rg-.5)*.067;
+    vec4 s=texture(film,(cell+clamp(q,.012,.988))*.5);
+    pixel=s*vec4(pigment.rgb,1.)*pigment.a;
+    return;
+  }
+  vec2 q=uv;
+  vec2 du=dFdx(q),dv=dFdy(q);
+  float depth=horizon-world.y;
+  if(mode==3.){
+    vec4 s=texture(film,vec2(.834,.553)+(q-.5)*vec2(.285,.14));
+    float rim=1.-smoothstep(.27,.49,length(q-.5));
+    float fog=texture(noiseMap,q*.023+vec2(-.012*age,0.)).r;
+    pixel=s*rim*progress*smoothstep(0.,.32, fog+.28-1.28*smokeOut);
+    return;
+  }
+  if(depth<0.) discard;
+  float attenuation=1.;
+  if(water>0.){
+    vec2 wind=vec2(world.x*.00057,depth*.0031);
+    vec3 n=texture(noiseMap,wind+vec2(-age*.036,age*.091)).rgb-.5;
+    float m=texture(noiseMap,wind*vec2(.32,.29)+vec2(age*.008,-age*.031)).g-.5;
+    float wave=2.4*n.r+1.55*m+.35*n.b;
+    vec2 delta=vec2(wave*(1.4+.028*depth),n.g*(1.+depth*.013));
+    q+=mat2(axes)*delta*smoothstep(0.,31.,depth);
+    attenuation=(.77+.12*n.g)*exp(-depth*.00205);
+  }
+  // 两层异向平流。粗涡卷动色块，细涡在擦入与消散边缘撕开烟丝。
+  vec2 drift=age*flow.xy;
+  vec2 curl=texture(noiseMap,q*.023-drift*.36).rg-.5;
+  vec3 plume=texture(noiseMap,q*.062-drift+curl*.004).rgb-.5;
+  vec2 eddy=curl+plume.rg*.46;
+  float vapor=.58*curl.r+.28*plume.g+.14*(texture(noiseMap,q*.18+drift*1.32).b-.5);
+  q+=eddy*(flow.z+.118*smokeOut*smokeOut);
+  float rank=mode==2.?length(q-.5)*1.51:mode==1.?1.-q.y:.5+dot(q-.5,direction);
+  float edge=progress*1.35-.17-rank+vapor*.32;
+  float reveal=progress>=1.?1.:smoothstep(-.065,.075,edge);
+  float dissolve=smoothstep(-.12,.12,.54+vapor*.96-.98*smokeOut);
+  vec4 f=textureGrad(film,q,du,dv);
+  float glint=max(0.,1.-abs(q.x+.33*q.y-shine*1.84+.24)*8.);
+  f.rgb*=pigment.rgb*(1.+.4*glint*glint+.17*plume.b);
+  f.rgb+=vec3(1.,.88,.69)*f.a*glint*glint*.21;
+  if(soot>0.){
+    f.rgb=mix(f.rgb,f.a*vec3(.117,.129,.143)*(.85+vapor),soot);
+    f*=1.-soot*.46;
+  }
+  if(water>0.) f.rgb=f.rgb*vec3(.69,.825,.9)+vec3(.005,.052,.074)*f.a;
+  pixel=f*(reveal*dissolve*attenuation*pigment.a);
+}`
+
+function filmRenderer(gl,sprites,atlas) {
+  const fx=build(gl,cinematicFx,fxVertex)
+  gl.useProgram(fx.program)
+  gl.uniform1i(fx.noiseMap,3)
+  gl.uniform1i(fx.film,4)
+  const vao=gl.createVertexArray(),instances=gl.createBuffer()
+  gl.bindVertexArray(vao)
+  gl.bindBuffer(gl.ARRAY_BUFFER,instances)
+  for (let i=0;i<3;i++) {
+    gl.enableVertexAttribArray(i)
+    gl.vertexAttribPointer(i,4,gl.FLOAT,false,48,i*16)
+    gl.vertexAttribDivisor(i,1)
+  }
+  gl.bindVertexArray(null)
+  function blend(mode) {
+    gl.blendFuncSeparate(gl.ONE,mode==='screen'?gl.ONE_MINUS_SRC_COLOR:gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA)
+  }
+  return v=>{
+    const {w,h,y,zoom,effects,particles}=v
+    if (!effects.length && !particles.length) return
+    gl.enable(gl.BLEND)
+    gl.useProgram(fx.program)
+    gl.uniform2f(fx.size,w,h)
+    gl.uniform2f(fx.shift,w*.5*(1-zoom)+v.pan+v.shake[0],y*(1-zoom)+v.shake[1])
+    gl.uniform1f(fx.zoom,zoom)
+    gl.uniform1f(fx.horizon,y)
+    gl.uniform1f(fx.age,v.age)
+    for (const l of effects) {
+      blend(l.blend)
+      gl.bindTexture(gl.TEXTURE_2D,sprites[l.asset])
+      gl.vertexAttrib4f(0,l.x,l.y,l.w,l.h)
+      gl.vertexAttrib4f(1,l.cos,l.sin,-1,l.mirror?-1:1)
+      gl.vertexAttrib4f(2,...l.dye,l.alpha)
+      gl.uniform1f(fx.mode,modes[l.mode])
+      gl.uniform2fv(fx.direction,l.direction)
+      gl.uniform3fv(fx.flow,l.flow)
+      for (const key of ['progress','smokeOut','shine','soot']) gl.uniform1f(fx[key],l[key])
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,l.reflect?2:1)
+    }
+    if (particles.length) {
+      blend(atlas.blend)
+      gl.bindTexture(gl.TEXTURE_2D,sprites['fx-smoke-sprite'])
+      gl.bindVertexArray(vao)
+      gl.bindBuffer(gl.ARRAY_BUFFER,instances)
+      gl.bufferData(gl.ARRAY_BUFFER,particles,gl.STREAM_DRAW)
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,particles.length/12)
+      gl.bindVertexArray(null)
+    }
+    gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA)
+  }
+}
+
+function build(gl,fragment,vs=vertex) {
   const program=gl.createProgram()
-  for (const [type,src] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]) {
+  for (const [type,src] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fragment]]) {
     const sh=gl.createShader(type)
     gl.shaderSource(sh,src)
     gl.compileShader(sh)
@@ -371,11 +614,11 @@ function build(gl,fragment) {
 
 function makeNoise() {
   const map=new Uint8Array(256*256*4)
-  for(let i=0;i<map.length;i+=4) {
-    map[i]=Math.random()*256
-    map[i+1]=Math.random()*256
-    map[i+2]=Math.random()*256
-    map[i+3]=255
+  // 同一水纹底图也用于动作溶解，重载后同一幕龄可复现同一帧。
+  let seed=739
+  for(let i=0;i<map.length;i++) {
+    seed=Math.imul(seed,1664525)+1013904223
+    map[i]=i%4===3?255:seed>>>24
   }
   return map
 }
@@ -408,6 +651,7 @@ function renderer(gl,art) {
   gl.bindFramebuffer(gl.FRAMEBUFFER,fb)
   gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,shore,0)
   const sprites=Object.fromEntries(Object.keys(art).filter(k=>k!=='lake' && k!=='scarlet').map(k=>[k,texture(4,art[k].img)]))
+  const drawFilm=filmRenderer(gl,sprites,art['fx-smoke-sprite'])
   gl.useProgram(a.program)
   gl.uniform1i(a.figure,4)
   gl.uniform1i(a.noiseMap,3)
@@ -475,20 +719,13 @@ function renderer(gl,art) {
     gl.uniform1f(b.band,BAND)
     gl.uniform2f(b.gun,...v.gun)
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4)
-    if (v.scale<1) {
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,null)
-      gl.blitFramebuffer(0,0,rw,rh,0,0,bw,gl.drawingBufferHeight,gl.COLOR_BUFFER_BIT,gl.LINEAR)
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER,null)
-      gl.viewport(0,0,bw,gl.drawingBufferHeight)
-    }
-    if (!v.layers.length) return
     gl.enable(gl.BLEND)
     gl.useProgram(r.program)
     gl.uniform2f(r.size,W,H)
     gl.uniform1f(r.waterline,H-Y-v.shake[1])
     for (const layer of v.layers) {
       if (!layer.alpha) continue
-      const pad=layer.tilt?.26:0
+      const pad=Math.min(.26,Math.abs(layer.tilt)*.75)
       gl.bindTexture(gl.TEXTURE_2D,sprites[layer.asset])
       gl.uniform4f(r.bounds,projectX(v,layer.x-layer.w*pad)+v.shake[0],H-Y-v.shake[1]-(layer.h*(1+pad)+layer.y)*zoom,
         layer.w*zoom*(1+2*pad),layer.h*zoom*(1+2*pad))
@@ -499,14 +736,141 @@ function renderer(gl,art) {
       for (const key of ['age','alpha','anchor','mirror','dose','tilt','power','burst','fracture']) gl.uniform1f(r[key],layer[key])
       gl.drawArrays(gl.TRIANGLE_STRIP,0,4)
     }
+    drawFilm(v)
+    if (v.scale<1) {
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,null)
+      gl.blitFramebuffer(0,0,rw,rh,0,0,bw,gl.drawingBufferHeight,gl.COLOR_BUFFER_BIT,gl.LINEAR)
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER,null)
+      gl.viewport(0,0,bw,gl.drawingBufferHeight)
+    }
     gl.bindTexture(gl.TEXTURE_2D,null)
   }
 }
 
 const projectX=(v,x)=>v.w/2+(x-v.w/2)*v.zoom+v.pan
 
+// 二维回退复用同一层清单。小尺寸遮罩负责生长和溶解，旋转后的图像沿水平方向逐带反射。
+function flatFilm(ctx,art) {
+  function buffer(size) {
+    const canvas=document.createElement('canvas')
+    canvas.width=canvas.height=size
+    return canvas.getContext('2d')
+  }
+  const size=640,res=88,film=buffer(size),plume=buffer(size),mask=buffer(res),pixels=mask.createImageData(res,res)
+  const atlas=art['fx-smoke-sprite'],tiles=new Map()
+  function sprite(tile,r,g,b) {
+    const key=[tile,r,g,b].join('/')
+    if (!tiles.has(key)) {
+      const c=buffer(160),{frameWidth:w,frameHeight:h}=atlas
+      c.drawImage(atlas.img,tile%2*w,Math.floor(tile/2)*h,w,h,0,0,160,160)
+      const img=c.getImageData(0,0,160,160)
+      for (let i=0;i<img.data.length;i+=4) {
+        img.data[i]*=r;img.data[i+1]*=g;img.data[i+2]*=b
+      }
+      c.putImageData(img,0,0)
+      tiles.set(key,c.canvas)
+    }
+    return tiles.get(key)
+  }
+  function prepare(l,age,span) {
+    const {w,h,mode,progress,flow,direction:[dx,dy],smokeOut}=l
+    const img=art[l.asset].img
+    film.clearRect(0,0,size,size)
+    film.save()
+    film.translate(size/2,size/2)
+    film.scale(size/span,size/span)
+    film.transform(l.cos,l.sin,-l.sin,l.cos,0,0)
+    if (l.mirror) film.scale(-1,1)
+    film.translate(-w/2,-h/2)
+    const eyes=mode==='eyes'
+    if (eyes) {
+      film.drawImage(img,.6915*img.width,.483*img.height,.285*img.width,.14*img.height,0,0,w,h)
+    } else {
+      // 先以整数行置换，再整体旋转，避免相邻半透明条带在斜边上叠色。
+      const strips=size/4
+      plume.clearRect(0,0,size,size)
+      for (let i=0;i<strips;i++) {
+        const d=i/strips,wave=Math.sin(d*22-age*flow[1]*72)+.44*Math.sin(d*57+age*3.6)
+        plume.drawImage(img,0,img.height*d,img.width,img.height/strips,
+          wave*size*(flow[2]+smokeOut*.06)*.29,4*i,size,4)
+      }
+      film.drawImage(plume.canvas,0,0,w,h)
+    }
+    if (eyes || progress<1 || smokeOut>0) {
+      for (let i=0;i<res*res;i++) {
+        const u=i%res/res-.5,v=Math.floor(i/res)/res-.5
+        const r=Math.sqrt(u*u+v*v)
+        const rank=mode==='radial'?r*1.51:mode==='rise'?.5-v:.5+u*dx+v*dy
+        const noise=.23*Math.sin(27*u+age*2+Math.sin(16*v))*Math.cos(24*v-age*3)+.14*Math.sin(74*v+41*u+age*5)
+        const enter=eyes?progress*(1-ease((r-.27)/.22)):progress===1?1:ease((progress*1.3-.08-rank+noise*.32)/.15)
+        pixels.data[i*4+3]=255*enter*ease((.66+noise-smokeOut)/.24)
+      }
+      mask.putImageData(pixels,0,0)
+      film.globalCompositeOperation='destination-in'
+      film.drawImage(mask.canvas,0,0,w,h)
+    }
+    film.globalCompositeOperation='source-atop'
+    if (l.soot || l.dye[0]>1) {
+      film.fillStyle=l.soot?'#25282d':l.dye[1]>=1?'#fcc272':'#d54432'
+      film.globalAlpha=l.soot || clamp(l.dye[0]-1)*.63
+      film.fillRect(0,0,w,h)
+    }
+    if (l.shine>0 && l.shine<1) {
+      const cx=w*(l.shine*1.8-.46)
+      const glint=film.createLinearGradient(cx,0,cx+w*.21,h*.07)
+      glint.addColorStop(0,'#fff4da00');glint.addColorStop(.5,'#fff4da77');glint.addColorStop(1,'#fff4da00')
+      film.globalAlpha=1
+      film.fillStyle=glint
+      film.fillRect(0,0,w,h)
+    }
+    film.restore()
+  }
+  return v=>{
+    const {age,y:Y,particles:p}=v
+    ctx.save()
+    ctx.translate(projectX(v,0),Y*(1-v.zoom))
+    ctx.scale(v.zoom,v.zoom)
+    for (const l of v.effects) {
+      const span=Math.hypot(l.w,l.h),left=l.x-span/2,top=l.y-span/2
+      const bottom=l.reflect?Math.min(span,Y-top):span
+      if (bottom<=0) continue
+      prepare(l,age,span)
+      ctx.globalCompositeOperation=l.blend==='screen'?'screen':'source-over'
+      ctx.globalAlpha=l.alpha
+      ctx.drawImage(film.canvas,0,0,size,size*bottom/span,left,top,span,bottom)
+      if (!l.reflect) continue
+      film.save()
+      film.globalCompositeOperation='source-atop'
+      film.fillStyle='#04344657'
+      film.fillRect(0,0,size,size)
+      film.restore()
+      ctx.save()
+      ctx.translate(0,Y*2)
+      ctx.scale(1,-1)
+      for (let i=0;i<bottom;i+=3) {
+        const z=Y-top-i,step=Math.min(3,bottom-i)
+        const shift=(.53+z*.024)*(Math.sin(z*.62-age*4)+.41*Math.sin(z*2.2+age*7))
+        ctx.globalAlpha=l.alpha*.67*Math.exp(-z*.0022)
+        ctx.drawImage(film.canvas,0,i*size/span,size,step*size/span,left+shift,top+i,span,step+.35)
+      }
+      ctx.restore()
+    }
+    ctx.globalCompositeOperation=atlas.blend
+    for (let i=0;i<p.length;i+=12) {
+      const tile=sprite(p[i+6],p[i+8],p[i+9],p[i+10])
+      ctx.save()
+      ctx.globalAlpha=p[i+11]
+      ctx.transform(p[i+4],p[i+5],-p[i+5],p[i+4],p[i],p[i+1])
+      ctx.drawImage(tile,-p[i+2]/2,-p[i+3]/2,p[i+2],p[i+3])
+      ctx.restore()
+    }
+    ctx.restore()
+  }
+}
+
 // 无 WebGL2 的白板同样保留等比取景、镜像、锚点与权限。
 function flatRenderer(ctx,art) {
+  const drawFilm=flatFilm(ctx,art)
   return (v,actors)=>{
     const {w,h,y,cover:[cw,ch],zoom}=v
     ctx.setTransform(ctx.canvas.width/w,0,0,ctx.canvas.height/h,0,0)
@@ -527,6 +891,21 @@ function flatRenderer(ctx,art) {
     }
     ctx.fillStyle='rgba(1,12,34,'+v.night*.84+')'
     ctx.fillRect(0,0,w,h)
+    if (v.shade) {
+      const shade=ctx.createRadialGradient(v.focus,y-91,98,v.focus,y-91,w*.64)
+      shade.addColorStop(0,'#01101a00')
+      shade.addColorStop(1,'#01101a')
+      ctx.globalAlpha=v.shade
+      ctx.fillStyle=shade
+      ctx.fillRect(0,0,w,h)
+      ctx.globalAlpha=1
+    }
+    if (v.flash) {
+      ctx.globalAlpha=v.flash*.37
+      ctx.fillStyle='rgb('+v.tint.map(t=>90+Math.round(t*165)).join(',')+')'
+      ctx.fillRect(0,0,w,h)
+      ctx.globalAlpha=1
+    }
     ctx.save()
     ctx.beginPath()
     ctx.rect(0,y,w,h-y)
@@ -544,15 +923,16 @@ function flatRenderer(ctx,art) {
       ctx.restore()
     }
     ctx.restore()
+    drawFilm(v)
   }
 }
 
-async function loadArt() {
-  const manifest=await (await fetch('assets/art/manifest.json')).json()
+async function loadArt(folder) {
+  const manifest=await (await fetch(folder+'manifest.json')).json()
   const art={}
   await Promise.all(manifest.map(async entry=>{
     const img=new Image()
-    img.src='assets/art/'+entry.file
+    img.src=folder+entry.file
     await img.decode()
     if (img.naturalWidth!==entry.width || img.naturalHeight!==entry.height) throw Error('原画尺寸不符 '+entry.file)
     art[entry.file.replace('.webp','')]={...entry,img}
@@ -577,7 +957,8 @@ function changePose(c,pose,age,instant=false) {
 }
 
 export async function mountLake(canvas,mist,level) {
-  const art=await loadArt()
+  const [art,fx]=await Promise.all(['assets/art/','assets/fx/'].map(loadArt))
+  Object.assign(art,fx)
   const gl=canvas.getContext('webgl2',{alpha:false,antialias:false,depth:false,powerPreference:'high-performance'})
   const info=gl?.getExtension('WEBGL_debug_renderer_info')
   const software=info && /SwiftShader|llvmpipe|Software Rasterizer/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))
@@ -586,7 +967,7 @@ export async function mountLake(canvas,mist,level) {
   canvas.dataset.renderer=gl?'webgl2':'canvas'
   const v={time:0,night:0,pk:0,layers:[],shot:9,gun:[0,0],zoom:1,pan:0}
   const ui={hover:0,selected:0,legal:[],cue:0,cueStart:0}
-  let seats=[],xs=[],prev,last,start,goalNight,goal,enabled=true,moving,labels,dpr
+  let seats=[],xs=[],prev,last,start,goalNight,goal,initial,enabled=true,moving,labels,dpr
   let rate=1,baseAge=0,spirits=[],rhythm,offset=''
   const hud=canvas.parentElement.querySelectorAll('#summary,#surface,#below')
   const ageAt=now=>Math.max(0,baseAge+(now-start)*rate/1000)
@@ -623,6 +1004,7 @@ export async function mountLake(canvas,mist,level) {
     moving=null
     xs=layout(seats.length,v.w)
     v.pan*=v.w/before
+    initial.pan*=v.w/before
     goal=cameraGoal(prev,xs,v.w)
     castSpirits(prev)
     paint(performance.now(),0)
@@ -634,12 +1016,12 @@ export async function mountLake(canvas,mist,level) {
   function adapt(ms) {
     if (!gl || ms<=0 || ms>250 || document.hidden) return
     elapsed+=ms
-    if (++sample<60) return
-    slow=elapsed>1170?slow+1:0
-    steady=elapsed<1040?steady+1:0
-    if (slow>=2 || steady>=5) {
-      const floor=software?ceiling*.75:.5
-      const step=ceiling*.1
+    if (++sample<30) return
+    slow=elapsed>550?slow+1:0
+    steady=elapsed<520?steady+1:0
+    if (slow>=2 || steady>=10) {
+      const floor=software?ceiling*.55:.5
+      const step=ceiling*(software && slow?.15:.1)
       resolution(Math.max(floor,Math.min(ceiling,v.scale+(slow?-step:step))))
       slow=steady=0
     }
@@ -667,6 +1049,7 @@ export async function mountLake(canvas,mist,level) {
     // 撤权时连同正在淡出的夜行纹理、跟焦偏移一起清除。私屏选中环不驱动姿态。
     const clearNight=!f.identities && (goalNight || prev?.phase==='night' || reset && prev?.identities)
     if (reset || clearNight) {v.zoom=1;v.pan=0}
+    initial={zoom:v.zoom,pan:v.pan,night:v.night}
     v.departures=[]
     seats=xs.map((_,i)=>{
       const id=i+1,pose=poseFor(f,id)
@@ -674,6 +1057,7 @@ export async function mountLake(canvas,mist,level) {
       const exiting=!reset && !clearNight && prev?.game===f.game && (seats[i]?.pose.asset==='pose-last' || seats[i]?.pose.asset==='pose-hunter')
       const dying=pose.asset==='empty' && (f.gone?.includes(id) || exiting)
       const c=old || {id,hover:0,lift:Number(pose.active),layers:[]}
+      c.startLift=c.lift
       if (dying) {
         v.departures.push(id)
         if (!old || old.pose.asset==='empty') changePose(c,idlePose(id),0,true)
@@ -712,9 +1096,9 @@ export async function mountLake(canvas,mist,level) {
       offset=shift
       for (const el of hud) el.style.translate=shift
     }
-    const approach=1-Math.exp(-dt*4.2)
+    const approach=1-Math.exp(-v.age*4.2)
     for (const key of ['zoom','pan']) {
-      v[key]+=(goal[key]-v[key])*approach
+      v[key]=initial[key]+(goal[key]-initial[key])*approach
       if (Math.abs(goal[key]-v[key])<(key==='zoom'?.00005:.04)) v[key]=goal[key]
     }
     if (moving) {
@@ -729,7 +1113,7 @@ export async function mountLake(canvas,mist,level) {
     v.shot=prev.shot?v.age:9
     v.gun=prev.shot?prev.shot.map(id=>xs[id-1]):[xs[prev.source-1] || 0,0]
     v.blade=prev.fx==='knife' && prev.target?xs[prev.target-1]:0
-    v.night+=(goalNight-v.night)*(1-Math.exp(-dt*2.2))
+    v.night=goalNight+(initial.night-goalNight)*Math.exp(-v.age*2.2)
     v.pk=Number(prev.phase==='pk')
     v.layers=spirits.filter(l=>v.age>=l.delay)
     for (const l of v.layers) animateSpirit(l,v.age,v.w)
@@ -742,7 +1126,7 @@ export async function mountLake(canvas,mist,level) {
     for (const [i,c] of seats.entries()) {
       const {id,pose}=c,x=projectX(v,xs[i])
       const active=Number(pose.active)
-      c.lift+=(active-c.lift)*(1-Math.exp(-dt*6))
+      c.lift=active+(c.startLift-active)*Math.exp(-v.age*6)
       c.hover+=(Number(ui.hover===id)-c.hover)*(1-Math.exp(-dt*12))
       const lift=ease(c.lift)
       const retreat=clamp((v.zoom-1)*22)*(1-lift)
@@ -779,8 +1163,9 @@ export async function mountLake(canvas,mist,level) {
       }
       if (k===1 && c.layers.length>1) c.layers=[c.incoming]
     }
+    v.effects=cinematicLayers(prev,v,xs,art)
+    v.particles=paintLake(fog,prev,v,xs,ui)
     draw(v,actors)
-    paintLake(fog,prev,v,xs,ui)
   }
   function toggleReflections(on) {
     enabled=on

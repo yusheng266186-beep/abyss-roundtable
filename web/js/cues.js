@@ -12,6 +12,9 @@ export const beat=Object.freeze({
 export const clamp=x=>Math.min(1,Math.max(0,x))
 export const ease=x=>clamp(x)**2*(3-2*clamp(x))
 
+// 只接受投影后的导演行动。身份倒影开关独立控制水底虚影。
+export const canPlayFx=f=>f.phase!=='night' || Boolean(f.observer?.role && f.reflectionSeat && !f.human && !f.seat)
+
 // 读音合成只使用当前字幕。标点延长静默，字形决定相邻音节的重音与长短。
 export function cadence(text,seconds) {
   let length=0
@@ -40,6 +43,7 @@ const shots={
   duel:[blue,.28],last:[[1,.87,.66],.37],waiting:[gold,.17]
 }
 export function feedback(f,age,xs,width) {
+  if (!canPlayFx(f)) return {focus:width/2,tint:blue,shade:0,shake:[0,0],flash:0,shock:-1}
   const {fx,phase}=f
   const evil=fx==='inspect' && f.inspectResult==='查杀'
   const key=phase==='pk'?'duel':phase==='last'?'last':evil && age>=beat.inspect?'thunder':fx
@@ -54,7 +58,7 @@ export function feedback(f,age,xs,width) {
   const impact=amplitude && !(fx==='knife' && !f.target || fx==='exile' && !f.gone.length || leaders && !leaders.length)
   const d=age-hit
   const punch=impact && d>=0 && d<.42?amplitude*(1-d/.42)**3:0
-  const flash=punch?1-ease(d/.12):0
+  const flash=punch?1-ease(d/(key==='thunder'?.10:.12)):0
   const shake=punch?[punch*Math.cos(d*97),-punch*.69*Math.cos(d*133)]:[0,0]
   return {focus,tint,shade:depth*power,shake,flash,shock:impact && d>=0 && d<2.4?d:-1}
 }

@@ -137,6 +137,7 @@ h1,#scores,.seat b,#surface p,#below p {-webkit-text-stroke:.022em currentColor}
 .seat b,.seat span {position:absolute;left:50%;transform:translateX(-50%)}
 .seat b {top:0;font-weight:900;transition:opacity .64s}
 .seat.speaking b {font:900 var(--label)/.64rem var(--song);color:var(--red)}
+.night .seat b {text-shadow:0 .02rem .05rem #001120,0 0 .13rem #001120b8}
 .night .seat.speaking b {color:#ff806b}
 .seat:hover:not(:disabled) {color:var(--red)}
 .night .seat:hover:not(:disabled) {color:var(--gold)}

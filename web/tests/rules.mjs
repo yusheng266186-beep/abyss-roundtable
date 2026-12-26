@@ -5,10 +5,10 @@ import {logPanel,profile,report,journal} from '../js/panels.js'
 import assert from 'node:assert/strict'
 import {simulations,story,annotate} from '../js/sim-scenarios.js'
 import {timeline,audit} from '../js/debug-studio.js'
-import {readFileSync} from 'node:fs'
+import {readFileSync,readdirSync} from 'node:fs'
 import {pages,poseFor,cameraGoal,layout,viewport,spriteBounds} from '../js/stage.js'
 import {minimum,beat,cadence,feedback} from '../js/cues.js'
-import {reflections,animateSpirit} from '../js/salt-lake-gl.js'
+import {reflections,animateSpirit,cinematicLayers} from '../js/salt-lake-gl.js'
 import {paintLake} from '../js/lake-fx.js'
 import {soundStage,seatPan,flipTime} from '../js/sfx.js'
 import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,ACTIONS,match} from '../js/protocol.js'
@@ -815,6 +815,95 @@ const art=Object.fromEntries(JSON.parse(readFileSync(new URL('../assets/art/mani
 const spiritsFor=f=>reflections(f,layout(f.config.n),art,1920)
 const shotAt=(f,age)=>feedback(f,age,layout(f.config.n),1920)
 
+const fxManifest=JSON.parse(readFileSync(new URL('../assets/fx/manifest.json',import.meta.url)))
+const allArt={...art,...Object.fromEntries(fxManifest.map(a=>[a.file.slice(0,-5),a]))}
+const fxNames=fxManifest.map(a=>a.file.slice(0,-5))
+function filmAt(f,age) {
+  const xs=layout(f.config.n),layers=spiritsFor(f).map(l=>animateSpirit(l,age,1920))
+  const v={...viewport(1920,1080),age,zoom:1,pan:0,shake:[0,0],departures:[],layers,
+    heights:xs.map(()=>168),energy:.3,closing:1,finale:f.result==='狼人胜'?-1:f.result==='好人胜'?1:2}
+  v.effects=cinematicLayers(f,v,xs,allArt)
+  const ctx={canvas:{width:1920,height:1080},resetTransform(){},clearRect(){},setTransform(){},
+    beginPath(){},ellipse(){},moveTo(){},lineTo(){},stroke(){}}
+  const data=paintLake(ctx,f,v,xs,{legal:[],cue:0,cueStart:0})
+  assert.ok(data.every(Number.isFinite))
+  return {effects:v.effects,data}
+}
+
+test('电影特效清单和磁盘一一对应，锚点、比例、混合及四格边界完整',()=>{
+  const folder=new URL('../assets/fx/',import.meta.url)
+  assert.equal(fxManifest.length,12)
+  assert.equal(new Set(fxNames).size,12)
+  assert.deepEqual(fxManifest.map(a=>a.file).sort(),readdirSync(folder).filter(f=>f.endsWith('.webp')).sort())
+  for (const entry of fxManifest) {
+    const {file,width,height,anchorX,anchorY,category,desc,blend}=entry
+    const bytes=readFileSync(new URL(file,folder))
+    assert.equal(bytes.toString('ascii',0,4),'RIFF')
+    assert.equal(bytes.toString('ascii',8,12),'WEBP')
+    assert.ok(category && desc && width>0 && height>0)
+    assert.deepEqual([anchorX,anchorY],[.5,.5])
+    assert.equal(blend,/^fx-(check-gold|check-crimson|elixir|shatter|smoke-sprite)\.webp$/.test(file)?'screen':'normal')
+    if (category==='particle') {
+      const {columns,rows,frameWidth,frameHeight}=entry
+      assert.deepEqual([columns,rows,frameWidth*columns,frameHeight*rows],[2,2,width,height])
+    }
+  }
+})
+
+test('真实高光逐招命中十二张贴图，查验、冰盾和警徽按幕龄切换，本体与倒影共用参数',()=>{
+  const seen=new Set(),tiles=new Set()
+  for (const [index,age,expected] of [
+    [1,.7,[]],[2,.35,[]],[2,.59,['claw']],[3,.51,['aegis']],[4,.92,['aegis','elixir']],
+    [4,1.13,['shatter']],[5,1.14,['astrolabe']],[6,1.14,['astrolabe']],
+    [5,1.4,['astrolabe','check-gold']],[6,1.23,['astrolabe','check-crimson']],
+    [7,1.3,['elixir']],[8,1.23,['venom']],[13,1.3,['emblem']],[14,.73,['emblem']],
+    [15,.44,['emblem']],[15,.52,['emblem-shatter']],[21,.29,[]],[21,.46,['muzzle']],
+    [21,1.44,['muzzle']],[16,.86,[]],[17,.59,[]],[19,.57,[]],[20,1.3,[]],[24,1.5,[]],[25,1.6,[]],[26,1.62,[]]
+  ]) {
+    const view=project(highlight(index).frame,true)
+    const {effects,data}=filmAt(view,age)
+    const main=effects.filter(l=>l.asset.startsWith('fx-'))
+    assert.deepEqual(main.map(l=>l.asset),expected.map(name=>'fx-'+name),scenes[index][0])
+    for (const l of main) {
+      assert.ok(l.reflect && l.progress>0 && l.smokeOut<1 && l.flow[2]>0)
+      assert.equal(l.blend,allArt[l.asset].blend)
+      assert.equal(l.mode,/claw|muzzle|check/.test(l.asset)?'wipe':/aegis|venom|elixir/.test(l.asset)?'rise':'radial')
+      seen.add(l.asset)
+    }
+    assert.ok(data.length>0 && data.length%12===0,scenes[index][0])
+    for (let i=6;i<data.length;i+=12) tiles.add(data[i])
+    seen.add('fx-smoke-sprite')
+    assert.deepEqual(filmAt(view,4.6).effects,[])
+    assert.deepEqual(filmAt(view,age),{effects,data})
+  }
+  assert.deepEqual(tiles,new Set([0,1,2,3]))
+  assert.deepEqual(seen,new Set(fxNames))
+  const knife=project(highlight(2).frame,true)
+  assert.ok(!filmAt(knife,.74).effects[0].mirror)
+  assert.ok(filmAt({...knife,target:1},.74).effects[0].mirror)
+  assert.ok(filmAt(knife,1.84).effects[0].smokeOut>0)
+  assert.deepEqual(filmAt(knife,2.5).effects,[])
+  assert.deepEqual(filmAt({...knife,target:undefined},.9).effects,[])
+  assert.deepEqual(filmAt(project(highlight(21).frame,true),2.2).effects,[])
+  const inspect=project(highlight(5).frame,true)
+  assert.deepEqual(filmAt(inspect,1.1),filmAt({...inspect,inspectResult:'查杀'},1.1))
+})
+
+test('夜幕的三种受限视角不下发特效实例，切回时清空正在消散的纹理与粒子',()=>{
+  for (const i of [1,2,3,4,5,6,7,8]) {
+    const raw=highlight(i).frame,human={...raw,human:2,seat:{id:2,role:'平民'}}
+    for (const f of [project(raw),project(human,true),project(human,true,true)]) {
+      for (const age of [0,.3,.52,.68,1.05,1.18,1.48,2.05,3.11]) {
+        const {effects,data}=filmAt(f,age)
+        assert.deepEqual(effects,[])
+        assert.equal(data.length,0)
+        const {shake,flash,shade,shock}=shotAt(f,age)
+        assert.deepEqual([shake,flash,shade,shock],[[0,0],0,0,-1])
+      }
+    }
+  }
+})
+
 test('报名和留选整组定案后按轮序公开，暗选中禁止候选席与退水信息外流',()=>{
   const {frames}=new Director('extra')
   const run=frames.find(f=>f.phase==='run'),stay=frames.find(f=>f.phase==='stay')
@@ -858,8 +947,9 @@ test('六次冲击按幕龄采样，闪帧限于 120 毫秒，空刀与无正票
     assert.equal(hit.flash,1)
     assert.ok(hit.shade>=.2 && hit.shade<=.45)
     assert.ok(Math.hypot(...hit.shake)>5)
-    assert.ok(shotAt(f,at+.06).flash>.49)
-    assert.equal(shotAt(f,at+.121).flash,0)
+    const duration=index===6?.1:.12
+    assert.ok(Math.abs(shotAt(f,at+duration/2).flash-.5)<1e-6)
+    assert.equal(shotAt(f,at+duration+.001).flash,0)
     assert.deepEqual(shotAt(f,at+.43).shake,[0,0])
     assert.deepEqual(shotAt(f,at-.01).shake,[0,0])
     assert.deepEqual(shotAt(f,at),hit)
@@ -906,20 +996,18 @@ test('方向、位移、回落、奶穿双影碎盾与最后一席翻牌后的�
   for (const f of [{...win,phase:'night'},{...win,roles:{}},end,project(highlight(26).frame)]) assert.deepEqual(spiritsFor(f),[])
 })
 
-test('所有技能伪装为夜幕，盲猜、真人共屏与本席私屏均不产生虚影、染色、镜头或额外粒子',t=>{
+test('所有技能伪装为夜幕，盲猜、真人共屏与本席私屏均不产生虚影、染色、镜头或额外粒子',()=>{
   // 记录实际绘制指令，覆盖透视字段误放顶层的情况。私屏按钮选择反馈不参与技能。
-  const gradient={addColorStop(){}}
-  globalThis.document={createElement:()=>({getContext:()=>({createRadialGradient:()=>gradient,fillRect(){}})})}
-  t.after(()=>{delete globalThis.document})
   const night=highlight(0).frame
   function draw(f) {
     const calls=[]
-    const c={canvas:{width:1920,height:1080},createLinearGradient:()=>gradient}
+    const c={canvas:{width:1920,height:1080}}
     for (const name of ['resetTransform','clearRect','setTransform','fillRect','drawImage','beginPath','moveTo','lineTo','stroke','ellipse'])
       c[name]=(...args)=>calls.push([name,c.globalAlpha,...args])
     const v={...viewport(1920,1080),zoom:1,pan:0,time:9,age:.71,night:1,closing:0,finale:0,
       departures:[],layers:spiritsFor(f),...shotAt(f,.71)}
-    paintLake(c,f,v,layout(f.config.n),{legal:[]})
+    assert.equal(paintLake(c,f,v,layout(f.config.n),{legal:[]}).length,0)
+    assert.deepEqual(cinematicLayers(f,v,layout(f.config.n),allArt),[])
     return calls
   }
   const expected=draw(project(night))
