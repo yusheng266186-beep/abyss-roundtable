@@ -10,7 +10,10 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createApp } from '../index.js'
 import { createReplayStore } from '../recorder.js'
-import { COATS_BY_GENDER, connect, preset, project, voiceGender } from '../../web/js/protocol.js'
+import { COATS_BY_GENDER, connect, GPT_MODELS, preset, project, voiceGender } from '../../web/js/protocol.js'
+import { rateMatch } from '../../web/js/scoring.js'
+import { finaleMvp, finaleRoster } from '../../web/js/charts.js'
+import { Director } from '../../tests/fixtures/mock-director.js'
 import { ReplayDirector } from '../../web/js/replay-director.js'
 import { timeline, replaySteps, transport, roundButtons, previewStep, replayAudio } from '../../web/js/replay-transport.js'
 import { audit } from '../../tests/fixtures/projection-audit.js'
@@ -454,6 +457,54 @@ test('录像去重、只对导演语音发送回放授权，缺失独立统计�
   assert.equal(calls.length,2)
 })
 
+test('终局荣誉条、命运牌和角色档案共用原评分，旧录像现场补算，和局只显示 MVP', () => {
+  for (const mode of ['classic','extra','draw']) {
+    const view = project(new Director(mode).frames.at(-1))
+    const ratings = rateMatch(view), { mvp, svp, seats } = ratings
+    const old = { ...view, finale: undefined }
+    const saved = { ...view, finale: { ...view.finale, ratings } }
+    const html = report(saved), bar = finaleMvp(saved), roster = finaleRoster(saved)
+    assert.ok(bar && html.includes(bar) && html.indexOf(bar) < html.indexOf('全席身份与命运'))
+    assert.ok(html.includes(roster))
+    assert.equal(finaleMvp(old), bar)
+    assert.equal(finaleRoster(old), roster)
+    assert.equal(report(old), html)
+    assert.equal(bar.includes('SVP'), !!svp)
+    assert.equal((roster.match(/class="rating-score"/g) || []).length, view.config.n)
+    for (const { id, model, role, score, grade, title, tags, comment } of Object.values(seats)) {
+      const detail = profile(saved, id)
+      const card = roster.match(new RegExp('<button [^>]*data-profile="'+id+'".*?</button>', 's'))[0]
+      assert.equal(detail, profile(old, id))
+      assert.match(detail, /class="portrait".*class="profile-rating".*class="radar"/s)
+      for (const text of [score+' · '+grade, comment]) assert.ok(card.includes(text) && detail.includes(text))
+      for (const tag of tags) assert.ok(detail.includes(tag))
+      assert.equal(card.includes('data-award='), !!title)
+      if (id!==mvp && id!==svp) continue
+      const award = 'data-award="'+title.toLowerCase()+'"'
+      assert.ok(card.includes(award) && detail.includes(award) && detail.includes(title))
+      const button = bar.match(new RegExp('<button [^>]*data-profile="'+id+'".*?</button>', 's'))[0]
+      for (const text of [model,role,title,score+' · '+grade,...tags,comment]) assert.ok(button.includes(text))
+    }
+    seats[mvp].comment = '原评分<保留>。'
+    for (const content of [report(saved),profile(saved,mvp),finaleRoster(saved)]) {
+      assert.match(content,/原评分&lt;保留&gt;。/)
+      assert.doesNotMatch(content,/<保留>/)
+    }
+    const live = project({ ...saved, phase:'night' })
+    assert.doesNotMatch(report(live)+profile(live,mvp)+finaleMvp(live)+finaleRoster(live), /rating-score|MVP|SVP|原评分/)
+  }
+})
+
+test('仅九席组局可切换 GPT 专场，排座洗牌后仍能识别阵容', () => {
+  const nine = preset(9)
+  assert.doesNotMatch(setupPanel(preset(7),0), /GPT 专场/)
+  assert.match(setupPanel(nine,0), /data-key="gpt"[^>]*aria-pressed="false"[^>]*>GPT 专场/)
+  nine.seats.forEach((s,i)=>{ s.model=GPT_MODELS[8-i] })
+  const panel = setupPanel(nine,0)
+  assert.match(panel, /data-key="gpt"[^>]*aria-pressed="true"/)
+  for (const name of GPT_MODELS) assert.ok(panel.includes(name))
+})
+
 test('复盘专区仅终局可见，双轨按座号展示，赛后原声无导演令牌且可断网回听', async t => {
   const { app, api, request } = await theatre(t, { invoke: async(id,prompt)=>{
     if (!prompt.jsonSchema.properties.lessons) return invoke(id,prompt)
@@ -787,7 +838,7 @@ test('三字体视觉均衡契约：主标题与操作按钮用宋体，发言�
   }
   for (const selector of ['.join','.choices button','.rounds button,.quick-nav .toggle,.quick-nav [data-do=jumpEnd],#dock .transport .toggle'])
     assert.match(rule(selector),/font-family:\s*var\(--song\)/,selector)
-  for (const selector of ['body','.transcript','.lines button','.review-grid p'])
+  for (const selector of ['body','.transcript','.lines button','.review-grid p','.rating-comment'])
     assert.match(rule(selector),/font:\s*400 [^;]*var\(--sans\)/,selector)
   for (const selector of ['#surface','#surface p','.entry p,.secret p'])
     assert.doesNotMatch(rule(selector)??'',/font(?:-family)?:/,selector+' 应继承无衬线体')
@@ -800,7 +851,7 @@ test('三字体视觉均衡契约：主标题与操作按钮用宋体，发言�
   assert.match(rule('.seat-ref'),/font:\s*500 \.96em var\(--sans\)/)
   const tabular=new Set([...css.matchAll(/([^{}]+)\{[^{}]*font-variant-numeric:\s*tabular-nums/g)]
     .flatMap(([,selectors])=>selectors.trim().split(/\s*,\s*/)))
-  for (const selector of ['.seat','.seat-ref','.seat .vote-tally','#parts.meter','.metrics strong','table'])
+  for (const selector of ['.seat','.seat-ref','.seat .vote-tally','#parts.meter','.metrics strong','table','.rating-score'])
     assert.ok(tabular.has(selector),selector+' 应使用等宽数字')
   for (const [selector,width] of [['.star-seat text',1.5],['.flow',1.3],['.flow.heavy,.legend .heavy',2.2],
     ['.flow.changed,.legend .changed',2],['.flow.shot',2.2]])

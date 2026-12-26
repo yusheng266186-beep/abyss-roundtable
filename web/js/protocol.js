@@ -3,7 +3,7 @@
 // {v:2, game, seq, config, day, phase, alive, badge, order, direction,
 //  title, line, speaker?, thinking?, pair?, shot?, ballots, history, result?, roles?, recap?, postgame?,
 //  observer?:{title?,line?,audio?,cues?,speaker?,quote?,detail?,dialogue?,role?,fx?,target?}, seat?:{id,role,rights,brief,records,turn?,potions?}}
-// history 只含公开记录 {day,title,speaker?,line,links?,ballot?}。roles、recap 与 finale.nights 只随终局发送。
+// history 只含公开记录 {day,title,speaker?,line,links?,ballot?}。roles、recap 与 finale（含 nights、ratings）只随终局发送。
 // 夜间对外只有 night。服务器按会话分流，玩家流禁止附 observer 或他席私讯，
 // 未结清的共同行动不得广播。不广播其他人的提交、改错、锁定与顺序。
 // turn = {id,kind,label,choices:[{action,target?}],error?,attempts?,audience}。
@@ -20,8 +20,10 @@
 // pack、inspectResult、clash、identities、potions、thoughts。共屏按整夜单幕投影。
 export const GODS = ['预言家','女巫','猎人','守卫']
 export const SELF = ['禁止','仅首夜','全程']
+export const GPT_MODELS = ['GPT-6.3 Astra','GPT-6.2 Astra','GPT-6.2 Sol','GPT-6.1 Terra','GPT-6.1 Sol',
+  'GPT-6 Astra','GPT-6 Sol','GPT-6 Luna','GPT-5.6 Luna']
 export const MODELS = ['OpenAI 6.3Astra','Gemini Neon','Gemini Helium','OpenAI 6.2Sol','混元 Hy4.1','深度 DeepSeek',
-  '月之暗面 Kimi3.2','通义 Qwen4Max','稀宇 MiniMax','智谱 GLM-5.4','Claude Opus','字节豆包']
+  '月之暗面 Kimi3.2','通义 Qwen4Max','稀宇 MiniMax','智谱 GLM-5.4','Claude Opus','字节豆包',...GPT_MODELS]
 export const JUDGE_VOICE='灵决冥'
 export const VOICES_BY_GENDER={
   male:['灵阅川','灵渊霆','灵惊鸿','灵旭扬','灵断尘','灵思齐'],
@@ -248,7 +250,8 @@ export function project(frame,god=false,privateSeat=false) {
     return {...pub,identities,thoughts:cleanThoughts(thoughts),potions}
   }
   const id=actor(frame,observer)
-  const {role,dialogue,audio,cues,postgame,...details}=observer
+  // 终局字段只认顶层裁判公告，导演附轨不能提前揭牌或覆盖评分。
+  const {role,dialogue,audio,cues,result,roles,recap,finale,ratings,postgame,...details}=observer
   if (typeof details.quote==='string') details.quote=stripVoiceTags(details.quote)
   if (typeof details.detail==='string') details.detail=stripVoiceTags(details.detail)
   if (typeof details.line==='string') details.line=stripVoiceTags(details.line)

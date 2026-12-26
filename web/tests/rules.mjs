@@ -1,6 +1,7 @@
 // 从仓库根目录运行 node --test web/tests/rules.mjs，无额外依赖。
 import {test} from 'node:test'
-import {mentions,constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards} from '../js/charts.js'
+import {mentions,constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards,modelShort} from '../js/charts.js'
+import {rateMatch} from '../js/scoring.js'
 import {logPanel,profile,report,journal,seatVote} from '../js/panels.js'
 import assert from 'node:assert/strict'
 import {simulations,story,annotate} from '../../tests/fixtures/sim-scenarios.js'
@@ -15,7 +16,7 @@ import {reflections,animateSpirit,cinematicLayers} from '../js/salt-lake-gl.js'
 import {paintLake} from '../js/lake-fx.js'
 import {soundStage,seatPan,flipTime} from '../js/sfx.js'
 import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,stripVoiceTags,ACTIONS,
-  COATS_BY_GENDER,voiceGender,seatGender,defaultCoat} from '../js/protocol.js'
+  COATS_BY_GENDER,voiceGender,seatGender,defaultCoat,MODELS} from '../js/protocol.js'
 import {locks,loadPrefs,savePrefs} from '../js/controls.js'
 import {Director,scenes,examples,highlight,startCustom} from '../../tests/fixtures/mock-director.js'
 
@@ -108,6 +109,14 @@ test('经典剧本、盲猜投影、三段录音及公开轨隔离',()=>{
   }
   assert.equal(frames.at(-1).result,'好人胜')
   assert.equal(new Director('draw').frames.at(-1).result,'和局')
+})
+
+test('原阵容缩略名不变，九席 GPT 保留版本与系列且互不重名',()=>{
+  assert.deepEqual(MODELS.slice(0,12).map(modelShort),['6.3Astra','Neon','Helium','6.2Sol','Hy4.1','DeepSeek',
+    'Kimi3.2','Qwen4Max','MiniMax','GLM-5.4','Opus','字节豆包'])
+  const short=MODELS.slice(12).map(modelShort)
+  assert.deepEqual(short,['6.3Astra','6.2Astra','6.2Sol','6.1Terra','6.1Sol','6Astra','6Sol','6Luna','5.6Luna'])
+  assert.equal(new Set(short).size,9)
 })
 
 test('五至十二席预设的模型与声线配对完整，背影按性别轮换，法官单独标注',()=>{
@@ -736,6 +745,103 @@ test('星盘分轮保留公开点名、实枪、警长加权与复票，攻防�
   assert.doesNotMatch(constellationGraph(waiting),/flow vote/)
   assert.equal((logPanel(waiting).match(/<table>/g) || []).length,1)
 })
+const ending=mode=>project(new Director(mode).frames.at(-1))
+test('八局终局评分和旧录像逐席一致，按阵营选 MVP 与 SVP，和局仅全场第一获奖',()=>{
+  for (const v of [null,{}, {...ending('red'),roles:null}, {...ending('red'),result:null},
+    {...ending('red'),config:{seats:[]}}]) assert.equal(rateMatch(v),null)
+  for (const [mode] of simulations) {
+    const view=ending(mode),before=structuredClone(view)
+    const ratings=rateMatch(view),{ranking,mvp,svp,seats}=ratings
+    assert.deepEqual(view,before)
+    assert.deepEqual(rateMatch({...view,finale:undefined}),ratings)
+    assert.deepEqual(rateMatch({...view,recap:['第1夜 · 刀落2号。2号刀死']}),ratings)
+    assert.deepEqual(ranking.toSorted((a,b)=>a-b),ids(view.config.n))
+    const draw=view.result==='和局'
+    assert.equal(mvp,draw?ranking[0]:ranking.find(id=>seats[id].won))
+    assert.equal(svp,draw?0:ranking.find(id=>!seats[id].won))
+    for (const [i,id] of ranking.entries()) {
+      const {score,grade,model,role,camp,won,title,tags,comment}=seats[id]
+      assert.ok(Number.isInteger(score) && score>=50 && score<=99)
+      assert.ok(!i || score<=seats[ranking[i-1]].score)
+      assert.equal(grade,score>=90?'S':score>=82?'A+':score>=74?'A':score>=65?'B':'C')
+      assert.equal(model,view.config.seats[id-1].model)
+      assert.equal(role,view.roles[id])
+      assert.equal(camp,role==='狼人'?'狼人':'好人')
+      assert.equal(won,view.result===camp+'胜')
+      assert.equal(title,id===mvp?'MVP':id===svp?'SVP':'')
+      assert.ok(tags.length>=1 && tags.length<=2)
+      assert.match(comment,/^[^。]+。$/)
+      assert.doesNotMatch(comment,/undefined|NaN/)
+    }
+  }
+  const upset=rateMatch(ending('clash'))
+  assert.equal(upset.ranking[0],upset.svp)
+  assert.equal(upset.seats[upset.mvp].camp,'狼人')
+})
+
+test('同分依次比较胜方、存活和座号，无败方不授 SVP',()=>{
+  const view={config:preset(5),roles:{1:'狼人',2:'预言家',3:'平民',4:'猎人',5:'平民'},
+    alive:[3,5],result:'好人胜',finale:{nights:[{day:1,knife:2,deaths:[{id:2,cause:'刀死'}]}]},
+    history:[{day:1,speaker:1,line:'我先说。'},{day:1,gone:[1]},...['发言','遗言'].map(line=>({speaker:4,line}))]}
+  const {ranking,seats}=rateMatch(view)
+  assert.equal(seats[4].score,seats[5].score)
+  assert.equal(seats[1].score,seats[2].score)
+  assert.deepEqual(ranking,[3,5,4,2,1])
+  assert.equal(rateMatch({...view,roles:{...view.roles,1:'平民'}}).svp,0)
+})
+
+test('查验、刀口、救守、毒药与开枪均查实目标和死因，不给已出局的狼补后续战果',()=>{
+  const base={...ending('full'),history:[],finale:{nights:[]}}
+  const score=(id,night,history=[])=>rateMatch({...base,history,finale:{nights:night?[{day:1,...night}]:[]}}).seats[id]
+  const check=target=>score(1,{check:{id:1,target},deaths:[]})
+  assert.ok(check(3).score>check(2).score && check(2).score>score(1).score)
+  assert.match(check(3).comment,/3号是狼人/)
+  const checks=targets=>rateMatch({...base,finale:{nights:targets.map(target=>({check:{target},deaths:[]}))}}).seats[1]
+  assert.deepEqual(checks([3,3]),check(3))
+  assert.match(checks([3,7]).comment,/查出2名狼人/)
+  const saved={knife:2,save:2,deaths:[]},guarded={knife:2,guard:2,deaths:[]}
+  assert.ok(score(4,saved).tags.includes('妙手回春'))
+  assert.ok(score(10,guarded).score>score(10).score)
+  const clash={...saved,guard:2,deaths:[{id:2,cause:'奶穿死'}]}
+  for (const id of [4,10]) assert.deepEqual(score(id,clash),score(id))
+  assert.deepEqual(score(4,{knife:3,save:3,deaths:[]}),score(4))
+  assert.deepEqual(score(10,{...guarded,poison:2,deaths:[{id:2,cause:'毒死'}]}),score(10))
+  const poison=id=>score(4,{poison:id,deaths:[{id,cause:'毒死'}]})
+  assert.ok(poison(3).score>score(4).score && poison(2).score<score(4).score)
+  assert.ok(poison(2).tags.includes('误毒好人'))
+  assert.deepEqual(score(4,{poison:3,deaths:[]}),score(4))
+  const shot=id=>score(6,null,[{shot:[6,id],gone:[id]}])
+  assert.ok(shot(3).tags.includes('一枪带狼'))
+  assert.ok(shot(3).score>score(6).score && shot(2).score<score(6).score)
+  assert.ok(shot(2).tags.includes('误射好人'))
+  const wolves=rateMatch(ending('classic')).seats
+  assert.ok(wolves[7].tags.includes('狼队击杀神职'))
+  assert.ok(!wolves[3].tags.includes('狼队击杀神职'))
+})
+
+test('放逐、改投、半票、交徽和非过发言分别计分，口头自称与竞选票均不作实',()=>{
+  const view={...ending('full'),finale:{nights:[]}}
+  const seat=(...history)=>rateMatch({...view,history}).seats[2]
+  const vote=(target,badge=0,kind='vote')=>({ballot:tally(kind,[2,3],{2:{target},3:{target:5}},badge)})
+  assert.deepEqual(seat(vote(3,0,'elect')),seat())
+  assert.ok(seat(vote(1)).score<seat(vote(5)).score && seat(vote(5)).score<seat().score)
+  assert.ok(seat(vote(3)).score>seat().score)
+  assert.ok(seat(vote(3),vote(7)).tags.includes('连续投狼'))
+  const revote=vote(3,0,'revote')
+  revote.ballot.changes=[revote.ballot.votes[0]]
+  assert.ok(seat(vote(5),revote).score>seat(vote(5),vote(3)).score)
+  assert.ok(seat(vote(3,2)).tags.includes('关键半票'))
+  assert.ok(seat(vote(3,2)).score>seat(vote(3)).score)
+  const hand={title:'警徽',line:'2号交徽给5号。'}
+  assert.ok(seat(hand).score>seat().score)
+  assert.deepEqual(seat({...hand,line:'2号交徽给3号。'}),seat())
+  const speech=seat({...hand,speaker:2})
+  assert.ok(!speech.tags.includes('交徽同阵营'))
+  assert.ok(speech.score>seat({speaker:2,line:'[Sigh] 过。'}).score)
+  const wolf=rateMatch(ending('clash')).seats[7]
+  assert.deepEqual(wolf.tags,['放逐好人','避开选票'])
+})
+
 test('八局命运牌阵逐席核对底牌、存活与真实死因，档案入口与身份印一一对应',()=>{
   const causes=new Set()
   for (const [mode] of simulations) {

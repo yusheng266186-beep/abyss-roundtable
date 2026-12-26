@@ -46,15 +46,18 @@ async function poolStatus(lockDir) {
 export function createRouter({ executors = {}, lockDir } = {}) {
   const call = (route, request) => {
     const { provider, model } = route
-    const options = { effort: roster.effort, timeoutMs: roster.timeoutMs, ...request, model, lockDir }
+    const options = { timeoutMs: roster.timeoutMs, ...request, model, lockDir,
+      effort: request.effort ?? route.effort ?? roster.effort }
     const run = executors[provider] || adapters[provider]
     if (provider === 'codex' && executors.codex) return withCodexLock(() => run(options), options)
     return run(options)
   }
 
   async function invoke(seatId, request) {
-    const seat = request.seatRoute ? roster.seats.find(s => s.model === request.seatRoute) : roster.seats[seatId - 1]
-    if (!seat || !Number.isInteger(seatId) || !roster.seats[seatId - 1]) throw new RangeError('席号不存在')
+    const seat = request.seatRoute
+      ? roster.seats.find(s => s.model === request.seatRoute) ?? roster.extraModels?.[request.seatRoute]
+      : roster.seats[seatId - 1]
+    if (!seat?.primary || !Number.isInteger(seatId) || !roster.seats[seatId - 1]) throw new RangeError('席号不存在')
     const errors = []
     for (const route of request.polish ? [seat.primary] : [seat.primary, seat.primary, seat.backup]) {
       request.signal?.throwIfAborted()
@@ -64,6 +67,8 @@ export function createRouter({ executors = {}, lockDir } = {}) {
         return result
       } catch (error) {
         request.signal?.throwIfAborted()
+        if (error.code === 'LIMIT' && seat.primary.provider === seat.backup.provider &&
+            seat.primary.model === seat.backup.model) throw error
         errors.push(error)
       }
     }

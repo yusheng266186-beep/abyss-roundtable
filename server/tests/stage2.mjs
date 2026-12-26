@@ -1,15 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once, EventEmitter } from 'node:events'
-import { Readable } from 'node:stream'
+import { Readable, duplexPair } from 'node:stream'
+import { request as httpRequest } from 'node:http'
 import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { match } from '../../tests/fixtures/match.js'
-import { ids, preset, SELF, project, validate, GODS, COATS_BY_GENDER, VOICES_BY_GENDER,
+import { ids, preset, SELF, project, validate, GODS, GPT_MODELS, COATS_BY_GENDER, VOICES_BY_GENDER,
   defaultCoat, voiceGender } from '../../web/js/protocol.js'
+import { rateMatch } from '../../web/js/scoring.js'
 import { GameEngine, dealCards, normalizeConfig } from '../game-engine.js'
 import { DirectorPace, displayMs } from '../director-pace.js'
 import { createApp, createServer } from '../index.js'
@@ -81,7 +83,8 @@ function checkFrames(frames, view, start = 1) {
     }
     assert.equal(f.config.seats.length, f.config.n)
     assert.equal(f.fx, project(f).fx)
-    assert.ok(!('roles' in f) || f.phase === 'end')
+    if (f.phase === 'end') assert.deepEqual(f.finale.ratings, rateMatch(f))
+    else assert.ok(!('roles' in f || 'finale' in f || 'ratings' in f))
   }
 }
 
@@ -139,6 +142,32 @@ test('自由组局补齐白名单字段，固定种子复现所有抽签，不�
     assert.throws(() => normalizeConfig(invalid))
   }
   assert.throws(() => new GameEngine({ human: 8 }))
+})
+
+test('九席专场接受完整模型名，换座后按实际模型请求，首个终局随双轨发全席评分', async () => {
+  const config = normalizeConfig({ n: 9, seats: GPT_MODELS.map(model => ({ model })) })
+  assert.deepEqual(config.seats.map(s => s.model), GPT_MODELS)
+  assert.throws(() => normalizeConfig({ n: 9, seats: [{ model: '6.3Astra' }] }), /模型/)
+  const calls = new Map(), run = fake()
+  const { end, pub, director } = await play(config, null, { postgame: false, memory: false,
+    invoke(id, req) { calls.set(id, req.seatRoute); return run(id, req) } })
+  const { ratings } = end.finale
+  assert.equal(ratings.svp, 0)
+  assert.equal(ratings.mvp, ratings.ranking[0])
+  for (const { id, model } of end.config.seats) {
+    assert.equal(calls.get(id), model)
+    assert.equal(ratings.seats[id].model, model)
+  }
+  for (const frames of [pub, director]) {
+    const first = frames.find(f => f.phase === 'end')
+    assert.deepEqual(project(first, true).finale.ratings, ratings)
+    const leaked = { ratings, finale: end.finale, roles: end.roles, result: end.result }
+    const injected = { ...frames[0], ...leaked, observer: { ...frames[0].observer, ...leaked } }
+    for (const god of [false, true]) {
+      const v = project(injected, god)
+      assert.ok(!v.ratings && !v.finale && !v.roles && !v.result)
+    }
+  }
 })
 
 test('旧配置按声线补齐性别与背影，显式性别可以单独指定，冲突在开局前拒绝', () => {
@@ -983,18 +1012,33 @@ test('语音关闭、合成异常和录音缺失均仅送完整字幕，服务�
   }
 })
 
-test('真实 TCP 服务、SSE 全局、真人定案和 WAV 分段读取', async t => {
+// 沙盒禁用监听时仍走 Node 的 HTTP 编解码和流式响应，只替换两端之间的传输。
+function localFetch(server) {
+  return async (url, { method, headers, body } = {}) => {
+    const [client, peer] = duplexPair()
+    peer.remoteAddress = '127.0.0.1'
+    server.emit('connection', peer)
+    const req = httpRequest(url, { method, headers, createConnection: () => client })
+    req.end(body)
+    const [res] = await once(req, 'response')
+    return new globalThis.Response(res.statusCode === 204 ? null : Readable.toWeb(res),
+      { status: res.statusCode, headers: res.headers })
+  }
+}
+
+test('HTTP 服务经 TCP 或沙盒双工流验证 SSE 全局、真人定案和 WAV 分段读取', async t => {
   const replayRoot = await temp(t, () => server.shutdown())
   const server = createServer({ bootstrapToken:'boot', replayRoot, ttsClient, invoke: fake(talk), measure: () => 0 })
+  let fetch = globalThis.fetch, base = origin
   try {
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
+    base = 'http://127.0.0.1:' + server.address().port
   } catch (err) {
     if (err.code !== 'EPERM') throw err
-    t.skip('沙盒禁止绑定 127.0.0.1:0（EPERM），进程内 HTTP、SSE 与 Range 独立执行')
-    return
+    t.diagnostic('沙盒禁止绑定 TCP 端口，使用双工流执行完整 HTTP 测试')
+    fetch = localFetch(server)
   }
-  const base = 'http://127.0.0.1:' + server.address().port
   const html = await fetch(base+'/?boot=boot')
   assert.equal(html.status, 200)
   const login = await fetch(base+'/api/auth/bootstrap',{method:'POST',headers:{origin:base,'content-type':'application/json'},
@@ -1147,6 +1191,7 @@ test('五至十二席混合行动与协议纯核逐批对照，含轮序反转�
     const seated = new GameEngine({config,seed}).config
     const reference = [...match(seated, { deal: { ...deal, game: '离线' }, annotate: () => ({}),
       decide: (kind, id, s, options) => script(kind, id, s.day, options, s.round) })]
+    reference.at(-1).finale.ratings = rateMatch(reference.at(-1))
     const { director } = await play(config, c => script(c.kind, c.id, c.day, c.choices, c.round))
     const comparable = f => {
       const { game, seq, observer, ...fields } = f

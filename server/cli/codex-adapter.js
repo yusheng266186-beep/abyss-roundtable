@@ -55,20 +55,61 @@ async function pool(args, alternate, { timeoutMs, signal }) {
     [poolScript(), ...flags], { timeoutMs, signal })
   // 本机旧版使用 --json 和 mark-limited，仅参数确实不兼容时切换。
   try { return await call(args) } catch (error) {
-    if (error.code !== 'ARGS') throw error
+    if (error.code !== 'ARGS' || !alternate) throw error
     return call(alternate)
   }
+}
+
+async function isolatedSlot(slot) {
+  const home = slot.codex_home ?? slot.CODEX_HOME
+  if (typeof home !== 'string' || !isAbsolute(home)) return null
+  const isolated = await realpath(home).catch(error => {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
+  })
+  if (!isolated || !(await stat(isolated)).isDirectory()) return null
+  const global = join(homedir(), '.codex')
+  if (isolated === await realpath(global).catch(() => global)) return null
+  return { home: isolated, label: slot.label }
 }
 
 async function selectSlot(request) {
   const report = JSON.parse(await pool(['select', '--format', 'json'], ['select', '--json'], request))
   const slot = report.selected ?? report
-  const home = slot.codex_home ?? slot.CODEX_HOME
-  if (!home || !isAbsolute(home) || slot.eligible === false) throw new Error('无健康隔离槽位')
-  const isolated = await realpath(home)
-  const global = join(homedir(), '.codex')
-  if (isolated === await realpath(global).catch(() => global)) throw new Error('禁止使用全局账号目录')
-  return { home: isolated, label: slot.label }
+  const selected = slot.eligible !== false && await isolatedSlot(slot)
+  if (!selected) throw new Error('无健康隔离槽位，禁止使用全局账号目录')
+  return selected
+}
+
+async function drainSlot(request, tried) {
+  const available = slot => {
+    const q = slot.quota
+    return slot.label && !tried.has(slot.label) && !slot.excluded && !slot.cooldown_until_cst &&
+      !slot.cooldown && !slot.cooldown_until && !q?.rate_limit_reached_type && q?.ordinary_usage_allowed !== false &&
+      (q?.hourly_remaining ?? 1) > 0 && (q?.weekly_remaining ?? 1) > 0
+  }
+  try {
+    const report = JSON.parse(await pool(['select', '--min-hourly', '1', '--json'], null, request))
+    const slot = report.selected ?? report
+    if (slot.eligible !== false && available(slot)) {
+      const selected = await isolatedSlot(slot)
+      if (selected) return selected
+    }
+  } catch (error) {
+    // 池脚本无候选时非零退出。超时、取消和协议错误仍交给上层。
+    if (!['EXIT', 'LIMIT'].includes(error.code)) throw error
+  }
+  // status 只列白名单。放宽余量门槛，保留账号禁用、冷却和官方限额。
+  const { slots } = JSON.parse(await pool(['status', '--json'], null, request))
+  const candidates = slots.filter(s => s.quota && available(s) &&
+    !/禁用|黑名单|冷却|排除/.test(s.ineligible_reason))
+  candidates.sort(({ quota: a }, { quota: b }) =>
+    (b.hourly_remaining ?? 1) - (a.hourly_remaining ?? 1) ||
+    (b.weekly_remaining ?? 1) - (a.weekly_remaining ?? 1))
+  for (const candidate of candidates) {
+    const slot = await isolatedSlot(candidate)
+    if (slot) return slot
+  }
+  return null
 }
 
 async function runSlot(home, { exec, model, effort, prompt, schemaFile, output }) {
@@ -87,14 +128,23 @@ async function runSlot(home, { exec, model, effort, prompt, schemaFile, output }
 
 export function invoke(request) {
   return withCodexLock(async () => {
-    const slot = await selectSlot(request)
-    try {
-      return await invokeCLI('codex', request, options => runSlot(slot.home, options))
-    } catch (error) {
-      if (error.code === 'LIMIT' && slot.label) {
-        await pool(['cooldown', slot.label], ['mark-limited', slot.label, '--json'], request)
+    const drain = process.env.WEREWOLF_CODEX_DRAIN_ALL === '1'
+    const tried = new Set()
+    let slot = drain ? await drainSlot(request, tried) : await selectSlot(request)
+    while (slot) {
+      try {
+        return await invokeCLI('codex', request, options => runSlot(slot.home, options))
+      } catch (error) {
+        if (error.code !== 'LIMIT' || !slot.label) throw error
+        if (!drain) {
+          await pool(['cooldown', slot.label], ['mark-limited', slot.label, '--json'], request)
+          throw error
+        }
+        tried.add(slot.label)
+        await pool(['mark-limited', slot.label, '--json'], ['cooldown', slot.label], request)
+        slot = await drainSlot(request, tried)
       }
-      throw error
     }
+    throw Object.assign(new Error('全部 Codex 隔离槽位已达限额或不可用'), { code: 'LIMIT' })
   }, request)
 }

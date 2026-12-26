@@ -1,6 +1,7 @@
-import {ACTIONS,SELF,GODS,JUDGE_VOICE,validate,ids,numbers} from './protocol.js'
+import {ACTIONS,SELF,GODS,GPT_MODELS,JUDGE_VOICE,validate,ids,numbers} from './protocol.js'
 import {icon,bottles,safe,corners,spirit,wave} from './icons.js'
-import {constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards,face,mentions} from './charts.js'
+import {constellationGraph,voteBars,factionRings,seatRadar,matchRatings,profileRating,finaleMvp,finaleRoster,
+  finaleNights,finaleTurns,finaleTimeline,finaleAwards,face,mentions} from './charts.js'
 import {idlePose} from './stage.js'
 import {accordion,toggle} from './controls.js'
 import {finaleTime} from './sfx.js'
@@ -68,6 +69,7 @@ export function profile(f,id,canJoin) {
       <div class="voice-line">${icon('voice')}${safe(seat.voice)}声线 ${wave}</div>
       <div class="chips">${status}</div>
     </div>
+    ${profileRating(f,id)}
     ${canJoin && alive?`<button class="join" data-join="${id}">${icon('真人')}接管此席亲自玩</button>`:''}
     ${role==='女巫' && f.identities && f.potions?bottles(f.potions):''}
     ${f.seat?.id===id?`<button class="join" data-do="own">${icon('密录')}本席密录 · 仅本席可见</button>`:''}
@@ -175,6 +177,7 @@ export function setupPanel(d,assigned,perspective='god',online) {
       <div id="balance">${balance(d)}</div></div>
       <div class="altars">${GODS.map((x,i)=>opt('gods',x,d.gods.includes(x),watermark(x)+icon(x)+'<b>'+x+'</b><small>'+skills[i]+'</small>')).join('')}</div></div>
       <div class="cast-title"><strong>${icon('真人')}真人接管</strong>${opt('seat','random',assigned==='random','随机入席')}<small>再点取消 · 模型与性别分别抽签，声线和背影按性别匹配</small>
+        ${d.n===GPT_MODELS.length?opt('gpt','nine',GPT_MODELS.every(name=>d.seats.some(s=>s.model===name)),'GPT 专场'):''}
         <small>法官 · ${safe(d.judgeVoice || JUDGE_VOICE)}</small></div>
       <div id="cast-list">${d.seats.map(({id,model,voice})=>opt('seat',id,assigned===id,
         `<em class="coin">${id}</em><span>${assigned===id?icon('真人')+'真人接管':safe(model)}</span><small>${safe(voice)}${wave}</small>`)).join('')}</div>
@@ -203,12 +206,14 @@ export function reviewSection(f) {
 
 export function report(f,stream,live=false) {
   if (!f.result) return f.phase==='reveal'?'<button data-do="matrix">'+icon('亮票')+'查看完整票型</button>':''
+  const ratings=matchRatings(f)
   return corners+`<div class="scroll-title">${stamp('勋章')}<h2>盐湖真相复盘馆</h2><small id="review-status">${f.postgame?.length?f.postgame.length+' 席复盘可回看':icon('趋势')+'逐轮存活与减员'}</small>
     <button data-do="matrix">${icon('星盘')}关系星盘</button>
     ${stream?'':'<button data-do="restart">'+icon('replay')+(live?'本局录像':'重演本局')+'</button><button data-do="setup">开启新局 '+icon('next')+'</button>'}
     <button data-do="recap" aria-controls="recap" aria-expanded="false">${icon('fold')}<span>展开复盘</span></button></div>
     <div class="recap" id="recap" inert>
-      <h3>${icon('卷宗')}全席身份与命运 <small>点选底牌查看角色档案</small></h3>${finaleRoster(f)}
+      ${finaleMvp(f,ratings)}
+      <h3>${icon('卷宗')}全席身份与命运 <small>点选底牌查看角色档案</small></h3>${finaleRoster(f,ratings)}
       <div id="postgame">${reviewSection(f)}</div>
       <section>${finaleTimeline(f)}${finaleAwards(f)}</section>
       <div class="columns"><div><h3>${icon('轮次')}逐夜行动与实际死因</h3>${finaleNights(f) || empty('暂无逐夜记录')}</div>

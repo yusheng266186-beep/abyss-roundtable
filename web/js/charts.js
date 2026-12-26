@@ -2,6 +2,7 @@
 import {directStatements} from './cues.js'
 import {accordion,roundMenu} from './controls.js'
 import {validate,numbers} from './protocol.js'
+import {nightRecords,protectedGood,pivotalVote,rateMatch} from './scoring.js'
 import {safe,glyph,icon,bottles} from './icons.js'
 
 export const face=(view,id)=>view.identities?.[id] || (view.result && view.roles?.[id])
@@ -71,6 +72,8 @@ function edge(points,{from,to,type,heavy,changed},offset) {
     <path class="arrow" transform="translate(${tip(b,29)}) rotate(${round(angle(b)*180/Math.PI)})" d="M0 0 15 6 12 0 15 -6Z"/></g>`
 }
 export function modelShort(name) {
+  const gpt=name.trim().match(/^GPT-([\d.]+)\s+(\w+)$/)
+  if (gpt) return gpt[1]+gpt[2]
   const short=name.trim().split(/\s+/).at(-1)
   return Array.from(short).slice(0,/\p{Script=Han}/u.test(short)?5:8).join('')
 }
@@ -191,28 +194,34 @@ function seal(view,id) {
   return `<span class="seal ${camp(role)}" title="${id} 号 · ${safe(role)}"><b class="coin">${id}</b>${icon(role)}</span>`
 }
 
-// 旧快照只认裁判的逐夜记录。各狼的个人刀票不能代替最终刀口，未知结果不推定为平安。
-function nightRecords(view) {
-  if (view.finale?.nights) return view.finale.nights
-  const nights=[]
-  for (const line of view.recap || []) {
-    const day=line.match(/(\d+)\s*夜/)
-    if (!day) {
-      if (/夜|落刀|空刀|守护|查验|用药/.test(line)) nights.push({legacy:line,deaths:[]})
-      continue
-    }
-    const target=re=>Number(line.match(re)?.[1]) || undefined
-    const check=line.match(/(?:^|号|\s)验\s*(\d+)\s*号[，,·\s]*(狼人|好人|查杀|金水)/)
-    const deaths=Array.from(line.matchAll(/(\d+)\s*号\s*(奶穿死|刀死|毒死)/g),m=>({id:+m[1],cause:m[2]}))
-    const knife=target(/刀落\s*(\d+)\s*号/)
-    nights.push({day:+day[1],knife,guard:target(/守\s*(\d+)\s*号/),save:target(/救\s*(\d+)\s*号/),
-      poison:target(/毒\s*(\d+)\s*号/),deaths,check:check && {target:+check[1],result:/狼人|查杀/.test(check[2])?'查杀':'金水'},
-      legacy:(!knife && !line.includes('空刀')) || (!deaths.length && !line.includes('平安夜'))?line:null})
-  }
-  return nights
+export const matchRatings=view=>revealed(view)?view.finale?.ratings || rateMatch(view):null
+const awardAttr=r=>r.title?' data-award="'+safe(r.title.toLowerCase())+'"':''
+const scoreMark=r=>`<span class="rating-score">${safe(r.score)} · ${safe(r.grade)}</span>`
+const honorMark=r=>r.title?`<span class="honor-mark">${icon(r.title==='MVP'?'冠':'勋章')}${safe(r.title)}</span>`:''
+const ratingTags=r=>`<span class="chips">${r.tags.map(t=>'<span>'+safe(t)+'</span>').join('')}</span>`
+
+export function finaleMvp(view,ratings=matchRatings(view)) {
+  if (!revealed(view) || !ratings) return ''
+  const honors=[ratings.mvp,ratings.svp].filter(Boolean).map(id=>{
+    const r=ratings.seats[id]
+    return `<button class="honor" data-profile="${safe(id)}"${awardAttr(r)} title="打开 ${safe(id)} 号角色档案">
+      ${honorMark(r)}
+      <span class="rating-line"><b class="coin">${safe(id)}</b><strong>${safe(r.model)}</strong>${safe(r.role)}
+        ${ratingTags(r)}${scoreMark(r)}</span>
+      <span class="rating-comment">${safe(r.comment)}</span></button>`
+  })
+  return '<div class="honors" aria-label="本局 MVP 荣誉榜">'+honors.join('')+'</div>'
 }
 
-export function finaleRoster(view) {
+export function profileRating(view,id) {
+  const r=matchRatings(view)?.seats[id]
+  if (!r) return ''
+  return `<section class="profile-rating"${awardAttr(r)}>
+    <div class="rating-line">本局评分 ${scoreMark(r)}${honorMark(r)}${ratingTags(r)}</div>
+    <p class="rating-comment">${safe(r.comment)}</p></section>`
+}
+
+export function finaleRoster(view,ratings=matchRatings(view)) {
   if (!revealed(view)) return ''
   const lost=new Map()
   for (const {day,deaths} of nightRecords(view)) {
@@ -224,11 +233,14 @@ export function finaleRoster(view) {
   }
   const cards=view.config.seats.map(({id,model})=>{
     const role=view.roles[id],alive=view.alive.includes(id)
+    const r=ratings.seats[id]
     const [cause,fate]=alive?['幸存','幸存']:lost.get(id) || ['出局','出局']
-    return `<button class="fate-card ${camp(role)}" data-profile="${id}" data-cause="${safe(cause)}"
-      title="${id} 号 · ${safe(model)} · 打开角色档案">
+    const hint=[id+' 号',model,role,r.title,r.score+' 分',r.grade,r.comment,'打开角色档案'].filter(Boolean).join(' · ')
+    return `<button class="fate-card ${camp(role)}" data-profile="${id}" data-cause="${safe(cause)}"${awardAttr(r)}
+      title="${safe(hint)}">
       <span class="insignia"><b class="coin">${id}</b>${icon(role)}</span>
       <strong>${safe(role)}</strong><small>${safe(modelShort(model))}</small>
+      ${scoreMark(r)}
       <span class="fate">${icon(causeMarks[cause])}${safe(fate)}</span></button>`
   })
   return `<div class="roster" aria-label="全席身份与命运" style="--count:${cards.length}">${cards.join('')}</div>`
@@ -321,25 +333,21 @@ export function finaleTimeline(view) {
 
 export function finaleAwards(view) {
   if (!view.result) return ''
-  const {history,roles,alive,quiet,result}=view,nights=view.finale?.nights || []
+  const {history,roles,alive,quiet,result}=view,nights=nightRecords(view)
   const awards=[]
   const add=(mark,title,fact)=>awards.push(`<article class="medal"><i>${icon(mark)}</i><div><strong>${title}</strong><small>${safe(fact)}</small></div></article>`)
   const shot=history.find(h=>h.shot)?.shot
   if (shot) add('枪决','一枪定音',shot[0]+' 号击中 '+shot[1]+' 号')
-  const saved=nights.find(n=>n.save && n.save===n.knife && !n.deaths.some(d=>d.id===n.save))
+  const saved=nights.find(n=>protectedGood(n,roles,'save'))
   const poison=nights.find(n=>n.poison && n.deaths.some(d=>d.id===n.poison && d.cause==='毒死'))
   const check=nights.find(n=>n.check?.result==='查杀')?.check
-  const guard=nights.find(n=>n.guard && n.guard===n.knife && !n.deaths.some(d=>d.id===n.guard))
+  const seer=check?.id ?? view.config.seats.find(s=>roles[s.id]==='预言家')?.id
+  const guard=nights.find(n=>protectedGood(n,roles,'guard'))
   if (saved) add('解药','妙手回春','第 '+saved.day+' 夜救下 '+saved.save+' 号')
   if (poison) add('毒药','绝命毒剂','第 '+poison.day+' 夜毒杀 '+poison.poison+' 号')
-  // 仅当多出的半票改变领先格局时颁发警徽勋章。
-  const pivotal=history.find(({ballot:b})=>{
-    const vote=b?.votes.find(v=>v.weight===1.5)
-    if (!vote || !b.leaders.includes(vote.target)) return false
-    return Object.keys(b.totals).some(id=>+id!==vote.target && b.totals[id]>=b.totals[vote.target]-.5)
-  })
+  const pivotal=history.find(({ballot})=>pivotalVote(ballot))
   if (pivotal) add('警徽','铁血警徽','第 '+pivotal.day+' 轮半票影响领先')
-  if (check) add('预言家','星瞳破局',check.id+' 号查出 '+check.target+' 号')
+  if (check && seer) add('预言家','星瞳破局',seer+' 号查出 '+check.target+' 号')
   if (guard) add('守卫','长夜守望','第 '+guard.day+' 夜守住 '+guard.guard+' 号')
   if (result==='狼人胜') add('狼人','暗夜潜行',alive.filter(id=>roles[id]==='狼人').length+' 名狼人存活获胜')
   if (result==='和局' && quiet===2) add('空轮','静水深流','连续两轮无减员')

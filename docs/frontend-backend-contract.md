@@ -65,7 +65,8 @@ data: {"speed":1,"paused":false}
         "audio":{"type":"string","pattern":"^/voice/[A-Za-z0-9_-]{1,100}/p-(?:[1-9]|1[0-2])\\.wav$"},"cues":{"$ref":"#/properties/cues"}}}},
     "finale":{"type":"object","additionalProperties":false,"required":["order","goal"],
       "properties":{"order":{"$ref":"#/$defs/ids"},"goal":{"enum":["屠边","屠城"]},
-        "nights":{"type":"array","items":{"$ref":"#/$defs/night"}}}},
+        "nights":{"type":"array","items":{"$ref":"#/$defs/night"}},
+        "ratings":{"$ref":"#/$defs/ratings"}}},
     "observer":{"$ref":"#/$defs/observer"},"seat":{"$ref":"#/$defs/seat"}
   },
   "dependentRequired":{"audio":["cues"]},
@@ -94,6 +95,23 @@ data: {"speed":1,"paused":false}
     "ids":{"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/id"}},
     "pair":{"type":"array","minItems":2,"maxItems":2,"uniqueItems":true,"items":{"$ref":"#/$defs/id"}},
     "strings":{"type":"array","items":{"type":"string"}},
+    "ratings":{
+      "type":"object","additionalProperties":false,"required":["mvp","svp","ranking","seats"],
+      "properties":{"mvp":{"$ref":"#/$defs/id"},"svp":{"$ref":"#/$defs/id0"},
+        "ranking":{"$ref":"#/$defs/ids","minItems":5,"maxItems":12},
+        "seats":{"type":"object","propertyNames":{"pattern":"^([1-9]|1[0-2])$"},
+          "additionalProperties":{"$ref":"#/$defs/rating"}}}
+    },
+    "rating":{
+      "type":"object","additionalProperties":false,
+      "required":["id","model","role","camp","won","score","grade","title","tags","comment"],
+      "properties":{"id":{"$ref":"#/$defs/id"},"model":{"type":"string"},"role":{"$ref":"#/$defs/role"},
+        "camp":{"enum":["好人","狼人"]},"won":{"type":"boolean"},
+        "score":{"type":"integer","minimum":50,"maximum":99},"grade":{"enum":["S","A+","A","B","C"]},
+        "title":{"enum":["MVP","SVP",""]},
+        "tags":{"type":"array","minItems":1,"maxItems":2,"uniqueItems":true,"items":{"type":"string","minLength":1}},
+        "comment":{"type":"string","minLength":1}}
+    },
     "night":{
       "type":"object","additionalProperties":false,"required":["day","deaths"],
       "properties":{"day":{"$ref":"#/$defs/day"},"knife":{"$ref":"#/$defs/id"},"guard":{"$ref":"#/$defs/id"},
@@ -218,7 +236,12 @@ data: {"speed":1,"paused":false}
 | `source`、`target` | 交徽时为失主和新持徽席，撕毁时目标 0。加冕仅发目标，无人当选为 0。 |
 | `result`、`roles` | 仅终局。结果取好人胜、狼人胜、和局之一，身份表包含全部座号，JSON 对象键为十进制座号字符串。 |
 | `recap`、`finale` | 仅终局。前者为按发生次序排列的中文字符串数组，记录逐夜行动、实际死因、复票、放逐、枪决和空轮判和等，禁止夹带私记。后者含翻牌顺序 `order` 和开局目标 `goal`。顺序必须恰好覆盖全部座号。 |
+| `finale.ratings` | 新局首个终局帧即附全员评分，与赛后心得开关无关。含荣誉席号 `mvp`、`svp`、全席名次 `ranking` 和以座号为键的 `seats`。非终局不发送。 |
 | `postgame` | 可选，仅终局。按座号列出成功复盘的模型身份、原话、1 至 3 条公开心得与可选原声和分句。每条心得不超过 60 字。 |
+
+**评分和荣誉。** [共享评分模块](../web/js/scoring.js) 按本局实际席位记录 `id/model/role/camp/won`，包括真人与已离场同伴。每席另有整数分数 `score`、评级 `grade`、荣誉 `title`、一至两个事实标签 `tags` 和一句短评 `comment`。分数限于 50～99，90、82、74、65 分起依次为 S、A+、A、B，低于 65 为 C。全席按分数降序排列，同分依次优先胜方、存活者、小座号。胜方和败方各自排名最高的席位分别获 MVP 和 SVP。和局全员 `won=false`，全场第一为 MVP。和局或无败方时 `svp=0`，无荣誉席的 `title` 为空字符串。
+
+评分依据阵营胜负、终局存活、公开发言、放逐初票与复票、警徽公告、枪决和逐夜结算。仅说「过」不计有效发言，竞选票不算放逐票。狼人只分享仍在场时的狼队战果。救人、守护须核对当夜刀口和实际生还，毒杀须核对死因。复盘馆与档案优先读取原评分，旧录像缺少评分时在浏览器即时补算，缺少 `finale.nights` 时和逐夜图表共用 `recap` 解析。整个过程不调用模型，不读取私记，不改写录像。
 
 **赛后更新。** 原终局先行发布。播放器继续订阅，收到同局更高序号的终局时仅更新复盘区，保留翻牌和当前阅读位置。此时普通观众和导演均可听取 `/voice/<局号>/p-<座号>.wav`。先完成录音并加入公开白名单再推送。真人席不参加，个别失败的模型可缺席。补跑只更新已有终局，不重算旧局胜负。
 
@@ -292,6 +315,24 @@ data: {"speed":1,"paused":false}
 旧录像保留原声线与原声。舞台和档案优先读合法的 `gender`，缺失或无效时按 `voice` 反查，未知声线按男声兼容。男席使用背影 1、3、4、7，女席使用 2、6、8、9。背影缺失或不属于该组时，按座号从小到大统计同一性别的席位次序，依次循环选用，包含已离场席位。回放无需改写文件。
 
 [美术清单](../web/assets/art/manifest.json) 的 36 项纹理包含 1 张湖景、9 张静立背影、18 张男女成对的动作立绘、1 张旧版朱红立绘、1 张空衣和 6 张身份倒影。人物按 `anchorX` 对齐双靴，兜帽 `coat-5` 仅留作中性素材。两种发言、对质、遗言、狼人、预言家、守卫和猎人的女版使用 `-f` 后缀。女巫男版为 `pose-witch-m`，女版为 `pose-witch`。盲猜、真人共屏和私屏夜间始终只显示静立背影或空衣。
+
+### 模型阵容与路由
+
+`MODELS` 前 12 项保持预设顺序，5～12 席的默认阵容不变。新增九款可在 `config.seats[].model` 中按完整名称指定，也可以在自由组局选 9 席后点「GPT 专场」一次选齐。再次点按恢复默认阵容。模型抽签后按显示名匹配 [路由表](../config/roster.json) 的 `seats`，再查 `extraModels`。专场主备均使用表中同一 Codex 模型，思考档位依次取请求指定值、模型档位、全局默认值。
+
+| 显示名 | 缩略名 | Codex 模型 | 思考档位 |
+| --- | --- | --- | --- |
+| GPT-6.3 Astra | 6.3Astra | `gpt-6.3-astra` | `xhigh` |
+| GPT-6.2 Astra | 6.2Astra | `gpt-6.2-astra` | `xhigh` |
+| GPT-6.2 Sol | 6.2Sol | `gpt-6.2-sol` | `xhigh` |
+| GPT-6.1 Terra | 6.1Terra | `gpt-6.1-terra` | `max` |
+| GPT-6.1 Sol | 6.1Sol | `gpt-6.1-sol` | `xhigh` |
+| GPT-6 Astra | 6Astra | `gpt-6-astra` | `xhigh` |
+| GPT-6 Sol | 6Sol | `gpt-6-sol` | `xhigh` |
+| GPT-6 Luna | 6Luna | `gpt-6-luna` | `max` |
+| GPT-5.6 Luna | 5.6Luna | `gpt-5.6-luna` | `max` |
+
+通宵轮换默认关闭。仅当裁判进程设置 `WEREWOLF_CODEX_DRAIN_ALL=1` 时，先以 1% 的五小时余量门槛选槽，必要时检查白名单中仍有五小时和周余量的隔离槽位。撞限额后在同一把锁内标记冷却并换槽，本轮不复用已尝试的槽位。全池不可用时返回 `LIMIT`，主备同路时直接交由裁判挂起原回合。
 
 ## 5. Ming-3.0-tts-0.5B-bf16 语音
 

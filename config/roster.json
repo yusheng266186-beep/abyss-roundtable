@@ -68,5 +68,43 @@
       "primary": {"provider":"doubao","model":"seed-2-2-preview"},
       "backup": {"provider":"doubao","model":"5"}
     }
-  ]
+  ],
+  "extraModels": {
+    "GPT-6.3 Astra": {
+      "primary": {"provider":"codex","model":"gpt-6.3-astra","effort":"xhigh"},
+      "backup": {"provider":"codex","model":"gpt-6.3-astra","effort":"xhigh"}
+    },
+    "GPT-6.2 Astra": {
+      "primary": {"provider":"codex","model":"gpt-6.2-astra","effort":"xhigh"},
+      "backup": {"provider":"codex","model":"gpt-6.2-astra","effort":"xhigh"}
+    },
+    "GPT-6.2 Sol": {
+      "primary": {"provider":"codex","model":"gpt-6.2-sol","effort":"xhigh"},
+      "backup": {"provider":"codex","model":"gpt-6.2-sol","effort":"xhigh"}
+    },
+    "GPT-6.1 Terra": {
+      "primary": {"provider":"codex","model":"gpt-6.1-terra","effort":"max"},
+      "backup": {"provider":"codex","model":"gpt-6.1-terra","effort":"max"}
+    },
+    "GPT-6.1 Sol": {
+      "primary": {"provider":"codex","model":"gpt-6.1-sol","effort":"xhigh"},
+      "backup": {"provider":"codex","model":"gpt-6.1-sol","effort":"xhigh"}
+    },
+    "GPT-6 Astra": {
+      "primary": {"provider":"codex","model":"gpt-6-astra","effort":"xhigh"},
+      "backup": {"provider":"codex","model":"gpt-6-astra","effort":"xhigh"}
+    },
+    "GPT-6 Sol": {
+      "primary": {"provider":"codex","model":"gpt-6-sol","effort":"xhigh"},
+      "backup": {"provider":"codex","model":"gpt-6-sol","effort":"xhigh"}
+    },
+    "GPT-6 Luna": {
+      "primary": {"provider":"codex","model":"gpt-6-luna","effort":"max"},
+      "backup": {"provider":"codex","model":"gpt-6-luna","effort":"max"}
+    },
+    "GPT-5.6 Luna": {
+      "primary": {"provider":"codex","model":"gpt-5.6-luna","effort":"max"},
+      "backup": {"provider":"codex","model":"gpt-5.6-luna","effort":"max"}
+    }
+  }
 }

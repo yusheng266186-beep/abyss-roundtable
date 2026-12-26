@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
-import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -49,7 +49,8 @@ test('核对全部席位、声线、情绪、通道与法官', () => {
     assert.ok(VOICES_BY_GENDER[gender].includes(voice))
     assert.ok(COATS_BY_GENDER[gender].includes(coat))
   }
-  assert.deepEqual(roster.seats.map(s => s.model), MODELS)
+  assert.deepEqual(roster.seats.map(s => s.model), MODELS.slice(0, 12))
+  assert.deepEqual(Object.keys(roster.extraModels), MODELS.slice(12))
   assert.equal(roster.judgeVoice, JUDGE_VOICE)
   assert.equal(roster.timeoutMs, 180000)
   assert.equal(roster.effort, 'high')
@@ -336,6 +337,32 @@ test('路由超时重试一次再切热备，主备全断不生成任何选择',
   await assert.rejects(router.invoke(13, {}), RangeError)
 })
 
+test('九席 GPT 模型按名走同一 Codex 主备，显式档位优先，同路限额不重试', async t => {
+  const names = ['GPT-6.3 Astra','GPT-6.2 Astra','GPT-6.2 Sol','GPT-6.1 Terra','GPT-6.1 Sol',
+    'GPT-6 Astra','GPT-6 Sol','GPT-6 Luna','GPT-5.6 Luna']
+  assert.deepEqual(MODELS.slice(12), names)
+  const lockDir = join(await temp(t), 'lock')
+  const router = createRouter({ lockDir, executors: {
+    codex: async ({ model, effort }) => ({ data: { model, effort } })
+  } })
+  for (const seatRoute of names) {
+    const model = seatRoute.toLowerCase().replace(' ', '-')
+    const effort = /Terra|Luna/.test(seatRoute) ? 'max' : 'xhigh'
+    const { primary, backup } = roster.extraModels[seatRoute]
+    assert.deepEqual(primary, { provider: 'codex', model, effort })
+    assert.deepEqual(backup, primary)
+    assert.deepEqual((await router.invoke(2, { seatRoute })).data, { model, effort })
+  }
+  const seatRoute = names[3]
+  assert.equal((await router.invoke(1, { seatRoute, effort: 'low' })).data.effort, 'low')
+  assert.equal((await router.invoke(1, { effort: null })).data.effort, 'high')
+  const limited = Object.assign(Error('全池已空'), { code: 'LIMIT' })
+  const run = t.mock.fn(async () => { throw limited })
+  const blocked = createRouter({ lockDir, executors: { codex: run } })
+  await assert.rejects(blocked.invoke(2, { seatRoute }), error => error === limited)
+  assert.equal(run.mock.callCount(), 1)
+})
+
 test('非 Codex 默认四路并发，保留任务顺序', async () => {
   let active = 0, peak = 0
   const results = await runBatch(ids(10).map(i => async () => {
@@ -374,7 +401,62 @@ test('Codex 进程内排队，原子目录锁独占，外部持锁时热备且�
   await assert.rejects(access(lockDir))
 })
 
+test('通宵模式整轮持锁，跳过禁用、冷却、全局与耗尽槽，按余额换槽直至成功或全池限额', async t => {
+  const dir = await realpath(await temp(t))
+  const lockDir = join(dir, 'lock'), log = join(dir, 'log'), cli = join(dir, 'pool.cjs')
+  for (const name of ['A','B','C','.codex','排除','冷却','禁用','受限','无周余量','无时余量']) await mkdir(join(dir, name))
+  await symlink(join(dir, '.codex'), join(dir, 'alias'))
+  for (const [key, value] of Object.entries({ HOME: dir, WEREWOLF_CODEX_DRAIN_ALL: '1',
+    CODEX_POOL_PYTHON: process.execPath, CODEX_POOL_SCRIPT: cli, CODEX_BIN: cli })) env(t, key, value)
+  await writeFile(cli, `#!/usr/bin/env node
+const fs = require('node:fs'), { join, basename } = require('node:path')
+const args = process.argv.slice(2), cmd = args.join(' ')
+const lock = fs.statSync(join(__dirname, 'lock', 'pid'), { bigint:true }).birthtimeNs
+const log = line => fs.appendFileSync(join(__dirname, 'log'), lock+' '+line+'\\n')
+const slot = (label, hourly_remaining=99, weekly_remaining=2, ordinary_usage_allowed=true) => ({
+  label, codex_home:join(__dirname, label), eligible:false, quota:{ hourly_remaining, weekly_remaining, ordinary_usage_allowed }
+})
+if (args[0] === 'exec') {
+  const label = basename(process.env.CODEX_HOME)
+  log('调用 '+label)
+  if (label !== 'B' || fs.existsSync(join(__dirname,'耗尽'))) { console.error('429 usage limit'); process.exit(1) }
+  fs.writeFileSync(args[args.indexOf('-o')+1], JSON.stringify({label}))
+} else {
+  log(cmd)
+  if (cmd === 'select --min-hourly 1 --json') {
+    if (fs.existsSync(join(__dirname,'A.lock'))) process.exit(42)
+    console.log(JSON.stringify({selected:{...slot('A',50,20),eligible:true}}))
+  } else if (cmd === 'status --json') {
+    console.log(JSON.stringify({slots:[
+      slot('A'), slot('alias'), slot('目录已删除'), {...slot('相对'),codex_home:'./B'}, {...slot('排除'),excluded:true},
+      {...slot('冷却'),cooldown_until_cst:'明天'}, {...slot('禁用'),ineligible_reason:'真实账号被黑名单拦截'},
+      slot('受限',99,2,false), slot('无周余量',99,0), slot('无时余量',0), slot('C',10), slot('B',75)
+    ]}))
+  } else if (args[0] === 'mark-limited') fs.writeFileSync(join(__dirname, args[1]+'.lock'),'')
+  else process.exit(1)
+}
+`, { mode: 0o700 })
+  const options = { lockDir, model: 'gpt-6-astra', jsonSchema: { type: 'object' } }
+  const trace = async () => {
+    await assert.rejects(access(lockDir))
+    const lines = (await readFile(log, 'utf8')).trim().split('\n')
+    assert.equal(new Set(lines.map(line => line.split(' ')[0])).size, 1)
+    return lines.map(line => line.slice(line.indexOf(' ') + 1))
+  }
+  const select = 'select --min-hourly 1 --json'
+  const first = [select, '调用 A', 'mark-limited A --json', select, 'status --json', '调用 B']
+  assert.deepEqual((await codex(options)).data, { label: 'B' })
+  assert.deepEqual(await trace(), first)
+  await rm(log)
+  await rm(join(dir, 'A.lock'))
+  await writeFile(join(dir, '耗尽'), '')
+  await assert.rejects(codex(options), { code: 'LIMIT', message: /全部 Codex 隔离槽位/ })
+  assert.deepEqual(await trace(), [...first, 'mark-limited B --json', select, 'status --json',
+    '调用 C', 'mark-limited C --json', select, 'status --json'])
+})
+
 test('四路适配器实际创建子进程，核对参数、长标准输入、账号隔离、限额冷却和清理', async t => {
+  env(t, 'WEREWOLF_CODEX_DRAIN_ALL', null)
   const dir = await temp(t)
   const cli = join(dir, 'cli.cjs')
   const pool = join(dir, 'pool.py')

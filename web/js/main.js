@@ -1,4 +1,4 @@
-import {preset,validate,ids,project,isSpeech,label,connect,totals} from './protocol.js'
+import {preset,validate,ids,project,isSpeech,label,connect,totals,MODELS,GPT_MODELS} from './protocol.js'
 import {transport,replayAudio,replaySteps,nearestStep,previewStep,updateReplayTransport} from './replay-transport.js'
 import {ReplayDirector} from './replay-director.js'
 import {settings,lock,locks,bindRounds,entryMode,clearAdmin,liveAddress,shareAddress,loadPrefs,savePrefs} from './controls.js'
@@ -1172,6 +1172,9 @@ sheet.onclick=e=>{
   } else if (key==='n') {
     draft={...preset(+value),self:draft.self,sheriff:draft.sheriff,focus:draft.focus}
     if (assigned>draft.n) assigned=0
+  } else if (key==='gpt') {
+    const models=b.getAttribute('aria-pressed')==='true'?MODELS:GPT_MODELS
+    draft.seats.forEach((seat,i)=>{ seat.model=models[i] })
   } else if (key==='seat') {
     const seat=value==='random'?value:+value
     assigned=assigned===seat?0:seat
@@ -1185,7 +1188,7 @@ sheet.onclick=e=>{
     $('.rule-preview .fold-body').innerHTML=museum({config:draft})
     return
   }
-  if (key==='seat' || key==='n' || key==='gods') setup()
+  if (key==='seat' || key==='n' || key==='gods' || key==='gpt') setup()
   else setupOptions()
   sheet.querySelector('[data-key="'+key+'"]'+(value?'[data-value="'+value+'"]':'')).focus({preventScroll:true})
 }

@@ -242,9 +242,13 @@ export function createApp(options = {}) {
     const post = method === 'POST'
     const cookie = cookies(req)
     const referer = headers.referer && new URL(headers.referer, base)
+    // 允许从外部应用/聊天窗点击顶层链接导航进入页面，但对 iframe、API、事件流、音频与写请求仍严守同源。
+    const topNav = get && (path === '/' || path === '/index.html') &&
+      (!headers['sec-fetch-mode'] || headers['sec-fetch-mode'] === 'navigate') &&
+      (!headers['sec-fetch-dest'] || headers['sec-fetch-dest'] === 'document')
     if (headers.origin && headers.origin !== url.origin ||
-        headers['sec-fetch-site'] && !['same-origin','none'].includes(headers['sec-fetch-site']) ||
-        referer && referer.origin !== url.origin) error(403, '仅接受同源请求')
+        !topNav && (headers['sec-fetch-site'] && !['same-origin','none'].includes(headers['sec-fetch-site']) ||
+        referer && referer.origin !== url.origin)) error(403, '仅接受同源请求')
 
     res.setHeader('Referrer-Policy', query.has('boot') ? 'no-referrer' : 'same-origin')
     if (path === '/game/events') {

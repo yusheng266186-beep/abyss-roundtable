@@ -2,6 +2,7 @@ import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { ACTIONS, COATS_BY_GENDER, GODS, JUDGE_VOICE, MODELS, SELF, VOICES_BY_GENDER, around, choices, dawn,
   defaultCoat, defaultVoice, describeBallot, hasLastWords, ids, isSpeech, knifeResult, label, mutual, numbers, preset, project,
   stripVoiceTags, tally, totals, validate, verdict, voiceGender } from '../web/js/protocol.js'
+import { rateMatch } from '../web/js/scoring.js'
 import { invoke, runBatch } from './cli/router.js'
 import { buildSeatContext } from './memory-barrier.js'
 import { decide } from './quality-gate.js'
@@ -524,8 +525,10 @@ export class GameEngine {
     s.phase = 'end'
     this.publish('终局', result)
     const finale = { order: ids(this.config.n), goal: this.goal, nights: this.finaleNights }
-    await this.show(this.frame('end', '终局 · ' + this.goal, result + '。',
-      { result, roles: s.roles, recap: this.recap, finale }))
+    const end = this.frame('end', '终局 · ' + this.goal, result + '。',
+      { result, roles: s.roles, recap: this.recap, finale })
+    finale.ratings = rateMatch(end)
+    await this.show(end)
     return true
   }
 
