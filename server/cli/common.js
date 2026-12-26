@@ -23,13 +23,19 @@ export function binary(name) {
 
 export function childEnv(service, extra = {}) {
   const allowed = { codex: ['CODEX_HOME'], doubao: ['DOUBAO_CLI_NO_UPDATE_CHECK'] }
+  const useCbKey = process.env.WEREWOLF_CODEBUDDY_USE_API_KEY === '1'
   const env = {}
   for (const key of new Set([...Object.keys(process.env), ...Object.keys(extra)])) {
+    const allowCb = service === 'codebuddy' && /^CODEBUDDY_\w+$/.test(key) &&
+      (useCbKey || !/^CODEBUDDY_(?:API_KEY|AUTH_TOKEN)$/.test(key))
     if (/^(PATH|HOME|LANG|TMPDIR|USER|LOGNAME|SHELL|LC_\w+)$/.test(key) || allowed[service]?.includes(key) ||
-        service === 'codebuddy' && /^CODEBUDDY_\w+$/.test(key) ||
+        allowCb ||
         service === 'tts' && /^(WEREWOLF_TTS_\w+|WEREWOLF_REPLAY_ROOT|HF_HOME|HF_HUB_CACHE|HF_HUB_OFFLINE)$/.test(key)) {
       env[key] = extra[key] ?? process.env[key]
     }
+  }
+  if (service === 'codebuddy' && !env.CODEBUDDY_INTERNET_ENVIRONMENT) {
+    env.CODEBUDDY_INTERNET_ENVIRONMENT = 'internal'
   }
   return env
 }

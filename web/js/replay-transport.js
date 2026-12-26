@@ -5,6 +5,25 @@ import {speeds,toggle} from './controls.js'
 const nodes={night:'入夜',dawn:'黎明',reveal:'揭票',shot:'开枪',exile:'放逐',end:'终局'}
 const skills={plot:'密谋',knife:'落刀',guard:'守护',inspect:'查验',save:'解药',poison:'毒药',clash:'奶穿'}
 const speeches={speak:'发言',focus:'对质',pk:'平票对决',campaign:'竞选发言',last:'遗言'}
+
+// 预取失败只代表缓存缺席。私密路径在读缓存和发请求之前都按当前投影核验。
+export async function replayAudio(director,path,frame,observer,signal) {
+  const headers={}
+  if (path===frame.observer?.audio || /\/d-\d+-0\.wav$/.test(path)) {
+    if (!observer || frame.phase!=='night' || path!==frame.observer?.audio || !director.replayKey ||
+        !/^\/voice\/[\w-]+\/d-\d+-0\.wav$/.test(path) || path.split('/')[2]!==frame.game) return
+    headers['X-Replay-Session']=director.replayKey
+  }
+  const cached=director.audio.get(path)
+  if (cached?.size) return cached
+  const response=await fetch(path,{headers,signal,redirect:'error',mode:'same-origin'})
+  if (!response.ok) return
+  const blob=await response.blob()
+  signal.throwIfAborted()
+  if (!blob.size) return
+  director.audio.set(path,blob)
+  return blob
+}
 function plainPass(f) {
   return ['speak','focus','pk','campaign'].includes(f.phase) && f.line==='过' &&
     !f.gone?.length && !f.shot && !f.result && !f.target && (!f.fx || ['speech','duel'].includes(f.fx))
@@ -48,7 +67,7 @@ export function transport() {
     toggle('skipWait','跳过等待')+'<button data-do="jumpEnd" hidden>'+icon('卷宗')+'直达复盘馆</button></div>'+
     '<div class="transport"><button data-do="playReplay" aria-label="演播或暂停"></button>'+
     '<output></output><div class="track"><input type="range" min="1" step="1" aria-label="演播时间轴">'+
-    '<span class="preview"></span><div class="marks"></div></div>'+speeds()+toggle('pin','固定时间条')+'</div>'
+    '<span class="preview" aria-hidden="true"></span><div class="marks"></div></div>'+speeds()+toggle('pin','固定时间条')+'</div>'
 }
 
 export function previewStep(track,steps,position,observer,director,privateSeat) {

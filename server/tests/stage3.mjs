@@ -12,7 +12,7 @@ import { createApp } from '../index.js'
 import { createReplayStore } from '../recorder.js'
 import { connect, preset, project } from '../../web/js/protocol.js'
 import { ReplayDirector } from '../../web/js/replay-director.js'
-import { timeline, replaySteps, transport, roundButtons, previewStep } from '../../web/js/replay-transport.js'
+import { timeline, replaySteps, transport, roundButtons, previewStep, replayAudio } from '../../web/js/replay-transport.js'
 import { audit } from '../../tests/fixtures/projection-audit.js'
 import { readingMs, speechScript } from '../../web/js/stage.js'
 import { displayMs } from '../director-pace.js'
@@ -555,7 +555,7 @@ test('导演直播、回放与公开流都有独立声画和阅读设置，受�
     for (const key of ['voice','effects','reflection','thoughts','bright','replay','full','idle','reconnect','logout'])
       assert.ok(menu.includes('data-do="'+key+'"'),key)
     for (const attr of ['data-vol="voice"','data-vol="effects"','data-speech-mode="card"','data-speech-mode="roll"',
-      'data-speech-scale="normal"','data-speech-scale="large"','data-speech-scale="board"','快捷键速览','<kbd>T</kbd>'])
+      'data-speech-scale="normal"','data-speech-scale="large"','data-speech-scale="board"'])
       assert.ok(menu.includes(attr),attr)
     assert.equal(menu.match(/min="0" max="100"/g).length,2)
     for (const rate of [.5,1,2]) assert.equal(menu.includes('data-speed="'+rate+'"'),!stream)
@@ -579,4 +579,229 @@ test('开局速览随板子刷新，复用卷宗胜负条款，录像卡按实�
   assert.match(replayCards([{...row,postgameCount:9}]),/补齐缺失复盘 \(9\/10\)/)
   assert.match(replayCards([{...row,hasHuman:true,postgameCount:8}]),/补齐缺失复盘 \(8\/9\)/)
   assert.doesNotMatch(replayCards([{...row,hasHuman:true,postgameCount:9},{...row,status:'stopped',postgameCount:2}]),/data-backfill/)
+})
+
+test('预取为空按需补取，公开路径不带令牌，导演夜行限制本局授权，取消不回填缓存',async t=>{
+  const path='/voice/game/1-2.wav',hidden='/voice/game/d-2-0.wav'
+  const frame={game:'game',phase:'night',observer:{audio:hidden}}
+  const director={audio:new Map([[path,null],[hidden,new Blob()]]),replayKey:'本局授权'}
+  const {signal}=new AbortController()
+  const fetcher=t.mock.method(globalThis,'fetch',async (url,options)=>{
+    assert.equal(options.redirect,'error')
+    assert.equal(options.mode,'same-origin')
+    assert.deepEqual(options.headers,url===hidden?{'X-Replay-Session':'本局授权'}:{})
+    return new Response(voice)
+  })
+  for (const url of [path,'/voice/game/p-2.wav','assets/audio/judge-night.wav',hidden]) {
+    const blob=await replayAudio(director,url,frame,true,signal)
+    assert.deepEqual(Buffer.from(await blob.arrayBuffer()),voice)
+    assert.equal(await replayAudio(director,url,frame,true,signal),blob)
+  }
+  assert.equal(await replayAudio(director,hidden,frame,false,signal),undefined)
+  assert.equal(await replayAudio({...director,replayKey:null},hidden,frame,true,signal),undefined)
+  for (const audio of ['/voice/other/d-2-0.wav','https://example.org/voice/game/d-2-0.wav','/voice/game/2-1.wav'])
+    assert.equal(await replayAudio(director,audio,{...frame,observer:{audio}},true,signal),undefined)
+  assert.equal(fetcher.mock.calls.length,4)
+  const stale='/voice/game/3-0.wav',controller=new AbortController()
+  const request=replayAudio(director,stale,frame,false,controller.signal)
+  controller.abort()
+  await assert.rejects(request,{name:'AbortError'})
+  assert.ok(!director.audio.has(stale))
+})
+
+// 在隔离上下文运行正式入口的事件处理器。只替换画布、排版测量与浏览器时钟，不向生产页注入测试入口。
+async function playbackStage() {
+  const {runInNewContext}=await import('node:vm')
+  const url=new URL('../../web/js/main.js',import.meta.url)
+  const source=await readFile(url,'utf8')
+  const nodes=new Map(),timers=new Set()
+  function element(key) {
+    if (nodes.has(key)) return nodes.get(key)
+    const classes=new Set(),handlers={}
+    const node={dataset:{},style:{setProperty(){},removeProperty(){}},children:[],firstChild:{append(){}},
+      get className(){return [...classes].join(' ')},set className(value){classes.clear();classes.add(value)},
+      classList:{contains:name=>classes.has(name),add:name=>classes.add(name),remove:name=>classes.delete(name),
+        toggle(name,on=!classes.has(name)){if (on) classes.add(name);else classes.delete(name);return on}},
+      matches:selector=>classes.has(selector.slice(1)),querySelector:selector=>element(key+selector),
+      querySelectorAll:()=>[],getContext(){},getAttribute(){},setAttribute(){},removeAttribute(){},
+      replaceChildren(){this.innerHTML=''},scrollTo(){},addEventListener(name,fn){handlers[name]=fn},
+      fire(name,event){handlers[name](event)}}
+    nodes.set(key,node)
+    return node
+  }
+  element('#surface.transcript').children=[element('句一'),element('句二')]
+  element('#surface').querySelector=s=>s==='.lines'?null:element('#surface'+s)
+  const media=element('#voice')
+  Object.assign(media,{paused:true,ended:false,currentTime:0,duration:10,pauses:0,loads:0,plays:0,
+    pause(){this.pauses++;this.paused=true},load(){this.loads++},
+    async play(){this.plays++;this.paused=false;this.currentSrc=this.src}})
+  const env={URL,URLSearchParams,AbortController,performance,location:new URL(origin),
+    document:{querySelector:element,createElement:element,addEventListener(){}},
+    setTimeout(fn){timers.add(fn);return fn},clearTimeout(fn){timers.delete(fn)},
+    getComputedStyle:()=>({lineHeight:'45px'}),cancelAnimationFrame(){}}
+  for (const [,file] of source.matchAll(/from '(\.\/[^']+\.js)'/g))
+    Object.assign(env,await import(new URL(file,url)))
+  env.bindRounds=()=>{}
+  const body=source.slice(source.indexOf('const $='),source.lastIndexOf("if (stream) bar.classList")).replace('export {pages}','')
+  const app=await runInNewContext(`(async()=>{
+    ${body}
+    visual=()=>{}
+    prefs.pinTransport=false
+    return {actions,changeReading,schedule,seekPart,drainLive,
+      start(d){director=d;auto=true;render(d.frame,true,true)},
+      queue(f){director=null;stream='公开';pendingLive.push(f);drainLive()},
+      current:()=>frame,clip:()=>clip,timer:()=>timer,stop}
+  })()`,env)
+  const speech={game:'game',config,day:2,phase:'speak',speaker:1,observer:{identities:{1:'平民'},quote:secret},
+    title:'发言',line:'我保4号。我踩3号。',audio:'/voice/game/1-1.wav',cues:[[0,'我保4号。'],[4,'我踩3号。']]}
+  const replay=new ReplayDirector([speech,{...speech,speaker:2,seq:2,audio:'/voice/game/2-2.wav'}])
+  for (const f of replay.frames) replay.audio.set(f.audio,new Blob([voice]))
+  app.start(replay)
+  await app.clip().ready
+  await wait(0)
+  return {app,media,element,timers,replay}
+}
+
+test('玩家和法官原声结束前定时器不能抢切，过期结束事件无效，正常结束后才自动前进',async t=>{
+  const {app,media,timers,replay}=await playbackStage()
+  t.after(app.stop)
+  for (const judge of [false,true]) {
+    app.clip().judge=judge
+    app.schedule(1)
+    app.timer()()
+    assert.equal(replay.index,0)
+    assert.equal(media.paused,false)
+  }
+  app.clip().judge=false
+  media.ended=true
+  media.currentSrc='旧幕'
+  media.fire('ended')
+  const previous=app.timer()
+  media.currentSrc=app.clip().url
+  media.fire('ended')
+  assert.notEqual(app.timer(),previous)
+  assert.ok(timers.has(app.timer()))
+  app.timer()()
+  assert.equal(replay.index,1)
+})
+
+test('全文、字号、声画偏好、同幕过滤和公开切视角都不重置音源，分句点读连续播放',async t=>{
+  const {app,media,element,replay}=await playbackStage()
+  t.after(app.stop)
+  media.currentTime=2.25
+  const before=app.clip(),audio=()=>[media.src,media.currentTime,media.pauses,media.loads,media.plays,media.paused]
+  const original=audio()
+  const text=()=>element('#surface').innerHTML
+  assert.match(text(),/class="coin">1号.*class="speaker".*平民.*第 2 天 · 公开.*口述.*提词卷.*重听发言.*重听/)
+  for (const patch of [{speechMode:'roll'},{speechScale:'board'},{speechMode:'card'},{speechScale:'large'}]) {
+    app.changeReading(patch)
+    assert.deepEqual(audio(),original)
+  }
+  for (const key of ['skipWait','skipPass','bright','reflection','thoughts','thoughts','fold','fold','view']) {
+    app.actions[key]()
+    assert.equal(replay.index,0)
+    assert.equal(app.clip(),before)
+    assert.deepEqual(audio(),original)
+  }
+  assert.doesNotMatch(text(),/平民/)
+  assert.equal(element('#below').innerHTML,'')
+  app.actions.view()
+  assert.deepEqual(audio(),original)
+  assert.match(text(),/平民/)
+  app.seekPart(1)
+  await wait(0)
+  assert.equal(media.currentTime,4)
+  assert.equal(media.paused,false)
+  assert.equal(media.pauses,original[2])
+  assert.equal(app.clip(),before)
+  replay.frame.cues=[[0,replay.frame.line]]
+  app.actions.replay()
+  await wait(0)
+  app.seekPart(1)
+  await wait(0)
+  assert.equal(media.currentTime,5)
+  assert.equal(media.paused,false)
+})
+
+test('直播同局快照在原声收尾后展示，不向裁判补发步进',async t=>{
+  const {app,media,replay}=await playbackStage()
+  t.after(app.stop)
+  const next={...replay.frames[1],audio:undefined,cues:undefined}
+  app.queue(next)
+  assert.equal(app.current(),replay.frame)
+  media.ended=true
+  media.fire('ended')
+  assert.equal(app.current(),next)
+})
+
+test('全站采用无衬线和等宽数字，字幕、席号与星盘不叠加粗描边和套框',async()=>{
+  const css=await readFile(new URL('../../web/salt-lake.css',import.meta.url),'utf8')
+  for (const font of ['sans','display']) assert.match(css,new RegExp('--'+font+':[^;]*sans-serif;'))
+  assert.match(css,/--song:\s*var\(--display\)/)
+  assert.doesNotMatch(css,/Songti|STSong|SimSun|Georgia|Times New Roman|(?<!sans-)\bserif\b|text-stroke/i)
+  assert.doesNotMatch(css,/font(?:-weight)?:\s*(?:[7-9]\d\d|bold(?:er)?)\b|box-shadow:[^;}]*\binset\b/i)
+  for (const [,shadow] of css.matchAll(/text-shadow:\s*([^;}]+)/g))
+    assert.doesNotMatch(shadow.replace(/rgba?\([^)]+\)/g,''),/,/,'文字只保留一层微影')
+  assert.match(css,/\.corners\s*\{\s*display:\s*none/)
+  const rule=selector=>css.split('\n'+selector+' {')[1]?.split('}')[0]
+  for (const selector of ['.transcript','#below.fold .mind','.wolf-lines','.review-grid p'])
+    assert.match(rule(selector),/font:\s*400 [^;]*var\(--sans\)/,selector)
+  assert.match(css,/\.seat \.vote-tally \{[^}]*font:500 [^}]*font-variant-numeric:tabular-nums/)
+  for (const [selector,width] of [['.star-seat text',1.5],['.flow',1.3],['.flow.heavy,.legend .heavy',2.2],
+    ['.flow.changed,.legend .changed',2],['.flow.shot',2.2]])
+    assert.equal(parseFloat(rule(selector).split('stroke-width:')[1]),width,selector)
+  assert.doesNotMatch(css,/\.bright-board [^{]*\.flow[^{]*\{[^}]*stroke-width:/)
+})
+
+test('全文和心声共用四边羽化柔雾，保留三档字号与常驻触控条，拖动预览由手指释放',async t=>{
+  const css=await readFile(new URL('../../web/salt-lake.css',import.meta.url),'utf8')
+  assert.match(css,/\.speech-roll:before,#below\.fold:before\s*\{[^}]*mask-image:[^}]*mask-composite:intersect/)
+  assert.match(css,/\.night #surface\.prompter,#below\.fold\s*\{[^}]*--mist:radial-gradient/)
+  const bare=['#surface.prompter','.speech-roll','.speech-roll header','#surface header button','.caption',
+    '#below.fold','#below.fold header','#below.fold button','.change-mode','[data-do=replay]','[data-do=transcript]']
+  for (const [,selectors,body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (selectors.split(',').some(s=>bare.some(name=>s.trim().endsWith(name))))
+      assert.doesNotMatch(body,/\b(?:border(?:-width)?|box-shadow|background(?:-color)?)\s*:/,selectors)
+  }
+  for (const size of ['normal','large','board']) assert.ok(css.includes('[data-speech-scale='+size+']'))
+  assert.match(css,/\.wolf-lines>div \{[^}]*border:none/)
+  assert.match(css,/\.wolf-lines>div:before \{[^}]*height:1px;[^}]*linear-gradient/)
+  assert.match(css,/#bar \{[^}]*opacity:1/)
+  assert.doesNotMatch(css,/#bar:hover|#bar\.shown|\.track input:is\(:hover/)
+  assert.match(css,/\.track\.previewing \.preview \{opacity:1/)
+  const {app,element}=await playbackStage()
+  t.after(app.stop)
+  const track=element('滑轨'),dock=element('#dock')
+  const target={value:1,parentElement:track,closest:()=>track,matches:s=>s==='.track input',
+    setPointerCapture(id){assert.equal(id,9)}}
+  for (const event of ['pointerup','pointercancel']) {
+    dock.fire('pointerdown',{target,pointerId:9})
+    assert.ok(track.classList.contains('previewing'))
+    target.value=2
+    element('#stage').fire('input',{target})
+    assert.match(track.querySelector('.preview').textContent,/第 2 幕/)
+    dock.fire(event,{target})
+    assert.ok(!track.classList.contains('previewing'))
+  }
+})
+
+test('过滤确实剔除当前幕才改跳最近合法幕，暂停中的公开声源切视角仍暂停',async t=>{
+  const {app,media,replay}=await playbackStage()
+  t.after(app.stop)
+  const first=replay.frame
+  replay.frames.splice(1,0,{...first,line:'过',cues:[[0,'过']]})
+  replay.seek(1)
+  app.start(replay)
+  await wait(0)
+  const removed=app.clip()
+  app.actions.skipPass()
+  assert.equal(replay.index,2)
+  assert.ok(removed.controller.signal.aborted)
+  await wait(0)
+  app.actions.auto()
+  const kept=app.clip(),pauses=media.pauses
+  app.actions.view()
+  assert.equal(app.clip(),kept)
+  assert.equal(media.pauses,pauses)
+  assert.equal(media.paused,true)
 })

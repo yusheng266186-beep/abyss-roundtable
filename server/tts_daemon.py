@@ -21,12 +21,43 @@ os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
 
 MODEL = os.environ.get("WEREWOLF_TTS_MODEL", "mlx-community/Ming-3.0-tts-0.5B-bf16")
 RATE = 44100
-ROSTER = json.loads((Path(__file__).resolve().parents[1] / "config/roster.json").read_text("utf8"))
-VOICES = {s["voice"]: s["emotions"] for s in ROSTER["seats"]}
-VOICES[ROSTER["judgeVoice"]] = []
+ROSTER = json.loads((ROOT / "config/roster.json").read_text("utf8"))
+VOICE_DIR = ROOT / "server/voices"
+VOICES = {s["voice"] for s in ROSTER["seats"]} | {ROSTER["judgeVoice"]}
+REFERENCES = {}
 TAGS = set(ROSTER["tags"])
 TAG = re.compile(r"\[[A-Za-z][\w -]*\]")
 DIGITS = "零一二三四五六七八九"
+
+
+def voice_manifest():
+    items = json.loads((VOICE_DIR / "manifest.json").read_text("utf8"))
+    expected = {ROSTER["judgeVoice"]: ("judge", "ref-judge.wav")}
+    expected.update({s["voice"]: ("seat", f'ref-{s["id"]}.wav') for s in ROSTER["seats"]})
+    if len(items) != len(expected) or {v["id"]: (v["role"], v["file"]) for v in items} != expected:
+        raise ValueError("声纹清单与席位配置不一致")
+    return items
+
+
+def load_references(directory=VOICE_DIR, convert=None):
+    """只在预热或重建完成时换入整组锚点，逐句推理不读盘。"""
+    import numpy as np
+    import soundfile as sf
+    anchors = {}
+    for item in voice_manifest():
+        path = directory / item["file"]
+        if not path.is_file():
+            continue
+        data, rate = sf.read(path, dtype="float32", always_2d=True)
+        mono = data.mean(axis=1)
+        if rate != RATE:
+            from scipy.signal import resample_poly
+            mono = resample_poly(mono, RATE, rate).astype(np.float32)
+        if not mono.size or not np.isfinite(mono).all() or np.max(np.abs(mono)) < .001:
+            raise ValueError("声纹锚点无效：" + item["id"])
+        anchors[item["id"]] = dict(ref_audio=convert(mono) if convert else mono, ref_text=item["ref_text"])
+    REFERENCES.clear()
+    REFERENCES.update(anchors)
 
 
 def read_number(value):
@@ -73,6 +104,7 @@ def split_text(text):
             pending = ""
     if not units:
         raise ValueError("没有可朗读的正文")
+    widths = [len(TAG.sub("", raw)) for raw, _ in units]
     size = len(units)
     cost = [float("inf")] * size + [0]
     end = [0] * size
@@ -80,13 +112,14 @@ def split_text(text):
         length = 0
         for j in range(i, size):
             token = units[j][1]
-            length += len(token)
-            if length > 40:
+            length += widths[j]
+            if length > 65 and j > i:
                 break
-            penalty = 0 if j + 1 == size or token in "。！？!?；…" else 12 if token in "，、：,;" else 80
+            penalty = 0 if j + 1 == size or token in "。！？!?…" else 22 if token in "，、：；,;" else 85
             if j + 1 < size and units[j + 1][1] in "。，、！？；：…!?,”」）":
                 penalty += 200
-            score = cost[j + 1] + penalty + abs(32 - length) + 500 * max(0, 25 - length)
+            # 每次接缝本身也有成本。优先整句，在长句中平衡两端，避免只剩几个字。
+            score = cost[j + 1] + penalty + 24 + (length - 49) ** 2 / 18 + 4 * max(0, 38 - length)
             if score < cost[i]:
                 cost[i], end[i] = score, j + 1
     parts = []
@@ -99,20 +132,65 @@ def split_text(text):
     return parts
 
 
-def render(model, text, voice):
+def compress_silence(samples, rate=RATE):
+    """仅缩短内部断层。在静音两端各取半段换气，中间交叉淡化。"""
     import numpy as np
-    result = next(model.generate(text=text, voice=voice, lang_code="zh", raw_text=True, trim_silence=False))
+    if not len(samples):
+        return samples
+    level = np.abs(samples)
+    quiet = level <= max(.001, level.max() * .01)
+    edges = np.flatnonzero(np.diff(quiet, prepend=False, append=False)).reshape(-1, 2)
+    keep, fade = round(rate * .16), max(1, round(rate * .015))
+    chunks, offset = [], 0
+    for start, end in edges[edges[:, 1] - edges[:, 0] > rate * .45]:
+        if start == 0 or end == len(samples):
+            continue
+        left = start + (keep - fade) // 2
+        right = left + (end - start) - keep
+        mix = np.linspace(0, 1, fade, dtype=np.float32)
+        chunks.extend((samples[offset:left], samples[left:left+fade] * (1-mix) + samples[right:right+fade] * mix))
+        offset = right + fade
+    return np.concatenate([*chunks, samples[offset:]]) if chunks else samples
+
+
+class InvalidSamples(RuntimeError):
+    pass
+
+
+def trimmed_samples(result):
+    import numpy as np
     if result.sample_rate != RATE:
         raise RuntimeError("模型采样率不匹配")
     samples = np.array(result.audio, dtype=np.float32).reshape(-1)
     if not samples.size or not np.isfinite(samples).all():
-        raise RuntimeError("语音采样无效")
+        raise InvalidSamples("语音采样无效")
     samples -= samples.mean()
     active = np.flatnonzero(np.abs(samples) > max(0.001, np.max(np.abs(samples)) * 0.01))
     if not active.size:
-        raise RuntimeError("模型仅返回静音")
+        raise InvalidSamples("模型仅返回静音")
     margin = round(RATE * 0.06)
     return samples[max(0, active[0] - margin):active[-1] + 1 + margin]
+
+
+def render(model, text, voice, cancelled=None):
+    identity = REFERENCES.get(voice) or dict(voice=voice)
+    count = len(re.findall(r"\w", TAG.sub("", text)))
+    best = None
+    for attempt in range(2 if count >= 8 else 1):
+        if attempt and cancelled is not None:
+            check(cancelled)
+        result = next(model.generate(text=text, **identity, lang_code="zh", raw_text=True, trim_silence=False))
+        try:
+            samples = compress_silence(trimmed_samples(result))
+        except InvalidSamples:
+            if count < 8 or attempt and best is None:
+                raise
+            continue
+        if best is None or len(samples) > len(best):
+            best = samples
+        if len(best) / RATE >= max(.35, count / 11.5):
+            break
+    return best
 
 
 class Cancelled(Exception):
@@ -184,20 +262,13 @@ def synthesize(model, *, gameId, file, text=None, voice=None, emotion=None, segm
         base = part.get("voice")
         if base not in VOICES:
             base = ROSTER["judgeVoice"]
-        mood = part.get("emotion")
-        selected = f"{base}_{mood}" if mood in VOICES[base] else base
+        # 旧客户端仍可传 emotion，声线和短句缓存都只认固定身份。
         for sentence, caption in split_text(part["text"]):
             check(cancelled)
-            key = (base, mood, sentence)
+            key = (base, sentence)
             samples = cache.get(key) if cache is not None else None
             if samples is None:
-                try:
-                    samples = render(model, sentence, selected)
-                except Exception:
-                    if selected == base:
-                        raise
-                    selected = base
-                    samples = render(model, sentence, base)
+                samples = render(model, sentence, base, cancelled)
                 # 逐句匹配均方根响度，整轨再限制峰值。缓存只保留短句采样。
                 samples = samples * (0.1 / np.sqrt(np.mean(samples ** 2)))
                 if cache is not None and len(sentence) <= 16 and len(samples) <= RATE * 10:
@@ -235,6 +306,7 @@ def load():
     import mlx.core as mx
     from mlx_audio.tts.utils import load_model
     model = load_model(path)
+    load_references(convert=mx.array)
     render(model, "天亮了。", ROSTER["judgeVoice"])
     return model, str(mx.default_device())
 

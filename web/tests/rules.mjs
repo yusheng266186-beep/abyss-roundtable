@@ -1,7 +1,7 @@
 // 从仓库根目录运行 node --test web/tests/rules.mjs，无额外依赖。
 import {test} from 'node:test'
 import {mentions,constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards} from '../js/charts.js'
-import {logPanel,profile,report,journal} from '../js/panels.js'
+import {logPanel,profile,report,journal,seatVote} from '../js/panels.js'
 import assert from 'node:assert/strict'
 import {simulations,story,annotate} from '../../tests/fixtures/sim-scenarios.js'
 import {timeline} from '../../tests/fixtures/fixture-timeline.js'
@@ -768,7 +768,7 @@ test('全模型组局默认上帝透视，五至十二人可开倒影，切回�
     assert.equal(locks(director.frame,god).reflection,'')
     const plot=director.seek(director.frames.findIndex(f=>f.observer.fx==='plot'))
     assert.equal(project(plot,god).reflectionRole,'狼人')
-    assert.ok(locks(plot,false).reflection.includes('上帝透视（G）'))
+    assert.ok(locks(plot,false).reflection.includes('上帝透视'))
     director.seek(director.frames.findIndex(f=>f.phase==='speak'))
     assert.equal(director.takeOver(director.frame.speaker),undefined)
   }
@@ -828,7 +828,8 @@ function filmAt(f,age) {
     heights:xs.map(()=>168),energy:.3,closing:1,finale:f.result==='狼人胜'?-1:f.result==='好人胜'?1:2}
   v.effects=cinematicLayers(f,v,xs,allArt)
   const ctx={canvas:{width:1920,height:1080},resetTransform(){},clearRect(){},setTransform(){},
-    beginPath(){},ellipse(){},moveTo(){},lineTo(){},stroke(){}}
+    save(){},restore(){},setLineDash(){},createLinearGradient(){return {addColorStop(){}}},
+    beginPath(){},ellipse(){},moveTo(){},lineTo(){},quadraticCurveTo(){},closePath(){},fill(){},stroke(){}}
   const data=paintLake(ctx,f,v,xs,{legal:[],cue:0,cueStart:0})
   assert.ok(data.every(Number.isFinite))
   return {effects:v.effects,data}
@@ -1530,5 +1531,93 @@ test('时间轴只给导演标记密谋和技能，盲猜和真人整夜只有�
   for (const steps of [replayTimeline(d,false),replayTimeline({frames:d.frames.map(f=>({...f,human:1}))},true)]) {
     assert.ok(steps.every(s=>!skills.includes(s.mark)))
     assert.ok(steps.filter(s=>d.frames[s.index].phase==='night').every(s=>s.mark==='入夜'))
+  }
+})
+
+test('竞选、初票和复票的昼夜渐变光丝、开放箭尖、弃票环与领先标记贯穿揭票，暗投不采样票箱',()=>{
+  const xs=layout(7)
+  function paint(f,age,night=0) {
+    const paths=[],tips=[],rings=[],dots=[]
+    let shape,dash=[]
+    const c={canvas:{width:1920,height:1080},resetTransform(){},clearRect(){},setTransform(){},
+      save(){},restore(){},setLineDash(value){dash=value},
+      createLinearGradient(...axis){return {axis,stops:[],addColorStop(...stop){this.stops.push(stop)}}},
+      beginPath(){shape=[]},moveTo(...p){shape.push(p)},lineTo(...p){shape.push(p)},
+      quadraticCurveTo(...p){shape.push(p)},ellipse(...p){shape.push(p)},
+      stroke(){
+        const {lineWidth:width,strokeStyle:ink,globalAlpha:alpha}=this
+        if (shape.length===1) return rings.push({x:shape[0][0],radius:shape[0][2],width,alpha})
+        assert.equal(this.lineCap,'round')
+        assert.equal(this.lineJoin,'round')
+        if (shape.length===2) paths.push({curve:shape.flat(),width,ink,dash})
+        else tips.push({shape,width,ink,dash})
+      },
+      closePath(){assert.fail('箭尖必须开放')},fill(){assert.fail('揭票不填充实心图形')},
+      set shadowColor(value){assert.fail('揭票不设置阴影')},set shadowBlur(value){assert.fail('揭票不设置模糊')}}
+    const v={...viewport(1920,1080),age,night,zoom:1,pan:0,shake:[0,0],departures:[],layers:[],heights:xs.map(()=>168)}
+    const data=paintLake(c,f,v,xs,{legal:[]})
+    // 避开落票瞬间的水面特效，逐条核对弧上的星尘实例。
+    for (let i=0;i<data.length;i+=12) {
+      assert.equal(data[i+6],3)
+      assert.ok(Math.abs(data[i+11]-.48)<1e-6)
+      dots.push(data.slice(i,i+4))
+    }
+    return {paths,tips,rings,dots}
+  }
+  for (const kind of ['elect','vote','revote']) {
+    const alive=ids(7)
+    const b=tally(kind,alive,{1:{target:4},2:{target:4},3:{target:4},5:{target:6},7:{}},2)
+    if (kind==='revote') b.changes=[{id:3,target:4}]
+    const f={phase:'reveal',fx:'reveal',kind,alive,ballots:[{totals:{4:99}},b]}
+    const first=paint(f,.04)
+    for (const [film,night] of [[first,false],[paint(f,4,1),true],[paint(f,60),false]]) {
+      assert.equal(film.paths.length,4)
+      assert.equal(film.tips.length,4)
+      assert.equal(film.dots.length,4)
+      assert.deepEqual(film.rings,[{x:xs[6],radius:54,width:1,alpha:.36}])
+      assert.equal(new Set(film.paths.slice(0,3).map(path=>path.curve[4])).size,3)
+      for (const [i,{curve:[x,y,cx,cy,tx,ty],width,ink,dash}] of film.paths.entries()) {
+        const {id,target,weight}=b.votes[i],crown=weight===1.5,changed=kind==='revote' && id===3
+        const rgb=changed?(night?'244,128,104':'206,78,56'):crown?(night?'246,212,134':'208,152,62'):
+          (night?'218,240,250':'38,86,108')
+        assert.equal(width,crown?1.9:changed?1.5:1.2)
+        assert.deepEqual(dash,changed?[5,4]:[])
+        assert.deepEqual(ink.axis,[x,y,tx,ty])
+        assert.deepEqual(ink.stops,[[0,'rgba('+rgb+',0.10)'],[1,'rgba('+rgb+',0.78)']])
+        assert.ok(Math.abs(xs[id-1]-x)<25 && Math.abs(xs[target-1]-tx)<60)
+        assert.ok(ty<552-168-62 && cy<Math.min(y,ty))
+        const tip=film.tips[i]
+        assert.equal(tip.width,width)
+        assert.equal(tip.ink,ink.stops[1][1])
+        assert.deepEqual(tip.dash,[])
+        assert.equal(tip.shape.length,3)
+        assert.deepEqual(tip.shape[1],[tx,ty])
+        const angle=Math.atan2(ty-cy,tx-cx),length=crown?10.5:8.5
+        for (const side of [-1,1]) {
+          const [ax,ay]=tip.shape[1+side],wing=angle+side*Math.PI/15
+          assert.ok(Math.hypot(tx-ax-length*Math.cos(wing),ty-ay-length*Math.sin(wing))<1e-6)
+        }
+        const [px,py,w,h]=film.dots[i],t=(px-x)/(tx-x)
+        assert.ok(w>=12 && w<=15 && w===h && t>=0 && t<=1)
+        assert.ok(Math.abs(py-(y*(1-t)**2+2*cy*t*(1-t)+ty*t*t))<.001)
+      }
+    }
+    assert.notDeepEqual(first.dots,paint(f,9).dots)
+    assert.equal(seatVote(f,4).tally,'<span class="vote-tally lead">'+(kind==='elect'?3:3.5)+' 票</span>')
+    assert.equal(seatVote(f,6).tally,'<span class="vote-tally">1 票</span>')
+    assert.equal(seatVote(f,7).tally,'')
+    assert.match(seatVote(f,7).state,/弃票/)
+    for (const hidden of [{phase:'waiting',fx:'waiting'},{phase:'waiting',fx:'reveal'},{phase:'reveal',fx:'waiting'}]) {
+      const blind={...hidden,get ballots(){assert.fail('暗投访问票箱')}}
+      assert.deepEqual(paint(blind,5),{paths:[],tips:[],rings:[],dots:[]})
+      for (const id of alive) assert.deepEqual(seatVote(blind,id),{tally:'',state:''})
+    }
+  }
+})
+
+test('生产界面仅提供触屏操作，没有快捷键提示、键盘事件分发或按键样式',()=>{
+  for (const path of ['index.html','salt-lake.css',...readdirSync('web/js').filter(s=>s.endsWith('.js')).map(s=>'js/'+s)]) {
+    const source=readFileSync('web/'+path,'utf8')
+    assert.doesNotMatch(source,/\bkbd\b|\bshortcuts\b|快捷键|（(?:空格|[A-Z←→])）|keydown|keyup|keypress|\.shiftKey/i,path)
   }
 })

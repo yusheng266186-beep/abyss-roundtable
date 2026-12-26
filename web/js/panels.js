@@ -14,6 +14,18 @@ const chip=(mark,text)=>`<span>${icon(mark)}${safe(text)}</span>`
 const empty=text=>`<p class="empty">${icon('轮次')}${text}</p>`
 const ballots=f=>f.history.filter(h=>h.ballot)
 export const changes=b=>(b.changes || []).map(v=>v.id+'号改'+(v.target?'投'+v.target+'号':'弃票')).join('　')
+// 只读刚刚公开的最后一轮，复票时不累计初票。
+export function seatVote(f,id) {
+  if (f.phase!=='reveal' || f.fx!=='reveal') return {tally:'',state:''}
+  const ballot=f.ballots.at(-1)
+  const vote=ballot.votes.find(v=>v.id===id),total=ballot.totals[id]
+  const changed=ballot.changes?.some(v=>v.id===id)
+  const label=vote?(changed?icon('改票'):'')+(vote.target?'→ '+safe(vote.target)+'号'+(vote.weight===1.5?' ×1.5':''):'弃票'):
+    f.alive.includes(id)?'无票权':''
+  const tally=total>0?'<span class="vote-tally'+(ballot.leaders.includes(id)?' lead':'')+'">'+safe(total)+' 票</span>':''
+  return {total,tally,state:label?'<span class="state">'+label+'</span>':''}
+}
+
 const eventIcon=h=>h.shot?'枪决':h.ballot?(h.ballot.changes?.length?'改票':'亮票'):
   /遗言/.test(h.title)?'遗言':/警徽|警长|竞选/.test(h.title)?(h.line.includes('撕徽')?'撕徽':'警徽'):
   /对质|对决/.test(h.title)?'对质':h.speaker?'voice':/放逐/.test(h.title)?'放逐':/夜/.test(h.title)?'轮次':'bright'

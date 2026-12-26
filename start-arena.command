@@ -2,7 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-if [[ -z "${CODEBUDDY_API_KEY:-}" && -f "${HOME:-}/.zshrc" ]] && command -v zsh >/dev/null 2>&1; then
+# 默认走本机 CodeBuddy 微信登录授权（中国版）；如需切回 ~/.zshrc 里的备用 API Key，可设 WEREWOLF_CODEBUDDY_USE_API_KEY=1。
+export CODEBUDDY_INTERNET_ENVIRONMENT="${CODEBUDDY_INTERNET_ENVIRONMENT:-internal}"
+if [[ "${WEREWOLF_CODEBUDDY_USE_API_KEY:-0}" == "1" && -z "${CODEBUDDY_API_KEY:-}" && -f "${HOME:-}/.zshrc" ]] && command -v zsh >/dev/null 2>&1; then
   _cb_key="$(zsh -ic 'printf "%s" "${CODEBUDDY_API_KEY:-}"' 2>/dev/null || true)"
   if [[ -n "$_cb_key" ]]; then export CODEBUDDY_API_KEY="$_cb_key"; fi
   unset _cb_key

@@ -43,7 +43,7 @@ test('核对全部席位、声线、情绪、通道与法官', () => {
   assert.equal(roster.timeoutMs, 180000)
   assert.equal(roster.effort, 'high')
   assert.equal(new Set(roster.tags).size, 14)
-  assert.deepEqual(roster.seats.map(s => new Set(s.emotions).size), [5,5,6,6,5,6,6,5,5,5,5,3])
+  for (const s of roster.seats) assert.deepEqual(s.emotions, [])
   assert.deepEqual(roster.seats.map(s => s.primary.provider), [
     'codex','agy','agy','codex','codebuddy','codebuddy','codebuddy','codebuddy','codebuddy','codebuddy','agy','doubao'
   ])
@@ -461,19 +461,21 @@ assert spoken('1号、12号、1.5票、1v1') == '一号、十二号、一点五�
 assert clean('# **1号** 和 \`12号\`[Unknown]') == '1号 和 12号'
 for tag in TAGS:
     assert split_text(tag+'你好。') == [(tag+'你好。','你好。')]
-for size in [25,30,40,50,70,85,120,201,240]:
+for size in [25,30,40,50,65,66,70,85,120,201,240]:
     parts=split_text('字'*size)
-    assert all(25<=len(c)<=40 for _,c in parts)
+    assert all(min(size,33)<=len(c)<=65 for _,c in parts)
+    if size<=65: assert len(parts)==1
+    if size>=85: assert all(38<=len(c)<=60 for _,c in parts)
     assert ''.join(c for _,c in parts)=='字'*size
 assert split_text('过。') == [('过。','过。')]
-a='1号先解释一下，昨天投票前为什么突然把怀疑对象从2号换成了12号？'
-b='今天我想让大家再对照一下发言顺序，尤其是警长手里的1.5票。'
+a='我想请大家认真听一听这个问题，1号先解释一下，昨天投票前为什么突然把怀疑对象从2号换成了12号？'
+b='这一轮对我来说很关键。今天我想让大家再对照一下发言顺序，尤其是警长手里的1.5票。'
 parts=split_text('[Sigh]**'+a+'**[Uhm]'+b)
 assert parts == [('[Sigh]'+spoken(a),a),('[Uhm]'+spoken(b),b)], parts
 `])
 })
 
-test('用已知采样验证情绪回退、静音裁切、拼接时钟、归一化和 PCM_16 实际读写', async t => {
+test('用已知采样验证固定身份、静音裁切、拼接时钟、归一化和 PCM_16 实际读写', async t => {
   const dir = await temp(t)
   const path = join(dir, 'game', 'audio', '1-1.wav')
   await mkdir(join(dir, 'game', 'audio'), {recursive:true})
@@ -491,9 +493,9 @@ class TestModel:
         signal=np.pad(np.tile([.2,-.2],4410),(5000,6000))+.005
         yield SimpleNamespace(audio=signal, sample_rate=RATE)
 def run(voice,emotion,pause=140):
-    return synthesize(TestModel(),text='测'*65,voice=voice,emotion=emotion,gameId='game',file='1-1.wav',pauseMs=pause)
+    return synthesize(TestModel(),text='测'*90,voice=voice,emotion=emotion,gameId='game',file='1-1.wav',pauseMs=pause)
 r=run('灵阅川','生气')
-assert voices==['灵阅川_生气','灵阅川','灵阅川'],voices
+assert voices==['灵阅川']*4,voices
 x,sr=sf.read(sys.argv[1])
 assert sr==RATE and sf.info(sys.argv[1]).subtype=='PCM_16'
 length=8820+2*round(.060*RATE)
@@ -513,7 +515,7 @@ for n in (1,2):
     r=synthesize(TestModel(),segments=parts,gameId='game',file=f'd-{n}-0.wav',cache=cache)
     assert r['cues']==[[0,'过。'],[(length+gap)/RATE,'过。']]
 assert voices[-2:]==['灵阅川','灵妙音'] and len(cache)==2
-assert len(voices)==9,voices
+assert len(voices)==14,voices
 for n in (1,10,12):
     r=synthesize(TestModel(),gameId='game',file=f'p-{n}.wav',text='下次先核对投票。',voice='灵阅川')
     assert r['cues']==[[0,'下次先核对投票。']]
@@ -794,4 +796,201 @@ test('全席行动、发言和复盘均用通俗中文，赛后答卷只含三�
       assert.ok(systemPrompt.includes(word),word)
     }
   }
+})
+
+test('十三条自然声纹按原声线绑定，固定参考音文，不让情绪污染身份或短句缓存', async () => {
+  const items=JSON.parse(await readFile(new URL('../voices/manifest.json',import.meta.url),'utf8'))
+  assert.deepEqual(items.map(v=>v.id),[JUDGE_VOICE,...roster.seats.map(s=>s.voice)])
+  assert.equal(new Set(items.map(v=>v.ref_text)).size,13)
+  items.forEach((v,i)=>{
+    assert.equal(v.role,i?'seat':'judge')
+    assert.equal(v.file,'ref-'+(i || 'judge')+'.wav')
+    assert.match(v.style,/自然日常口语对话.*清晰易辨识.*禁止新闻播音腔与朗诵腔/)
+    assert.match(v.ref_text,/^[一-龥，。？！]+$/)
+    assert.ok(v.ref_text.replace(/[^一-龥]/g,'').length>=30 && v.ref_text.length<=42)
+  })
+  const python=process.env.WEREWOLF_TTS_PYTHON || process.env.TTS_PYTHON || '../tts-voice-test/.venv/bin/python'
+  execFileSync(python,['-B','-c',`
+from collections import OrderedDict
+from types import SimpleNamespace
+from unittest.mock import patch
+import numpy as np
+from server import tts_daemon as t
+stereo=np.array([[.2,0],[-.2,0]]*500,dtype=np.float32)
+with patch('pathlib.Path.is_file',lambda p:p.name=='ref-1.wav'), patch('soundfile.read',return_value=(stereo,t.RATE)) as read:
+    t.load_references()
+    assert read.call_count==1
+calls=[]
+class Model:
+    def generate(self, **kw):
+        calls.append(kw)
+        yield SimpleNamespace(sample_rate=t.RATE,audio=np.tile([.2,-.2],t.RATE))
+cache=OrderedDict()
+with patch.object(t,'write_audio'):
+    for emotion in ('生气','高兴'):
+        t.synthesize(Model(),gameId='game',file='1-1.wav',text='今天吃什么。',voice='灵阅川',emotion=emotion,cache=cache)
+    t.synthesize(Model(),gameId='game',file='2-1.wav',text='一起去吧。',voice='灵阅川',emotion='悲伤')
+    t.synthesize(Model(),gameId='game',file='3-2.wav',text='一起去吧。',voice='灵妙音',emotion='高兴')
+assert len(calls)==3 and calls[0]['ref_audio'] is calls[1]['ref_audio']
+for kw in calls[:2]:
+    assert set(kw)=={'text','ref_audio','ref_text','lang_code','raw_text','trim_silence'}
+    assert kw['lang_code']=='zh' and kw['raw_text'] and not kw['trim_silence']
+    assert kw['ref_text']==t.voice_manifest()[1]['ref_text']
+    assert kw['ref_audio'].dtype==np.float32 and np.array_equal(kw['ref_audio'],stereo.mean(axis=1))
+assert calls[2]['voice']=='灵妙音' and 'ref_audio' not in calls[2]
+`])
+})
+
+test('内部长静音平滑缩到换气长度，首尾和正常停顿不改，截短只重试一次取较长段',()=>{
+  const python=process.env.WEREWOLF_TTS_PYTHON || process.env.TTS_PYTHON || '../tts-voice-test/.venv/bin/python'
+  execFileSync(python,['-B','-c',`
+import numpy as np
+from types import SimpleNamespace
+from server import tts_daemon as t
+for rate in (1000,44100):
+    quiet=lambda seconds: np.zeros(round(seconds*rate),dtype=np.float32)
+    tone=np.tile(np.array([.3,-.3],np.float32),rate//5)
+    original=np.concatenate([quiet(.6),tone,quiet(.45),tone,quiet(.7)])
+    assert np.array_equal(t.compress_silence(original,rate),original)
+    gap=quiet(2)
+    gap[:rate]=.0009
+    gap[rate:]=-.0009
+    x=np.concatenate([tone,gap,tone,quiet(.7),tone])
+    y=t.compress_silence(x,rate)
+    n=round(.16*rate)
+    assert y.dtype==np.float32 and len(y)==3*len(tone)+2*n
+    assert np.array_equal(y[:len(tone)],tone) and np.array_equal(y[-len(tone):],tone)
+    assert max(abs(np.diff(y[len(tone):len(tone)+n])))<.0002
+class Model:
+    def __init__(self, durations):
+        self.durations=list(durations)
+    def generate(self,**kwargs):
+        assert kwargs['voice']=='灵阅川'
+        yield SimpleNamespace(sample_rate=t.RATE,audio=np.tile([.1,-.1],round(self.durations.pop(0)*t.RATE/2)))
+for times in [(.1,2),(.6,1.8),(.6,.4),(0,2),(.6,0),(2,)]:
+    model=Model(times)
+    x=t.render(model,'大家今天晚上去哪里吃饭呢？','灵阅川')
+    assert len(x)==round(max(times)*t.RATE) and not model.durations
+assert len(t.render(Model([.2]),'过。','灵阅川'))==round(t.RATE*.2)
+`])
+})
+
+test('重配按本局声线去重，密谋分席且仅留导演轨，两轨原文和增量日志只改分句时钟，发布失败回滚',async t=>{
+  const dir=await temp(t)
+  execFileSync('python3',['-B','-c',`
+import json,runpy,sys
+from pathlib import Path
+from unittest.mock import patch
+m=runpy.run_path('server/scripts/build-natural-voices.py')
+root=Path(sys.argv[1])
+base=dict(game='g',config=dict(seats=[dict(id=1,voice='灵妙音'),dict(id=2,voice='灵阅川')]))
+def raw(file,text):
+    return dict(audio='/voice/g/'+file+'.wav',cues=[[0,text]])
+speech=dict(**base,phase='speak',speaker=1,line='我来解释。',**raw('1-1','我来解释。'))
+review=dict(id=2,speech='我下局先听。',**raw('p-2','我下局先听。'))
+end=dict(**base,phase='end',line='终局',postgame=[review],**raw('2-0','本局和局。'))
+plot=dict(**base,phase='night',observer=dict(dialogue=[dict(id=2,text='先说。'),dict(id=1,text='过')],**raw('d-2-0','密谋')))
+tracks={'public':[speech,end],'director':[speech,plot,end]}
+for name,frames in tracks.items():
+    m['write_json'](root/(name+'-frames.json'),frames)
+    (root/(name+'-frames.ndjson')).write_text('\\n'.join(map(json.dumps,frames))+'\\n')
+requests={}
+def synth(model,gameId,file,**kw):
+    assert file not in requests and gameId=='g'
+    requests[file]=kw
+    return dict(cues=[[0,'第一句'],[1.75,'第二句']])
+def save_text(files,work):
+    assert len(files)==8
+    m['publish']([(src,dest) for src,dest in files if dest.suffix!='.wav'],work)
+fn=m['revoice']
+with patch.object(m['tts'],'synthesize',synth), patch.dict(fn.__globals__,publish=save_text):
+    fn(None,root,'g')
+assert requests['1-1.wav']==dict(text=speech['line'],voice='灵妙音')
+assert requests['p-2.wav']==dict(text=review['speech'],voice='灵阅川')
+assert requests['2-0.wav']==dict(text='本局和局。',voice='灵决冥')
+assert requests['d-2-0.wav']['segments']==[dict(voice='灵阅川',text='先说。'),dict(voice='灵妙音',text='过。')]
+for name in tracks:
+    new=m['read_json'](root/(name+'-frames.json'))
+    assert new==[json.loads(row) for row in (root/(name+'-frames.ndjson')).read_text().splitlines()]
+    assert new[0]['line']==speech['line'] and new[-1]['postgame'][0]['speech']==review['speech']
+    for _,targets in m['replay_jobs']({name:new},'g').values():
+        assert all(target['cues'][1][0]==1.75 for target in targets)
+    if name=='public': assert '密谋' not in str(new) and 'd-2-0' not in str(new)
+for bad in (plot,dict(speech,audio='/voice/g/d-1-0.wav'),dict(speech,audio='/voice/other/1-1.wav')):
+    try: m['replay_jobs']({'public':[bad]},'g')
+    except ValueError: pass
+    else: raise AssertionError('错误放行越界音轨')
+dest=root/'旧稿'
+dest.write_text('保留')
+src=root/'新稿'
+src.write_text('替换')
+try: m['publish']([(src,dest),(root/'不存在',root/'另一轨')],root)
+except FileNotFoundError: pass
+else: raise AssertionError('未检测到发布失败')
+assert dest.read_text()=='保留'
+`,dir])
+})
+
+test('参考音候选逐字使用清单，剔除短音、断层和突断，耗尽候选拒绝发布',()=>{
+  const python=process.env.WEREWOLF_TTS_PYTHON || process.env.TTS_PYTHON || '../tts-voice-test/.venv/bin/python'
+  execFileSync(python,['-B','-c',`
+import runpy
+from types import SimpleNamespace
+import numpy as np
+m=runpy.run_path('server/scripts/build-natural-voices.py')
+t=m['tts']
+item=t.voice_manifest()[1]
+tone=np.tile([.12,-.12],t.RATE*3)
+bad=np.concatenate([tone[:t.RATE*2],np.zeros(t.RATE),tone[t.RATE*2:]])
+class Model:
+    def __init__(self, samples):
+        self.samples=iter(samples)
+    def generate(self, **kw):
+        assert kw==dict(text=item['ref_text'],instruct='风格',use_zero_spk_emb=True,
+                        lang_code='zh',raw_text=True,trim_silence=False)
+        yield SimpleNamespace(sample_rate=t.RATE,audio=next(self.samples))
+good=np.pad(tone,(0,t.RATE//8))
+out=m['design'](Model([tone[:t.RATE],bad,tone,good]),item,'风格')
+assert len(out)==len(tone)+round(.06*t.RATE) and abs(float(out.max())-.85)<.0001
+try: m['design'](Model([bad]*4),item,'风格')
+except RuntimeError as error: assert item['id'] in str(error)
+else: raise AssertionError('未拒绝异常参考音')
+`])
+})
+
+test('CodeBuddy 微信授权默认串行防并发刷新并支持中止，API Key 模式恢复并发', async t => {
+  const dir = await temp(t)
+  const cli = join(dir, 'cb-lock.cjs')
+  const markers = join(dir, 'markers')
+  await mkdir(markers)
+  await writeFile(cli, `#!/usr/bin/env node
+const fs = require('node:fs')
+const path = require('node:path')
+const dir = ${JSON.stringify(markers)}
+const mine = path.join(dir, 'run-' + process.pid + '-' + Math.random().toString(36).slice(2))
+fs.writeFileSync(mine, '1')
+const now = fs.readdirSync(dir).filter(f => f.startsWith('run-')).length
+setTimeout(() => {
+  const during = Math.max(now, fs.readdirSync(dir).filter(f => f.startsWith('run-')).length)
+  fs.unlinkSync(mine)
+  console.log(JSON.stringify([{ type: 'result', structured_output: { ok: true, peak: during }, result: '' }]))
+}, 90)
+`, { mode: 0o700 })
+  env(t, 'CODEBUDDY_BIN', cli)
+  env(t, 'WEREWOLF_CODEBUDDY_USE_API_KEY', undefined)
+  const opts = { model: 'glm-5.4', systemPrompt: 's', userPrompt: 'u', jsonSchema: { type: 'object' }, timeoutMs: 5000 }
+  const ac = new AbortController()
+  const p1 = codebuddy(opts)
+  const p2 = codebuddy({ ...opts, signal: ac.signal })
+  const p3 = codebuddy(opts)
+  ac.abort(new Error('中途取消'))
+  await assert.rejects(p2, /中途取消/)
+  const [r1, r3] = await Promise.all([p1, p3])
+  assert.equal(r1.data.ok, true)
+  assert.equal(r3.data.ok, true)
+  assert.equal(Math.max(r1.data.peak, r3.data.peak), 1)
+
+  env(t, 'WEREWOLF_CODEBUDDY_USE_API_KEY', '1')
+  const [k1, k2] = await Promise.all([codebuddy(opts), codebuddy(opts)])
+  assert.ok(Math.max(k1.data.peak, k2.data.peak) >= 2)
 })

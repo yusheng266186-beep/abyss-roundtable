@@ -1,4 +1,4 @@
-// 只画岸边的微波与揭票细丝。烟、彗尾、余烬、星尘按幕龄写入同一份图集实例缓冲。
+// 只画岸边的微波与揭票光箭。烟、彗尾、余烬、星尘按幕龄写入同一份图集实例缓冲。
 import {beat,ease,clamp,canPlayFx} from './cues.js'
 import {flipTime} from './sfx.js'
 
@@ -7,6 +7,10 @@ const smoke=0,comet=1,ember=2,star=3
 const pearl=[1,.97,.89],silver=[.79,.91,1],ice=[.54,.8,1],gold=[1,.73,.33]
 const red=[.82,.09,.075],copper=[.86,.38,.23],jade=[.44,.9,.74],purple=[.59,.34,.74]
 const cinnabar=[.66,.11,.13],opal=[.97,.85,.62],moonlight=[.91,.96,.98]
+const voteInk=rgb=>({start:'rgba('+rgb+',0.10)',end:'rgba('+rgb+',0.78)'})
+const dayVotes={ordinary:voteInk('38,86,108'),crown:voteInk('208,152,62'),change:voteInk('206,78,56')}
+const nightVotes={ordinary:voteInk('218,240,250'),crown:voteInk('246,212,134'),change:voteInk('244,128,104')}
+const halfWing=12*PI/180
 export const linkActive=(l,ui,a)=>(l.cue===undefined || l.cue===ui.cue) &&
   (l.start===undefined || a>=l.start) && (l.until===undefined || a<l.until)
 const seeds=Float32Array.from({length:512},(_,i)=>abs(sin(i*985.36+4.9)*5743.86)%1)
@@ -108,30 +112,20 @@ export function paintLake(c,f,v,xs,ui) {
       emit(tile,px,py,(tile===ember?91:43)*(.35+rnd(i+3))*(1-.53*k),color,.68*fade(k,1),b+t*3)
     }
   }
-  // 沿切线布置烟丝，彗尾原画本身向右上倾斜。只有明票使用一根半透明的核心丝线。
-  function trail(path,phase,color,width,power,{fog=false,thread=false,change=false}={}) {
+  // 沿切线布置烟丝，彗尾原画本身向右上倾斜。
+  function trail(path,phase,color,width,power,{fog=false}={}) {
     const end=clamp(phase),start=clamp(phase-.76),span=end-start
     if (span<=0 || power<=0) return
     const k=power*fade(phase-1,.76)*ease(phase*6)
     let [px,py]=path(start)
-    if (thread) {c.beginPath();c.moveTo(px,py)}
     for (let i=1;i<=22;i++) {
       const u=i/22,s=start+span*u,[nx,ny]=path(s),angle=atan2(ny-py,nx-px)
       const heat=k*Math.sqrt(u),w=width*(.68+.45*rnd(i)),offset=sin(PI*s)*w
-      const hue=change && i<12?copper:color
       const cx=(px+nx)/2,cy=(py+ny)/2+sin(s*11+a*5)*offset*.045
-      if (fog) emit(smoke,cx,cy,w,hue,.35*heat,i+a*.6)
-      emit(comet,cx,cy,w*1.32,hue,(fog?.32:.57)*heat,angle+.225,w*.39)
-      if (thread) c.lineTo(nx,ny)
-      if (i%6===0) emit(star,cx,cy+(rnd(i+10)-.5)*offset*.28,17+10*u,hue,.54*heat,i)
+      if (fog) emit(smoke,cx,cy,w,color,.35*heat,i+a*.6)
+      emit(comet,cx,cy,w*1.32,color,(fog?.32:.57)*heat,angle+.225,w*.39)
+      if (i%6===0) emit(star,cx,cy+(rnd(i+10)-.5)*offset*.28,17+10*u,color,.54*heat,i)
       px=nx;py=ny
-    }
-    if (thread) {
-      c.globalAlpha=.36*k
-      c.strokeStyle=tone(color)
-      c.lineWidth=.81
-      stroke()
-      c.globalAlpha=1
     }
     emit(star,px,py,width*.86,color,k)
   }
@@ -233,21 +227,65 @@ export function paintLake(c,f,v,xs,ui) {
     c.globalAlpha=1
     emit(smoke,cx,Y+4,191,silver,.41*k,0,48)
   }
-  if (fx==='reveal') {
+  if (f.phase==='reveal' && fx==='reveal') {
     const b=f.ballots.at(-1),d=a-beat.reveal
-    const receivers=new Map()
-    for (const {id,target,weight} of b.votes) {
-      const change=b.changes?.some(v=>id===v.id),crown=weight===1.5
+    const palette=v.night>.5?nightVotes:dayVotes
+    const receivers=new Map(),incoming=new Map()
+    for (const {target} of b.votes) if (target) incoming.set(target,(incoming.get(target) || 0)+1)
+    const landed=new Map()
+    c.save()
+    c.lineCap='round'
+    c.lineJoin='round'
+    for (const [i,{id,target,weight}] of b.votes.entries()) {
       const from=x(id),to=x(target)
       if (!target) {
-        dust(from,Y,silver,fade(a,1.86),131,176,16,true)
+        c.strokeStyle='#c9e4ef'
+        c.lineWidth=1
+        c.globalAlpha=.36
+        c.beginPath()
+        c.ellipse(from,Y+4,54,9,0,0,2*PI)
+        stroke()
+        c.globalAlpha=1
         continue
       }
-      const arc=Y*(.37+.18*rnd(id))
-      const path=s=>[from+(to-from)*s,Y-height(id)*.79*(1-s)-arc*4*s*(1-s)]
-      trail(path,(a-.09)/(beat.reveal-.09),crown?gold:silver,crown?147:93,1,{thread:true,change})
-      receivers.set(to,crown?gold:receivers.get(to) || silver)
+      // 席号上缘外再留一段净空。同一目标的箭尖扇形排开，往返票分层。
+      const count=incoming.get(target),rank=landed.get(target) || 0
+      landed.set(target,rank+1)
+      const fan=(rank-(count-1)/2)*Math.min(21,104/Math.max(1,count-1))
+      const tx=to+fan,ty=Y-height(target)-73-(count>5?rank%2*13:0)
+      const sy=Y-height(id)-68,sx=from+Math.sign(to-from)*19
+      const cx=(sx+tx)/2
+      const lift=19+Math.min(28,abs(tx-sx)*.022)+(i*7%13)+(tx<sx?10:0)
+      const cy=(sy+ty)/2-2*lift
+      const change=b.changes?.some(v=>id===v.id),crown=weight===1.5
+      const color=change?red:crown?gold:silver
+      // 警长改票时保留票重对应的线宽和箭长，用朱砂虚线标示改投。
+      const ink=change?palette.change:crown?palette.crown:palette.ordinary
+      const gradient=c.createLinearGradient(sx,sy,tx,ty)
+      gradient.addColorStop(0,ink.start)
+      gradient.addColorStop(1,ink.end)
+      c.strokeStyle=gradient
+      c.lineWidth=crown?1.9:change?1.5:1.2
+      if (change) c.setLineDash([5,4])
+      c.beginPath()
+      c.moveTo(sx,sy)
+      c.quadraticCurveTo(cx,cy,tx,ty)
+      stroke()
+      if (change) c.setLineDash([])
+      // 燕尾沿终点切线对称展开，虚线只留在改票的弧上。
+      const angle=atan2(ty-cy,tx-cx),head=crown?10.5:8.5
+      c.strokeStyle=ink.end
+      c.beginPath()
+      c.moveTo(tx-head*cos(angle-halfWing),ty-head*sin(angle-halfWing))
+      c.lineTo(tx,ty)
+      c.lineTo(tx-head*cos(angle+halfWing),ty-head*sin(angle+halfWing))
+      stroke()
+      const t=(a/(2.6+abs(tx-sx)/600)+i*.31)%1
+      const px=sx+(tx-sx)*t,py=sy*(1-t)**2+2*cy*t*(1-t)+ty*t*t
+      emit(star,px,py,crown?15:12,color,.48,a)
+      receivers.set(to,crown?gold:receivers.get(to) || color)
     }
+    c.restore()
     for (const [to,color] of receivers) {
       ripple(to,d,color,243)
       mist(to,Y+26,color,ease(d/.16)*fade(d-.33,1.43),276,121)

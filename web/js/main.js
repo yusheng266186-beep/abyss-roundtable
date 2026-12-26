@@ -1,5 +1,5 @@
 import {preset,validate,ids,project,isSpeech,label,connect,totals} from './protocol.js'
-import {transport,replaySteps,nearestStep,previewStep,updateReplayTransport} from './replay-transport.js'
+import {transport,replayAudio,replaySteps,nearestStep,previewStep,updateReplayTransport} from './replay-transport.js'
 import {ReplayDirector} from './replay-director.js'
 import {settings,lock,locks,bindRounds,entryMode,clearAdmin,liveAddress,shareAddress,loadPrefs,savePrefs} from './controls.js'
 import {mountLake} from './salt-lake-gl.js'
@@ -8,7 +8,7 @@ import {icon,bottles,astrolabe,corners} from './icons.js'
 import {constellationGraph,modelShort} from './charts.js'
 import {soundStage,flipTime} from './sfx.js'
 import {judgeClip,extractStance,thoughtTags,formatSpeechHtml} from './cues.js'
-import {safe,changes,profile,journal,watermark,logPanel,hall,hallTabs,setupPanel,balance,validText,report,ceremony,finalDelay,museum,
+import {safe,changes,seatVote,profile,journal,watermark,logPanel,hall,hallTabs,setupPanel,balance,validText,report,ceremony,finalDelay,museum,
   heading,livePanel,healthLamps,sessionPanel,sharePanel,replayCards,reviewSection,memoryPanel} from './panels.js'
 
 const $=selector=>document.querySelector(selector)
@@ -37,6 +37,7 @@ const drafts=new Map()
 const unlockBar=$('#unlock')
 const broadcast={pace:'manual',voice:true,memory:true}
 let liveStream,state={status:'idle',links:{}},shareOrigin=location.origin
+const pendingLive=[]
 let stateVersion=0,changing=false,probing=false,checking=false,loading,archiveVersion=0
 const probes={}
 const liveAuto=()=>state.pace?.mode==='auto' && !state.pace.paused && state.status==='running'
@@ -53,12 +54,6 @@ function showSettings(open) {
 document.addEventListener('pointerdown',e=>{
   if (!popover.hidden && !e.target.closest('#popover,[data-do=settings]')) showSettings(false)
 })
-let barTimer
-function revealControls() {
-  bar.classList.add('shown')
-  clearTimeout(barTimer)
-  barTimer=setTimeout(()=>bar.classList.remove('shown'),2100)
-}
 for(const b of bar.querySelectorAll('button')) b.innerHTML=icon(b.dataset.do==='thoughts'?'密录':b.dataset.do)+b.textContent
 function notice(message,ruling=false) {
   $('#notice').classList.toggle('ruling',ruling)
@@ -68,7 +63,6 @@ function notice(message,ruling=false) {
   noticeTimer=setTimeout(()=>$('#notice').classList.remove('show'),2500)
 }
 document.addEventListener('pointerdown',sound.unlock)
-document.addEventListener('keydown',sound.unlock)
 
 export {pages}
 const ruler=document.createElement('canvas').getContext('2d')
@@ -100,14 +94,14 @@ function caption(box,eyebrow,text) {
   // 按最窄的 16:9 画幅留足标题间距，改变视口只需等比缩放。
   const unit=parseFloat(getComputedStyle(document.documentElement).fontSize)/100
   const available=Math.min(960,1760-$('#summary').getBoundingClientRect().width/unit)
-  const limit=lines.length===1?138:92
-  const size=Math.max(92,Math.floor(Math.min(limit,available*100/width)))
+  const limit=lines.length===1?104:86
+  const size=Math.max(86,Math.floor(Math.min(limit,available*100/width)))
   const scale=Math.min(1,available*100/(width*size))
   part.innerHTML='<h2><span>'+safe(eyebrow)+'</span>'+soundRibbon+'</h2><p style="font-size:'+size/100+'rem;--fit:'+scale+'">'+safe(lines.join('\n'))+'</p>'
   const head=part.querySelector('h2')
   head.append(dots)
   const label=view.audio?'重听发言':'重播本幕'
-  head.insertAdjacentHTML('beforeend',`<button data-do="replay" title="${label}（R）" aria-label="${label}">${icon('replay')}</button>`)
+  head.insertAdjacentHTML('beforeend',`<button data-do="replay" title="${label}" aria-label="${label}">${icon('replay')}</button>`)
   if (view.thinking?.seats.length)
     head.insertAdjacentHTML('beforeend','<span class="thinking">'+safe(view.thinking.label)+'（不限时）</span>')
   const line=part.querySelector('p')
@@ -116,7 +110,7 @@ function caption(box,eyebrow,text) {
   box.append(part)
 }
 const surface=$('#surface'),below=$('#below')
-let segments=[],hold,manualThought=false
+let segments=[],manualThought=false
 const lengthOf=text=>Array.from(text || '').length
 const longLine=text=>lengthOf(text)>36 || /[\r\n]/.test(text)
 
@@ -150,7 +144,7 @@ function buildPrompt() {
   const model=speaker?config.seats[speaker-1].model:''
   const role=observing() && view.identities?.[speaker]
   const who=view.dialogue?'狼队密谋':speaker?
-    '<b class="coin">'+safe(speaker)+'</b><b class="speaker" title="'+safe(model)+'">'+safe(card?model:modelShort(model))+'</b>'+
+    '<b class="coin">'+safe(speaker)+'号</b><b class="speaker" title="'+safe(model)+'">'+safe(card?model:modelShort(model))+'</b>'+
     (role?'<span class="identity">'+icon(role)+safe(role)+'</span>':''):''
   const claims=speaker?extractStance(view.line,view):[]
   const marks=claims.length?'<span class="claims">口述'+claims.map(c=>'<em>'+safe(c)+'</em>').join('')+'</span>':''
@@ -158,10 +152,11 @@ function buildPrompt() {
   const roll=card?'':'<div class="lines">'+parts.map((s,i)=>'<button data-part="'+i+'"><span>'+formatSpeechHtml(s)+'</span></button>').join('')+'</div>'
   surface.classList.add('prompter')
   surface.removeAttribute('title')
-  surface.innerHTML='<div class="speech-roll"><header>'+who+'<strong>'+seal+'</strong>'+soundRibbon+marks+
-    '<button class="change-mode" data-speech-mode="'+(card?'roll':'card')+'">'+(card?'提词卷':'全文卡')+'</button>'+
-    (card?'':'<button data-do="transcript" aria-expanded="false" title="展开或收起全文（E）">全文</button>')+
-    '<button data-do="replay" aria-label="'+replay+'" title="'+replay+'（R）">'+icon('replay')+'</button></header>'+roll+
+  const when='第 '+safe(view.day)+(phase==='night'?' 夜':' 天')+' · '+seal
+  surface.innerHTML='<div class="speech-roll"><header>'+who+'<strong>'+when+'</strong>'+soundRibbon+marks+
+    '<button class="change-mode" data-speech-mode="'+(card?'roll':'card')+'">'+(card?'提词卷':'全文')+'</button>'+
+    (card?'':'<button data-do="transcript" aria-expanded="false" title="展开或收起全文">展开</button>')+
+    '<button data-do="replay" aria-label="'+replay+'" title="'+replay+'">'+icon('replay')+(audio?'重听':'重播')+'</button></header>'+roll+
     '<div class="transcript"'+(card?'':' hidden')+'>'+parts.map((s,i)=>'<span role="button" tabindex="0" data-part="'+i+'">'+formatSpeechHtml(s)+'</span>').join('')+'</div></div>'
   for (const node of surface.querySelectorAll('.lines button')) {
     const count=lengthOf(node.textContent)
@@ -214,7 +209,7 @@ function publicLine(text,index=0) {
   progress(current)
   lake?.cue(segments[index]?.cue ?? index,text,reading()/1000)
   const mind=below.querySelector('.mind')
-  if (mind && !manualThought && !hold && parts.length>1) {
+  if (mind && !manualThought && parts.length>1) {
     const height=parseFloat(getComputedStyle(mind).lineHeight)
     const steps=(mind.scrollHeight-mind.clientHeight)/height
     mind.scrollTo({top:height*Math.round(steps*current/(parts.length-1)),behavior:'smooth'})
@@ -231,7 +226,7 @@ function innerVoice(f) {
   if (f.dialogue) {
     below.classList.add('pack')
     below.innerHTML='<div class="wolf-lines" tabindex="0">'+f.dialogue.map(({id,text})=>
-      '<div><header><b class="coin">'+safe(id)+'</b>'+icon('狼人')+safe(modelShort(f.config.seats[id-1].model))+
+      '<div><header><b class="coin">'+safe(id)+'号</b>'+icon('狼人')+safe(modelShort(f.config.seats[id-1].model))+
       '</header><span>'+formatSpeechHtml(text)+'</span></div>').join('')+'</div>'
   } else if (prefs.showThoughts && (f.quote || f.detail)) {
     below.classList.add('fold')
@@ -244,18 +239,19 @@ function innerVoice(f) {
     const mind=below.querySelector('.mind')
     const fade=()=>below.classList.toggle('more',mind.scrollTop+mind.clientHeight<mind.scrollHeight-2)
     mind.onscroll=fade
-    mind.onwheel=mind.onpointerdown=mind.onkeydown=()=>{manualThought=true}
+    mind.onwheel=mind.onpointerdown=()=>{manualThought=true}
     fade()
   }
 }
 
-// 两卷共用一次暂停。最后一卷合上才恢复；原本手动暂停或静止的幕继续静止。
+// 展卷只留住本幕，不触碰媒体时钟。合上最后一卷时再放行已经读完的幕。
+const expanded=()=>surface.matches('.expanded') || below.matches('.expanded')
 function toggleRoll(box) {
   const button=box.querySelector('[aria-expanded]')
   if (!button || panel && !box.matches('.expanded')) return
   const open=box.classList.toggle('expanded')
   button.setAttribute('aria-expanded',open)
-  button.textContent=open?'收起':box===surface?'全文':'全思'
+  button.textContent=open?'收起':box===surface?'展开':'全思'
   if (box===surface) {
     const all=surface.querySelector('.transcript')
     all.hidden=!open
@@ -266,16 +262,7 @@ function toggleRoll(box) {
     manualThought=true
     below.querySelector('.mind').onscroll()
   }
-  if (open && !hold) {
-    hold={auto,paused}
-    pause()
-  } else if (!open && !surface.matches('.expanded') && !below.matches('.expanded')) {
-    const previous=hold
-    hold=null
-    auto=previous.auto
-    if (!(liveStream || stream?remotePaused:previous.paused)) resumeStage()
-    controls()
-  }
+  if (!expanded() && auto && !due && !paused && (!clip || clip.failed || voice.ended)) schedule(320)
 }
 const switches=(name,value)=>{
   for (const button of stage.querySelectorAll('[data-do="'+name+'"]')) button.setAttribute('aria-checked',value)
@@ -311,7 +298,7 @@ function filterReplay(name) {
   updateTransport()
   const step=steps[nearestStep(steps,director.index)]
   if (step.index===director.index) return
-  const frozen=paused && !hold
+  const frozen=paused
   render(director.seek(step.index),auto)
   if (frozen) pause()
 }
@@ -333,7 +320,7 @@ function controls() {
   for (const b of popover.querySelectorAll('[data-speech-mode],[data-speech-scale]'))
     b.setAttribute('aria-pressed',b.dataset.speechMode===prefs.speechMode || b.dataset.speechScale===prefs.speechScale)
   const reason=locks(frame || {},god,stream)
-  for (const [name,enabled,title] of [['reflection',prefs.showReflections,'身份倒影（I）'],['thoughts',prefs.showThoughts,'导演心声（T）']]) {
+  for (const [name,enabled,title] of [['reflection',prefs.showReflections,'身份倒影'],['thoughts',prefs.showThoughts,'导演心声']]) {
     for (const b of stage.querySelectorAll('[data-do="'+name+'"]')) {
       b.hidden=!frame && bar.contains(b)
       lock(b,frame?reason[name]:'请先进入导演透视',title)
@@ -345,11 +332,11 @@ function controls() {
   btn('auto').classList.toggle('playing',playing)
   const label=frame.seat?(privateSeat?'本席私屏':'共屏 · 进入私屏'):frame.human?'真人共屏':observing()?'上帝透视':'学生盲猜'
   btn('view').innerHTML=icon(reason.view?'锁定':'view')+label
-  lock(btn('view'),reason.view,frame.seat?'共屏与本席私屏切换（G）':god?'切换到学生盲猜（G）':'切换到上帝透视（G）')
+  lock(btn('view'),reason.view,frame.seat?'共屏与本席私屏切换':god?'切换到学生盲猜':'切换到上帝透视')
   const blocked=frame.seat?.turn?'请先在本席私屏定案，再重播本幕':''
-  lock(btn('replay'),blocked,'重播本幕（R）')
+  lock(btn('replay'),blocked,'重播本幕')
   const replay=$('#surface > :not(.past) [data-do=replay]')
-  if (replay) lock(replay,blocked,replay.getAttribute('aria-label')+'（R）')
+  if (replay) lock(replay,blocked,replay.getAttribute('aria-label'))
   const blockedLive=liveStream && (state.status!=='running' || !!state.fault || frame.game!==state.game)
   if (liveStream && view.result && $('#review-status')) {
     const pending=state.status==='running'
@@ -358,8 +345,8 @@ function controls() {
   }
   btn('next').disabled=!!stream || !!frame.seat?.turn || !!view.result || !!blockedLive
   btn('back').disabled=!!stream || !director || director.index===0
-  lock(btn('back'),liveStream?'直播不可回退，终局后可在录像馆回看':'','上一步（←）')
-  btn('auto').disabled=!!hold || !!stream || !!frame.seat?.turn || !!view.result || !!blockedLive
+  lock(btn('back'),liveStream?'直播不可回退，终局后可在录像馆回看':'','上一步')
+  btn('auto').disabled=!!stream || !!frame.seat?.turn || !!view.result || !!blockedLive
   updateTransport()
 }
 function clearVoice() {
@@ -413,7 +400,7 @@ function syncPace(pace) {
   const changed=remotePaused!==pace.paused
   remotePaused=pace.paused
   changeSpeed(pace.speed)
-  if (!changed || !view || hold || paused===remotePaused) return
+  if (!changed || !view || paused===remotePaused) return
   if (remotePaused) pause()
   else resumeStage()
 }
@@ -430,7 +417,7 @@ function schedule(ms) {
       part++
       publicLine(parts[part],part)
       schedule(reading())
-    } else if (auto && director && !(clip?.judge && !clip.failed && !voice.ended)) advance(1)
+    } else if (auto && director && !(clip && !clip.failed && !voice.ended) && !expanded()) advance(1)
   },ms)
 }
 function reading() {
@@ -457,12 +444,12 @@ function changeSpeed(value) {
 // 静态服务器可能不支持范围请求。整段短录音在本地建立可寻址的媒体源。
 function prepareVoice(path,judge=false,review) {
   const epoch=sessionEpoch
-  const next={controller:new AbortController(),position:0,judge,review}
+  const next={path,controller:new AbortController(),position:0,judge,review}
   clip=next
   if (view.dialogue && view.cues) {
     // 密谋按狼队轮序合成，逐席用原话分配连续的媒体分句。
     const lines=below.querySelector('.wolf-lines')
-    lines.onwheel=lines.onpointerdown=lines.onkeydown=()=>{manualThought=true}
+    lines.onwheel=lines.onpointerdown=()=>{manualThought=true}
     let start=0
     next.dialogue=view.dialogue.map(({text},i)=>{
       const time=view.cues[start]?.[0] ?? Infinity
@@ -474,20 +461,20 @@ function prepareVoice(path,judge=false,review) {
       return time
     })
   }
-  const audio=director?.audio
-  let source=path
-  if (!audio && path===frame.observer?.audio) {
-    const key=new URL(liveStream?.url || stream,location.href).searchParams.get('s')
-    source=/^\/voice\/[\w-]+\/d-\d+-0\.wav$/.test(path)?path+'?s='+encodeURIComponent(key):null
-  }
   async function loadClip() {
-    if (audio) return audio.get(path)
-    if (!source) return
-    const response=await fetch(source,{signal:next.controller.signal,redirect:'error'})
+    const {signal}=next.controller
+    if (director) return replayAudio(director,path,frame,observing(),signal)
+    let source=path
+    if (path===frame.observer?.audio) {
+      if (!observing() || !/^\/voice\/[\w-]+\/d-\d+-0\.wav$/.test(path) || path.split('/')[2]!==frame.game) return
+      const key=new URL(liveStream.url,location.href).searchParams.get('s')
+      source=path+'?s='+encodeURIComponent(key)
+    }
+    const response=await fetch(source,{signal,redirect:'error',mode:'same-origin'})
     if (response.ok) return response.blob()
   }
   next.ready=loadClip().then(blob=>{
-    if (epoch!==sessionEpoch || next!==clip || !blob) return
+    if (epoch!==sessionEpoch || next!==clip || !blob?.size) return
     voice.src=next.url=URL.createObjectURL(blob)
     voice.playbackRate=speed
   }).catch(()=>null)
@@ -519,19 +506,28 @@ async function playVoice() {
     if (epoch!==sessionEpoch || request!==playRequest) return
     if (e.name==='NotAllowedError') {
       clip.position=0
-      return unlockPrompt(true)
+      unlockPrompt(true)
+      return drainLive()
     }
-    clip.failed=true
-    clip.dialogue=null
-    unlockPrompt(false)
-    notice('录音未能播放，已切回原文')
-    if (clip.review) return finishReview()
-    surface.replaceChildren()
-    surface.className=''
-    setScript({...view,audio:null,cues:null})
-    schedule(reading())
+    failedVoice()
   }
 }
+function failedVoice() {
+  if (!clip || clip.failed) return
+  clip.failed=true
+  clip.dialogue=null
+  unlockPrompt(false)
+  notice('录音未能播放，已切回原文')
+  if (clip.review) return finishReview()
+  surface.replaceChildren()
+  surface.className=''
+  setScript({...view,audio:null,cues:null})
+  schedule(reading())
+  drainLive()
+}
+voice.addEventListener('error',()=>{
+  if (clip?.url && voice.currentSrc===clip.url && voice.error) failedVoice()
+})
 // 复盘沿用舞台主音源、离线缓存与撤权清场流程。连播只按媒体结束事件前进。
 function reviewButtons() {
   const review=clip?.review
@@ -621,12 +617,13 @@ voice.addEventListener('ended',()=>{
   if (!clip || !voice.ended || voice.currentSrc!==clip.url) return
   if (clip.review) return finishReview()
   if (paused) return
-  if (stream || liveStream || due) return
-  if (auto) schedule(Math.max(clip.judge?320:760,readingMs(view)-(lake?.age || 0)*1000))
+  if (stream || liveStream) return drainLive()
+  if (due) return
+  if (auto) schedule(Math.max(clip.judge?320:760,readingMs(view)-Math.max(voice.currentTime,lake?.age || 0)*1000))
 })
 function seekPart(i) {
   if (panel || !parts[i]) return
-  if (remotePaused && !hold) freeze(false)
+  if (paused) freeze(false)
   clearTimeout(timer)
   remaining=due=0
   part=i
@@ -659,6 +656,7 @@ dots.onclick=e=>{
 dots.oninput=e=>seekPart(Number(e.target.value)-1)
 surface.addEventListener('transitionend',e=>{
   if (e.propertyName==='--spread' && surface.matches('.expanded')) centerLine(surface.querySelector('.transcript'),part)
+  if (e.propertyName==='font-size' && e.target.matches('.transcript') && !e.target.hidden) centerLine(e.target,part)
 })
 below.addEventListener('transitionend',()=>below.querySelector('.mind')?.onscroll())
 
@@ -676,7 +674,7 @@ function scriptStatus(f) {
   script.innerHTML=icon(liveStream?'live':'recording')+f.config.n+'人 · '+name
 }
 function standings(f) {
-  const results=f.ballots || []
+  const results=f.phase==='waiting' || f.phase==='reveal' && f.fx!=='reveal'?[]:f.ballots || []
   const goal=validate(f.config).goal
   $('#chapter').innerHTML=(f.phase==='setup'?'':astrolabe(f.day,f.phase==='night',f.alive.length,f.config.n))+
     '<span class="goal">'+icon(goal)+goal+'</span>'+
@@ -723,14 +721,14 @@ function seats(f) {
   xs.forEach((x,i)=>{
     const id=i+1,node=holder.children[i],alive=f.alive.includes(id),speaking=id===f.speaker
     const role=f.roles?.[id]
-    const seat=f.config.seats[i],vote=f.phase==='reveal' && f.ballots.at(-1).votes.find(v=>v.id===id)
+    const seat=f.config.seats[i],{total,tally,state}=seatVote(f,id)
     const legal=options.filter(c=>c.target===id)
     const tip=f.phase==='setup'?(assigned===id?'取消接管':'接管 '+id+' 号'):legal.length?'点击'+legal.map(c=>actionName[c.action]||c.action).join('或')+' '+id+' 号':
       options.some(c=>c.target)?'不可选 · 点击查看原因':'查看 '+id+' 号档案'
     node.type='button'
     node.dataset.id=id
     const exit=!alive && exits.get(id)
-    node.setAttribute('aria-label',tip+' · '+seat.model+(f.badge===id?' · 警长':'')+(alive?'':' · '+(exit || '出局')))
+    node.setAttribute('aria-label',tip+' · '+seat.model+(total>0?' · '+total+' 票':'')+(f.badge===id?' · 警长':'')+(alive?'':' · '+(exit || '出局')))
     node.className=['seat',!alive?'gone':'',speaking || f.shot?.[0]===id?'speaking':'',legal.length?'legal':'',
       f.gone?.includes(id)?'dying':'',f.badge===id?'sheriff':''].join(' ')
     node.style.opacity=''
@@ -741,16 +739,13 @@ function seats(f) {
     const mark=f.shot?.[0]===id?id+'号开枪':speaking?id+'号'+(f.phase==='last'?'遗言':f.phase==='night'?'行动':'发言'):id
     const isHuman=(f.human || f.seat?.id)===id
     const status=(isHuman?icon('真人'):'')+(!alive?icon(f.phase==='last' && speaking?'遗言':'离场'):'')
-    const changed=vote && f.ballots.at(-1).changes?.some(v=>v.id===id)
-    const state=vote?(changed?icon('改票'):'')+(vote.target?'→ '+vote.target+'号'+(vote.weight===1.5?' ×1.5':''):'弃票'):alive?'无票权':''
     const delay=role?flipTime(f.finale.order.indexOf(id)):0
     const stamp=role?'':icon(f.identities?.[id] || (alive && !isHuman?'在场':''))
     const model=n>=9?modelShort(seat.model):seat.model
     const crown=f.badge===id?'<i title="警长">'+icon('冠')+'</i>':''
-    node.innerHTML='<b>'+mark+'</b><span class="plate">'+stamp+safe(model)+crown+(status?'<small>'+status+'</small>':'')+'</span>'+
+    node.innerHTML='<b>'+mark+'</b>'+tally+'<span class="plate">'+stamp+safe(model)+crown+(status?'<small>'+status+'</small>':'')+'</span>'+
       (exit?'<span class="exit">'+safe(exit)+'</span>':'')+
-      (role?'<span style="animation-delay:'+delay+'s" class="role '+(role==='狼人'?'wolf':role==='平民'?'':'god')+'">'+icon(role)+safe(role)+'</span>':
-        f.phase==='reveal'?'<span class="state">'+state+'</span>':'')+'<span class="tip">'+safe(tip)+'</span>'
+      (role?'<span style="animation-delay:'+delay+'s" class="role '+(role==='狼人'?'wolf':role==='平民'?'':'god')+'">'+icon(role)+safe(role)+'</span>':state)+'<span class="tip">'+safe(tip)+'</span>'
   })
   // 按席间净宽缩放过长的模型名与附注，保留两端推镜余量。
   const plates=[...holder.querySelectorAll('.plate,.state,.role,.tip')]
@@ -807,7 +802,6 @@ function render(next,speak=false,reset=false) {
   if (f.phase==='end') f.finale??={order:ids(f.config.n)}
   if (f.result || next.seat?.turn) auto=false
   if (reset && panel!=='setup') $('#seats').replaceChildren()
-  hold=null
   $('#summary').inert=false
   if (reset || f.phase==='night' || surface.matches('.prompter')) surface.replaceChildren()
   surface.style.removeProperty('--volume')
@@ -830,12 +824,27 @@ function render(next,speak=false,reset=false) {
   renderHuman()
   if (next.seat?.turn && !privateSeat) notice('等待本席定案 · 请在独立设备进入私屏')
 }
-function setScript(f) {
-  segments=speechScript(f)
+// 一次声纹续写可以包含几句短话。媒体锚点不变，句内跳读只细分相邻锚点之间的时间。
+const sentences=new Intl.Segmenter('zh-CN',{granularity:'sentence'})
+function readingSegments(f) {
+  const script=speechScript(f)
+  if (!isSpeech(f.phase)) return script
+  return script.flatMap((entry,i)=>{
+    const {text,cue,fraction=0}=entry
+    const cuts=[...sentences.segment(text)].filter(s=>s.segment.trim()).map(s=>s.index)
+    if (cuts.length<2) return entry
+    cuts[0]=0
+    const end=script[i+1]?.cue===cue && cue!==undefined?script[i+1].fraction:1
+    return cuts.map((start,j)=>({text:text.slice(start,cuts[j+1]),cue,
+      fraction:fraction+(end-fraction)*start/text.length}))
+  })
+}
+function setScript(f,index=0) {
+  segments=readingSegments(f)
   parts=segments.map(s=>s.text)
-  part=0
+  part=Math.min(index,parts.length-1)
   partControls()
-  publicLine(parts[0] || '')
+  publicLine(parts[part] || '',part)
 }
 function advance(by) {
   if (!director || panel) return
@@ -862,7 +871,7 @@ function drawIdle() {
 }
 // 同步撤去文字、音源、卷宗和画布。只有同一授权流内的本地视角切换可保留原始快照。
 function clearProjection() {
-  frame=view=hold=selected=turnDraft=null
+  frame=view=selected=turnDraft=null
   segments=parts=steps=[]
   stop()
   showSettings(false)
@@ -880,6 +889,7 @@ function clearProjection() {
 }
 function leaveStage() {
   sessionEpoch++
+  pendingLive.length=0
   changing=false
   stateVersion++
   archiveVersion++
@@ -896,6 +906,8 @@ function leaveStage() {
 }
 function enterIdle(message=admin?'':stream?'已退出观演，可重新连接本局':unauthorized) {
   leaveStage()
+  bar.hidden=false
+  $('#unfold').hidden=true
   statusLine(message)
 }
 async function mountArt() {
@@ -1024,7 +1036,6 @@ function openPanel(name,id=0) {
     return switchHall(name)
   }
   closeSheet()
-  if (hold) {hold.auto=false;hold.paused=true}
   if (director) pause()
   sheet.className=name
   stage.classList.add('overlay')
@@ -1051,9 +1062,24 @@ function seekStep(position) {
   render(director.seek(steps[position-1].index),false,true)
   scrubbing=false
 }
+function showPreview(input) {
+  input.parentElement.classList.add('previewing')
+  previewStep(input.parentElement,steps,+input.value,observing(),director,privateSeat)
+}
+dock.addEventListener('pointerdown',e=>{
+  if (!e.target.matches('.track input')) return
+  e.target.setPointerCapture(e.pointerId)
+  showPreview(e.target)
+})
+for (const event of ['pointerup','pointercancel','lostpointercapture']) dock.addEventListener(event,e=>{
+  e.target.closest('.track')?.classList.remove('previewing')
+})
 stage.addEventListener('input',e=>{
   const input=e.target
-  if (input.matches('.track input')) seekStep(+input.value)
+  if (input.matches('.track input')) {
+    seekStep(+input.value)
+    showPreview(input)
+  }
   if (input.matches('[data-vol]')) {
     const value=Number(input.value)/100
     if (input.dataset.vol==='voice') sound.setVoiceVolume(value)
@@ -1065,23 +1091,7 @@ stage.addEventListener('input',e=>{
 stage.addEventListener('change',e=>{
   if (e.target.matches('.track input')) sound.touch()
 })
-stage.addEventListener('pointermove',e=>{
-  if (!e.target.matches('.track input') || e.buttons) return
-  const rect=e.target.getBoundingClientRect()
-  const position=Math.max(1,Math.min(steps.length,1+Math.round((e.clientX-rect.left)/rect.width*(steps.length-1))))
-  previewStep(e.target.parentElement,steps,position,observing(),director,privateSeat)
-})
 bindRounds(sheet,day=>{$('.star-map').outerHTML=constellationGraph(view,day)})
-sheet.addEventListener('keydown',e=>{
-  if (!e.target.matches('[data-hall]') || !['ArrowLeft','ArrowRight'].includes(e.key)) return
-  e.stopPropagation()
-  e.preventDefault()
-  const direction=e.key==='ArrowLeft'?-1:1
-  const tabs=[...sheet.querySelectorAll('[role=tab]')].map(b=>b.dataset.hall)
-  const next=tabs[(tabs.indexOf(panel)+direction+tabs.length)%tabs.length]
-  switchHall(next)
-  $('#tab-'+next).focus()
-})
 // 沿席位聚焦关联线，不改变本轮已公开的票型。
 function traceSeat(target) {
   const map=target.closest?.('.constellation')
@@ -1296,7 +1306,7 @@ $('#seats').onclick=e=>{
   }
   const turn=view?.seat?.turn
   if (!view) return
-  if (!turn?.choices.some(c=>c.target) || e.shiftKey) return openPanel('profile',id)
+  if (!turn?.choices.some(c=>c.target)) return openPanel('profile',id)
   closeSheet()
   const possible=turn.choices.filter(c=>c.target===id)
   if (!possible.length) return select({action:turn.choices.find(c=>c.target).action,target:id},true)
@@ -1372,6 +1382,25 @@ const connectionText={
   reconnecting:'连接暂时中断 · 正在重连…',
   closed:'观演凭证已失效或连接已关闭 · 请核对本局链接'
 }
+function showLive(f) {
+  if (f.phase==='end' && frame?.phase==='end' && frame.game===f.game) {
+    frame=f
+    view=project(frame,observing(),privateSeat)
+    const section=$('#postgame')
+    if (section && view.postgame?.length) {
+      section.innerHTML=reviewSection(view)
+      $('#review-status').textContent=view.postgame.length+' 席复盘可回看'
+      if (!$('#report').classList.contains('expanded')) notice('全员赛后复盘与心得已更新')
+    }
+  } else render(f,true,!frame)
+  if (['profile','log','journal'].includes(panel)) refreshPanel()
+}
+function drainLive() {
+  while (pendingLive.length) {
+    if (clip && !clip.failed && !clip.stepping && !voice.ended && !voice.muted && unlockBar.hidden && !paused) return
+    showLive(pendingLive.shift())
+  }
+}
 function listen(url,game) {
   let epoch=sessionEpoch
   const status=value=>{
@@ -1382,25 +1411,23 @@ function listen(url,game) {
   }
   const receive=f=>{
     if (epoch!==sessionEpoch) return
-    if (game && f.game!==game) return refreshState()
+    if (game && f.game!==game) return reconnect()
     if (frame && (frame.game!==f.game || frame.seat?.id!==f.seat?.id || (frame.observer && (!f.observer || f.human)))) {
       epoch=++sessionEpoch
+      pendingLive.length=0
       privateSeat=god=false
       drafts.clear()
       clearProjection()
     }
     if (connection==='connecting') connection='connected'
-    if (f.phase==='end' && frame?.phase==='end' && frame.game===f.game) {
-      frame=f
-      view=project(frame,observing(),privateSeat)
-      const section=$('#postgame')
-      if (section && view.postgame?.length) {
-        section.innerHTML=reviewSection(view)
-        $('#review-status').textContent=view.postgame.length+' 席复盘可回看'
-        if (!$('#report').classList.contains('expanded')) notice('全员赛后复盘与心得已更新')
-      }
-    } else render(f,true,!frame)
-    if (['profile','log','journal'].includes(panel)) refreshPanel()
+    // 私屏待决、撤权和跨局从不排队。其余同局快照可在原声收尾后依序显示。
+    if (f.seat?.turn || frame?.seat?.turn || paused || (frame?.result && f.result)) {
+      pendingLive.length=0
+      showLive(f)
+    } else {
+      pendingLive.push(f)
+      drainLive()
+    }
     if (game) refreshState()
   }
   const source=connect(url,receive,status,pace=>{
@@ -1645,6 +1672,34 @@ async function playRecording(game,track) {
     if (loading===controller) loading=null
   }
 }
+function samePublicVoice(next) {
+  if (!clip || clip.failed || frame.seat || clip.path===frame.observer?.audio) return false
+  if (clip.review) return next.phase==='end' && next.postgame?.some(item=>item.audio===clip.path)
+  if (clip.judge) return judgeClip(next,nightEntry)===clip.path
+  return clip.path===frame.audio && view.audio===next.audio && next.audio===clip.path
+}
+// 保留同一公开媒体的加载、播放、暂停和跟读进度，同步重建所有可能带有透视信息的画面。
+function refreshProjection(next) {
+  showSettings(false)
+  closeSheet(true)
+  view=next
+  if (view.phase==='end') view.finale??={order:ids(view.config.n)}
+  const recapOpen=$('#report').classList.contains('expanded')
+  $('#summary').inert=false
+  below.replaceChildren()
+  surface.replaceChildren()
+  surface.className=view.audio?'audio':''
+  visual(view,true)
+  innerVoice(view)
+  setScript(view,part)
+  if (recapOpen) {
+    $('#report').style.animationDelay='0s'
+    actions.recap()
+    reviewButtons()
+  }
+  controls()
+  if (auto && !due && voice.ended) schedule(320)
+}
 const actions={
   idle:()=>enterIdle(),reconnect,logout:()=>logout(),retryArt:mountArt,
   unlock:()=>{
@@ -1670,7 +1725,14 @@ const actions={
   thought:()=>toggleRoll(below),
   back:()=>{auto=false;advance(-1)},next:()=>{
     if (liveStream) {
-      if (!panel && !btn('next').disabled) command('step')
+      if (panel || btn('next').disabled) return
+      if (pendingLive.length) {
+        showLive(pendingLive.shift())
+        return drainLive()
+      }
+      const current=clip
+      if (current) current.stepping=true
+      command('step').then(next=>{if (!next && current) current.stepping=false})
       return
     }
     auto=false
@@ -1688,6 +1750,7 @@ const actions={
       if (auto) schedule(Math.max(320,reading()-(lake?.age || 0)*1000))
     }
     controls()
+    if (voice.muted) drainLive()
     notice('人声语音 · '+(voice.muted?'关':'开'))
   },
   effects:()=>{
@@ -1730,27 +1793,19 @@ const actions={
     notice('导演心声 · '+(prefs.showThoughts?'开':'关'))
   },
   view:()=>{
-    const current=frame
-    const previousAudio=view.audio,position=voice.currentTime
-    const resume=!voice.paused || clip && !clip.failed && !voice.ended && !paused
-    const frozen=paused && !hold
     if (frame.seat) privateSeat=!privateSeat
     else god=!god
-    clearProjection()
-    render(current,false,true)
-    if (frozen && !remotePaused) pause()
-    if (view.audio) {
-      if (previousAudio===view.audio && position>0) {
-        clip.position=position
-        const index=segments.findLastIndex((_,i)=>cueTime(i)<=position)
-        if (index>=0) {
-          part=index
-          publicLine(parts[index],index)
-        }
-      }
-      if (resume || auto || view.audio!==previousAudio) playVoice()
+    const next=project(frame,observing(),privateSeat)
+    if (samePublicVoice(next)) {
+      refreshProjection(next)
+    } else {
+      const current=frame,frozen=paused
+      clearProjection()
+      render(current,!frozen,true)
+      if (frozen && !remotePaused) pause()
     }
     notice(frame.seat?(privateSeat?'本席私屏 · 请勿共屏':'共屏 · 仅公开信息'):god?'上帝透视':'学生盲猜')
+    drainLive()
   },
   setup:()=>{if (!stream || !frame) openPanel('setup')},log:()=>openPanel('log'),matrix:()=>openPanel('log',1),close:()=>closeSheet(),
   own:()=>openPanel('journal'),thread:()=>openPanel('log','thread'),
@@ -1769,47 +1824,12 @@ const actions={
     auto=true
     render(director.seek(0),true,true)
   },
-  human:()=>{
-    if (frame.seat) actions.view()
-    else if (canJoin()) openPanel('profile',frame.alive[0])
-    else notice('可在组局时选座，或于未透视的盲猜局幕间接管')
-  },
   send:decide
 }
-const keys={ArrowLeft:'back',ArrowRight:'next',' ':'auto',r:'replay',e:'transcript',m:'effects',v:'voice',b:'bright',s:'setup',l:'log',h:'human',g:'view',i:'reflection',t:'thoughts',f:'full'}
-document.addEventListener('keydown',e=>{
-  if (e.key==='Escape') {
-    if (hold && !panel && popover.hidden) return toggleRoll(surface.matches('.expanded')?surface:below)
-    if (!panel && popover.hidden && $('#report.expanded')) return actions.recap()
-    if (!popover.hidden) {showSettings(false);btn('settings').focus()}
-    else {closeSheet();document.activeElement.blur()}
-    return
-  }
-  if (e.target.closest?.('[data-profile],summary,button') && ['Enter',' '].includes(e.key)) {
-    const node=e.target.closest('[data-profile]')
-    if (node) {e.preventDefault();openPanel('profile',+node.dataset.profile)}
-    return
-  }
-  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
-  if (/INPUT|TEXTAREA/.test(e.target.tagName) && (e.target.type!=='range' || e.key.startsWith('Arrow'))) return
-  if (e.target.matches?.('.transcript [data-part]') && ['Enter',' '].includes(e.key)) {
-    e.preventDefault()
-    return seekPart(+e.target.dataset.part)
-  }
-  if (e.target.closest?.('#surface .caption p') && ['Enter',' '].includes(e.key)) {
-    e.preventDefault()
-    return invoke('replay')
-  }
-  const action=keys[e.key.length===1?e.key.toLowerCase():e.key]
-  if (action && available(action)) {
-    e.preventDefault()
-    if (!e.repeat) {revealControls();invoke(action)}
-  }
-})
 function available(name) {
   if (stream && ['auto','next','back'].includes(name)) return false
   if (['pin','skipWait','skipPass','jumpEnd','playReplay'].includes(name)) return !!director && !panel
-  return !!frame || !['auto','next','back','log','replay','view','reflection','thoughts','human','transcript','thought'].includes(name)
+  return !!frame || !['auto','next','back','log','replay','view','reflection','thoughts','transcript','thought'].includes(name)
 }
 function invoke(name) {
   const button=btn(name)
