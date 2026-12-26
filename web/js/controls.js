@@ -1,7 +1,19 @@
 import {icon,safe,corners} from './icons.js'
 
-// 引导码只兑换一次，管理头仅保存在当前导演页的内存里。
+const sessionKey='arena.admin.session'
+export function clearAdmin() {
+  try { sessionStorage.removeItem(sessionKey) } catch { /* 浏览器已禁用存储 */ }
+}
+
+// 只在导演页本身刷新时恢复。新导航、观演入口和从其他窗口复制来的存储均不沿用。
 export async function entryMode(query) {
+  if (!query.size && !globalThis.opener && performance.getEntriesByType('navigation')[0]?.type==='reload') {
+    try {
+      const csrfToken=sessionStorage.getItem(sessionKey)
+      if (csrfToken) return {admin:true,csrfToken}
+    } catch { /* 禁用存储时仍可使用一次性入口 */ }
+  }
+  clearAdmin()
   if (query.has('stream')) return {stream:query.get('stream') || '/game/events?s='}
   if (query.has('s')) return {stream:'/game/events?s='+encodeURIComponent(query.get('s'))}
   if (query.size===1 && query.has('boot')) {
@@ -13,31 +25,14 @@ export async function entryMode(query) {
         headers:{'Content-Type':'application/json'},body:JSON.stringify({bootstrapToken})})
       if (response.ok) {
         const {csrfToken}=await response.json()
-        if (csrfToken) return {admin:true,csrfToken}
+        if (csrfToken) {
+          try { sessionStorage.setItem(sessionKey,csrfToken) } catch { /* 当前页仍可用 */ }
+          return {admin:true,csrfToken}
+        }
       }
     } catch { /* 未授权时不请求管理接口 */ }
   }
   return {}
-}
-
-// 全知回放单独授权，只将密谋与夜行原声交给本页的回放播放器。
-export async function preloadRecording(replay,signal,replayKey) {
-  let missing=await replay.preload(signal)
-  if (!replayKey) return missing
-  const paths=new Set(replay.frames.map(f=>f.observer?.audio).filter(Boolean)).values()
-  const load=async()=>{
-    for (const path of paths) {
-      signal.throwIfAborted()
-      if (!/^\/voice\/[\w-]+\/d-\d+-0\.wav$/.test(path)) continue
-      const response=await fetch(path,{signal,headers:{'X-Replay-Session':replayKey}}).catch(()=>null)
-      const blob=response?.ok?await response.blob().catch(()=>null):null
-      if (!blob) missing++
-      replay.audio.set(path,blob)
-    }
-  }
-  await Promise.all(Array.from({length:4},load))
-  signal.throwIfAborted()
-  return missing
 }
 
 export const liveAddress=({links,blindStart,human})=>blindStart || human?links.public:links.director
@@ -61,7 +56,7 @@ export function accordion(label,content,style='',open=false) {
 
 export function settings(stream) {
   const keys=[
-    ...(stream?[]:[['空格 / ← →','播放或暂停 / 步进'],['S / D / Tab','组局 / 模拟 / 高光'],['H','接管或切换私屏']]),
+    ...(stream?[]:[['空格 / ← →','播放或暂停 / 步进'],['S','自由组局'],['H','接管或切换私屏']]),
     ['G / L','切换视角 / 战局卷宗'],['V / M','人声 / 环境音效'],['I / B','倒影 / 白板增强'],
     ['R / F','重播 / 全屏'],['Esc','收起浮层']
   ]
@@ -72,7 +67,9 @@ export function settings(stream) {
     track('演播控制',(stream?'':'<div class="speed">倍速'+speeds()+'</div>'+toggle('pin','固定演播时间条'))+
       '<div class="tools"><button data-do="replay" title="重播本幕（R）">'+icon('replay')+'重播本幕</button>'+
       '<button data-do="full" title="全屏（F）">'+icon('full')+'全屏</button></div>')+
-    accordion('快捷键速览',guide,'shortcuts')
+    accordion('快捷键速览',guide,'shortcuts')+
+    '<div class="tools"><button data-do="idle">返回待机</button><button data-do="reconnect">重新连接</button></div>'+
+    '<button data-do="logout" hidden>退出导演台</button>'
 }
 
 export function locks(frame,god) {

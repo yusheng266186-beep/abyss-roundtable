@@ -1,7 +1,7 @@
 // 离线裁判逐幕产出与 SSE 同形的快照。模型给出剧本选择，真人回合暂停在 yield。
 // 独立示例局只指定发牌和行动，判死、轮序、亮票与判胜均按同一契约计算。
-import {ids,submit,match} from './protocol.js'
-import {judgeClip} from './cues.js'
+import {ids,submit} from '../../web/js/protocol.js'
+import {match} from './match.js'
 import {examples,fixed,story,annotate} from './sim-scenarios.js'
 export {examples} from './sim-scenarios.js'
 
@@ -191,38 +191,6 @@ export class Director {
       this.seek(this.index+1)
     }
     return res
-  }
-}
-
-// 录像只沿已授权的单轨移动，不重新发牌、推演或接管。
-export class ReplayDirector {
-  constructor(recording) {
-    this.mode='replay'
-    this.frames=Array.isArray(recording)?recording:recording.frames
-    if (!this.frames.length) throw Error('这场录像还没有可播放的幕')
-    this.index=0
-    this.audio=new Map()
-  }
-  get frame() {return this.frames[this.index]}
-  seek(index) {
-    this.index=Math.max(0,Math.min(index,this.frames.length-1))
-    return this.frame
-  }
-  // 法官与席位原声都随录像留在本页。个别文件缺失时仍能翻阅完整字幕。
-  async preload(signal) {
-    const paths=new Set(this.frames.map(f=>f.audio || judgeClip(f,true)).filter(Boolean))
-    const files=paths.values()
-    const load=async()=>{
-      for (const path of files) {
-        signal.throwIfAborted()
-        const response=await fetch(path,{signal}).catch(()=>null)
-        const blob=response?.ok?await response.blob().catch(()=>null):null
-        this.audio.set(path,blob)
-      }
-    }
-    await Promise.all(Array.from({length:4},load))
-    signal.throwIfAborted()
-    return [...this.audio.values()].filter(blob=>!blob).length
   }
 }
 

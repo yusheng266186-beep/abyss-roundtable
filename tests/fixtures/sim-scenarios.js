@@ -1,5 +1,5 @@
 // 剧本只给定发牌与选择。所有阶段、公告、死亡与胜负都由 match 生成。
-import {preset,isSpeech} from './protocol.js'
+import {preset,isSpeech} from '../../web/js/protocol.js'
 
 export const simulations=[
   ['red','孤狼误推'],['split','分刀与反击'],['classic','经典原声'],['clash','同守同救'],
@@ -359,7 +359,7 @@ function thought(mode,kind,id,s,role) {
 export function annotate(mode,kind,id,s,role) {
   const clip=mode==='classic' && s.day===2 &&
     ((kind==='pk' && id===3) || (kind==='speak' && [4,5].includes(id))) && audio[id]
-  const presentation=clip?{audio:'assets/audio/demo-'+clip[0]+'.wav',cues:clip[1],still:kind==='pk'?still:undefined}:{}
+  const presentation=clip?{audio:'tests/fixtures/demo-'+clip[0]+'.wav',cues:clip[1],still:kind==='pk'?still:undefined}:{}
   const speech=speechAt(mode,kind,id,s)
   const observer=speech?{quote:speech[1],...(speech[2] && {tags:speech[2]})}:{quote:thought(mode,kind,id,s,role)}
   if (mode==='classic') {

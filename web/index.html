@@ -8,9 +8,23 @@
   <link rel="stylesheet" href="salt-lake.css">
 </head>
 <body>
-<main id="stage" aria-label="盐湖之下">
+<main id="stage" class="idle" data-fx="idle" aria-label="盐湖之下">
   <canvas id="lake"></canvas>
   <canvas id="mist"></canvas>
+  <section id="idle" aria-label="剧场待机">
+    <header><span>深渊圆桌</span><strong>盐湖之下</strong></header>
+    <div class="entrances">
+      <button data-do="setup">自由组局 · 开启新局</button>
+      <button data-do="live">真实对局与录像</button>
+    </div>
+  </section>
+  <div id="connection" role="status"><span>正在接入剧场…</span>
+    <button data-do="reconnect">重新连接</button><button data-do="idle">返回待机</button>
+  </div>
+  <div id="art-error" role="alert" hidden>盐湖原画加载失败，请检查网络或本机素材
+    <button data-do="retryArt">重新载入画面</button>
+  </div>
+  <button id="unlock" data-do="unlock" hidden>点击开启实时语音</button>
   <section id="summary">
     <div class="context"><div id="chapter"></div><button id="script" data-do="hall" title="进入剧场大厅换局"></button></div>
     <button id="trail" data-do="thread" title="本局公开脉络 · 打开对话卷宗流" hidden></button>

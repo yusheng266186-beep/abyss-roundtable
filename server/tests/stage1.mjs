@@ -413,13 +413,13 @@ else {
 }
 `, { mode: 0o700 })
   const jsonSchema = {type:'object'}
-  const options = { systemPrompt:'系统', userPrompt:'本席', jsonSchema, timeoutMs:3000 }
+  const options = { systemPrompt:'系统', userPrompt:'本席', jsonSchema, timeoutMs:10000 }
   const a = await agy({...options, model:'agy'})
   assert.equal(a.provider, 'agy')
   assert.deepEqual(a.data.args.slice(0,6), ['-p','-','--model','agy','--effort','high'])
   assert.equal(a.data.input,'系统\n\n本席')
   assert.deepEqual(a.data.schema, jsonSchema)
-  assert.ok(a.data.args.includes('3s'))
+  assert.ok(a.data.args.includes('10s'))
   await assert.rejects(access(a.data.args[a.data.args.indexOf('--json-schema')+1]))
   const long = '甲'.repeat(50000)
   const large = await agy({...options, model:'agy', userPrompt:long})

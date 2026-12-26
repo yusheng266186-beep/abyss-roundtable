@@ -1,14 +1,13 @@
 import {preset,validate,ids,project,isSpeech,label,connect,totals} from './protocol.js'
-import {studio,screening,transport,timeline,previewStep,updateStudio,updateAudit} from './debug-studio.js'
-import {Director,ReplayDirector,scenes,highlight,startCustom} from './mock-director.js'
-import {simulations} from './sim-scenarios.js'
-import {settings,lock,locks,bindRounds,entryMode,liveAddress,shareAddress,preloadRecording} from './controls.js'
+import {transport,timeline,previewStep,updateReplayTransport} from './replay-transport.js'
+import {ReplayDirector} from './replay-director.js'
+import {settings,lock,locks,bindRounds,entryMode,clearAdmin,liveAddress,shareAddress} from './controls.js'
 import {mountLake} from './salt-lake-gl.js'
-import {layout,captionBreaks,pages,publicTrail} from './stage.js'
+import {layout,captionBreaks,pages,publicTrail,speechScript,readingMs} from './stage.js'
 import {icon,bottles,astrolabe,corners} from './icons.js'
 import {constellationGraph,modelShort} from './charts.js'
 import {soundStage,flipTime} from './sfx.js'
-import {minimum,judgeClip,extractStance,thoughtTags} from './cues.js'
+import {judgeClip,extractStance,thoughtTags} from './cues.js'
 import {safe,changes,profile,journal,watermark,logPanel,hall,hallTabs,setupPanel,balance,validText,report,ceremony,finalDelay,
   heading,livePanel,healthLamps,sessionPanel,sharePanel,replayCards} from './panels.js'
 
@@ -18,18 +17,21 @@ const query=new URLSearchParams(location.search)
 const dock=$('#dock'),dots=$('#parts'),popover=$('#popover')
 let speed=1,pinned=false,steps=[],scrubbing=false
 let clip,playRequest=0,nightEntry=false
-const observing=()=>god && !!frame.observer && !frame.human && !frame.seat
+const observing=()=>god && !!frame?.observer && !frame.human && !frame.seat
 const sound=soundStage(voice)
-const [lake,{admin,stream,csrfToken}]=await Promise.all([mountLake($('#lake'),$('#mist'),sound.level),entryMode(query)])
+let {admin,stream,csrfToken}=await entryMode(query)
+let lake,sessionEpoch=0,remotePaused=false,seatCount=7,connection=''
+const drafts=new Map()
+const unlockBar=$('#unlock')
 popover.innerHTML=settings(stream)
-const broadcast=admin?{pace:'manual',voice:true}:null
+const broadcast={pace:'manual',voice:true}
 let liveStream,state={status:'idle',links:{}},shareOrigin=location.origin
 let stateVersion=0,changing=false,probing=false,checking=false,loading,archiveVersion=0
 const probes={}
 const liveAuto=()=>state.pace?.mode==='auto' && !state.pace.paused && state.status==='running'
-const canJoin=()=>liveStream?state.blindStart && state.canTakeover:director?.canJoin
-let director,frame,view,god=true,privateSeat=false,panel='',pending=false,send
-let draft,perspective,assigned=0,noticeTimer,tab=0,inspected=0,currentScene,selected,invalid
+const canJoin=()=>!!liveStream && state.blindStart && state.canTakeover
+let director,frame,view,god=true,privateSeat=false,panel='',send,turnDraft
+let draft,perspective,assigned=0,noticeTimer,tab=0,inspected=0,selected
 let auto=false,timer,due=0,remaining=0,part=0,parts=[],paused=false
 const btn=name=>$('#bar [data-do="'+name+'"],#popover [data-do="'+name+'"]')
 const inHall=name=>hallTabs.some(([key])=>key===name)
@@ -115,20 +117,6 @@ let segments=[],hold,manualThought=false
 const lengthOf=text=>Array.from(text || '').length
 const longLine=text=>lengthOf(text)>36 || /[\r\n]/.test(text)
 
-// 录音的原始分句序号继续驱动光弦。超长单条只在显示层按字数分摊该段媒体时间。
-function speechScript(f) {
-  const line=f.line || (f.thinking?'等待定案。':'')
-  if (!f.cues?.length) return (longLine(line)?pages(line):[line]).map(text=>({text}))
-  return f.cues.flatMap(([,text],cue)=>{
-    let offset=0
-    const pieces=f.cues.length===1 && !longLine(line)?[text]:pages(text)
-    return pieces.map(piece=>{
-      const fraction=offset/text.length
-      offset+=piece.length
-      return {text:piece,cue,fraction}
-    })
-  })
-}
 function cueTime(i) {
   const {cue,fraction}=segments[i]
   const start=view.cues[cue][0]
@@ -159,14 +147,13 @@ function buildPrompt() {
   const claims=speaker?extractStance(frame.line,view):[]
   const marks=claims.length?'<span class="claims">口述'+claims.map(c=>'<em>'+safe(c)+'</em>').join('')+'</span>':''
   const replay=audio?'重听发言':'重播本幕'
-  const still=view.still && view.line.startsWith(view.still)?view.still:''
   surface.classList.add('prompter')
   surface.removeAttribute('title')
   surface.innerHTML='<div class="speech-roll"><header><strong>'+seal+'</strong><b>'+safe(who)+'</b>'+soundRibbon+marks+
     '<button data-do="transcript" aria-expanded="false" title="展开或收起全文（E）">全文</button>'+
     '<button data-do="replay" aria-label="'+replay+'" title="'+replay+'（R）">'+icon('replay')+'</button></header>'+
     '<div class="lines">'+parts.map((s,i)=>'<button data-part="'+i+'"><span>'+safe(s)+'</span></button>').join('')+'</div>'+
-    '<div class="transcript" hidden>'+safe(still)+parts.map((s,i)=>'<span role="button" tabindex="0" data-part="'+i+'">'+safe(s)+'</span>').join('')+'</div></div>'
+    '<div class="transcript" hidden>'+parts.map((s,i)=>'<span role="button" tabindex="0" data-part="'+i+'">'+safe(s)+'</span>').join('')+'</div></div>'
   for (const node of surface.querySelectorAll('.lines button')) {
     const count=lengthOf(node.textContent)
     node.style.setProperty('--focus',Math.max(.42,Math.min(.48,11/count))+'rem')
@@ -202,7 +189,7 @@ function publicLine(text,index=0) {
     caption(surface,eyebrow,text)
   }
   progress(current)
-  lake.cue(segments[index]?.cue ?? index,text,reading()/1000)
+  lake?.cue(segments[index]?.cue ?? index,text,reading()/1000)
   const mind=below.querySelector('.mind')
   if (mind && !manualThought && !hold && parts.length>1) {
     const height=parseFloat(getComputedStyle(mind).lineHeight)
@@ -212,7 +199,7 @@ function publicLine(text,index=0) {
 }
 
 function innerVoice(f) {
-  const x=lake.reflectionX ?? layout(f.config.n)[(f.reflectionSeat || f.speaker)-1] ?? 0
+  const x=lake?.reflectionX ?? layout(f.config.n)[(f.reflectionSeat || f.speaker)-1] ?? 0
   const folded=lengthOf(f.quote)>28 || lengthOf(f.detail)>28
   if (below.matches('.pack,.fold') || f.dialogue || folded || !f.quote) below.replaceChildren()
   below.className=x>960?'left':''
@@ -256,43 +243,41 @@ function toggleRoll(box) {
     below.querySelector('.mind').onscroll()
   }
   if (open && !hold) {
-    hold={auto,paused,voice:!!clip && !voice.ended && !paused && (!voice.paused || clip.pending)}
+    hold={auto,paused}
     pause()
   } else if (!open && !surface.matches('.expanded') && !below.matches('.expanded')) {
     const previous=hold
     hold=null
     auto=previous.auto
-    paused=previous.paused
+    if (!(liveStream || stream?remotePaused:previous.paused)) resumeStage()
     controls()
-    if (paused) return
-    if (remaining) schedule(remaining)
-    else if (previous.voice && !voice.ended && voice.paused) playVoice()
-    else if (auto && voice.ended) schedule(760)
   }
 }
 function updateTransport() {
   if (stream) return
-  btn('pin').hidden=!!liveStream
-  dock.hidden=!!liveStream || !pinned || !!panel || !!view.seat?.turn || bar.hidden
+  btn('pin').hidden=!director
+  dock.hidden=!frame || !director || !pinned || !!panel || bar.hidden
   stage.classList.toggle('docked',!dock.hidden)
   if (dock.hidden) dock.replaceChildren()
   else if (!dock.childElementCount) dock.innerHTML=transport()
   for (const b of stage.querySelectorAll('[data-speed]')) b.setAttribute('aria-pressed',+b.dataset.speed===speed)
   for (const b of stage.querySelectorAll('[data-do=pin]')) b.setAttribute('aria-checked',pinned)
-  if (dock.hidden && panel!=='debug' && panel!=='scenes') return
+  if (dock.hidden) return
   const observer=observing()
-  if (liveStream) {
-    if (panel==='scenes') updateAudit(sheet,{frame,view,observer,enabled:showReflections,current:frame.seq})
-    else sheet.querySelector('.transport')?.remove()
-    return
-  }
-  steps=timeline(director,observer,privateSeat)
+  steps=timeline(director,observer)
   const current=steps.findLastIndex(step=>step.index<=director.index)+1
-  if (panel==='scenes') updateAudit(sheet,{frame,view,observer,enabled:showReflections,current})
-  else updateStudio(panel==='debug'?sheet:dock,{director,observer,current,steps,auto,privateSeat})
+  updateReplayTransport(dock,{director,observer,current,steps,auto})
 }
 function controls() {
   const playing=liveStream?liveAuto():auto
+  btn('logout').hidden=!admin
+  for (const name of ['auto','back','next','view','log']) btn(name).hidden=!frame || !!stream && ['auto','back','next'].includes(name)
+  btn('setup').hidden=!!stream && !!frame
+  btn('replay').disabled=btn('reflection').disabled=!frame
+  btn('voice').setAttribute('aria-checked',!voice.muted)
+  btn('effects').setAttribute('aria-checked',!sound.effectsMuted)
+  btn('bright').setAttribute('aria-checked',stage.classList.contains('bright-board'))
+  if (!frame) return updateTransport()
   btn('auto').innerHTML=icon(playing?'pause':'auto')+(playing?'暂停':'自动演播')
   btn('auto').classList.toggle('playing',playing)
   const reason=locks(frame,god)
@@ -301,22 +286,21 @@ function controls() {
   lock(btn('view'),reason.view,frame.seat?'共屏与本席私屏切换（G）':god?'切换到学生盲猜（G）':'切换到上帝透视（G）')
   lock(btn('reflection'),reason.reflection,'身份倒影（I）')
   btn('reflection').setAttribute('aria-checked',showReflections && !reason.reflection)
-  btn('voice').setAttribute('aria-checked',!voice.muted)
-  btn('effects').setAttribute('aria-checked',!sound.effectsMuted)
-  btn('bright').setAttribute('aria-checked',stage.classList.contains('bright-board'))
   const blocked=frame.seat?.turn?'请先在本席私屏定案，再重播本幕':''
   lock(btn('replay'),blocked,'重播本幕（R）')
   const replay=$('#surface > :not(.past) [data-do=replay]')
   if (replay) lock(replay,blocked,replay.getAttribute('aria-label')+'（R）')
   const blockedLive=liveStream && (state.status!=='running' || !!state.fault || frame.game!==state.game)
   btn('next').disabled=!!stream || !!frame.seat?.turn || !!view.result || !!blockedLive
-  btn('back').disabled=!!stream || (!liveStream && director.index===0)
+  btn('back').disabled=!!stream || !director || director.index===0
   lock(btn('back'),liveStream?'直播不可回退，终局后可在录像馆回看':'','上一步（←）')
   btn('auto').disabled=!!hold || !!stream || !!frame.seat?.turn || !!view.result || !!blockedLive
   updateTransport()
 }
 function clearVoice() {
   playRequest++
+  cancelAnimationFrame(voiceFrame)
+  unlockBar.hidden=true
   voice.pause()
   if (clip) {
     clip.controller.abort()
@@ -331,21 +315,44 @@ function stop() {
   clearVoice()
   sound.stop()
   due=remaining=0
-  paused=false
+  freeze(false)
+}
+function freeze(value) {
+  paused=value
+  lake?.pause(value)
+  stage.classList.toggle('paused',value)
 }
 function pause() {
   auto=false
-  if (clip) clip.pending=false
   playRequest++
-  if (!paused) remaining=due?Math.max(1,(due-performance.now())*speed):0
-  paused=true
+  if (!paused && due) remaining=Math.max(1,(due-performance.now())*speed)
+  freeze(true)
   clearTimeout(timer)
   due=0
   voice.pause()
+  sound.stop()
   controls()
+}
+function resumeStage() {
+  freeze(false)
+  if (!view) return
+  sound.play(view,speed,lake?.age)
+  const playable=clip && !clip.failed && (!voice.ended || clip.position!==null)
+  if (playable) playVoice()
+  if (remaining) schedule(remaining)
+  else if (!playable && auto) schedule(voice.ended?760:reading())
+}
+function syncPace(pace) {
+  remotePaused=pace.paused
+  changeSpeed(pace.speed)
+  if (!view || hold || paused===remotePaused) return
+  if (remotePaused) pause()
+  else resumeStage()
 }
 function schedule(ms) {
   clearTimeout(timer)
+  if (paused) {remaining=ms;return}
+  remaining=0
   ms/=speed
   due=performance.now()+ms
   timer=setTimeout(()=>{
@@ -355,12 +362,11 @@ function schedule(ms) {
       part++
       publicLine(parts[part],part)
       schedule(reading())
-    } else if (auto && !stream && !liveStream) advance(1)
+    } else if (auto && director && !(clip?.judge && !clip.failed && !voice.ended)) advance(1)
   },ms)
 }
 function reading() {
-  const words=view.dialogue?.reduce((n,l)=>n+l.text.length,0) ?? view.quote?.length ?? 0
-  return Math.max(minimum[view.phase==='pk'?'duel':view.fx] || 3250,(parts[part]?.length || 0)*205+810,Math.min(14000,words*168/Math.max(1,parts.length)))
+  return readingMs(view)*(parts[part]?.length || 1)/(view.line?.length || 1)
 }
 // 翻牌、亮票和帷幕与本幕共用倍速，控制条及抽屉的动画始终按实时运行。
 function syncAnimations() {
@@ -373,68 +379,113 @@ function changeSpeed(value) {
   if (speed===value) return
   const left=due?Math.max(1,(due-performance.now())*speed):0
   speed=value
-  const age=lake.changeRate(speed)
+  const age=lake?.changeRate(speed)
   syncAnimations()
-  if (!paused && !panel) sound.play(view,speed,age)
+  if (view && !paused && !panel) sound.play(view,speed,age)
   voice.playbackRate=speed
   if (left) schedule(left)
-  sound.touch()
   updateTransport()
 }
 // 静态服务器可能不支持范围请求。整段短录音在本地建立可寻址的媒体源。
 function prepareVoice(path,judge=false) {
+  const epoch=sessionEpoch
   const next={controller:new AbortController(),position:0,judge}
   clip=next
+  if (view.dialogue && view.cues) {
+    // 密谋按狼队轮序合成，逐席用原话分配连续的媒体分句。
+    const lines=below.querySelector('.wolf-lines')
+    lines.onwheel=lines.onpointerdown=lines.onkeydown=()=>{manualThought=true}
+    let start=0
+    next.dialogue=view.dialogue.map(({text},i)=>{
+      const time=view.cues[start]?.[0] ?? Infinity
+      let left=text.replace(/\s/g,'').length
+      const limit=view.cues.length-(view.dialogue.length-i-1)
+      do {
+        left-=view.cues[start++]?.[1].replace(/\s/g,'').length || 0
+      } while (left>0 && start<limit)
+      return time
+    })
+  }
   const audio=director?.audio
   let source=path
   if (!audio && path===frame.observer?.audio) {
     const key=new URL(liveStream?.url || stream,location.href).searchParams.get('s')
-    source=path+'?s='+encodeURIComponent(key)
+    source=/^\/voice\/[\w-]+\/d-\d+-0\.wav$/.test(path)?path+'?s='+encodeURIComponent(key):null
   }
-  const file=audio?Promise.resolve(audio.get(path)):fetch(source,{signal:next.controller.signal}).then(res=>res.ok?res.blob():null)
-  next.ready=file.then(blob=>{
-    if (next!==clip || !blob) return
+  async function loadClip() {
+    if (audio) return audio.get(path)
+    if (!source) return
+    const response=await fetch(source,{signal:next.controller.signal,redirect:'error'})
+    if (response.ok) return response.blob()
+  }
+  next.ready=loadClip().then(blob=>{
+    if (epoch!==sessionEpoch || next!==clip || !blob) return
     voice.src=next.url=URL.createObjectURL(blob)
     voice.playbackRate=speed
   }).catch(()=>null)
 }
+function unlockPrompt(show) {
+  if (show) {
+    unlockBar.classList.remove('fading')
+    unlockBar.hidden=false
+  } else if (!unlockBar.hidden) {
+    unlockBar.classList.add('fading')
+    unlockBar.ontransitionend=()=>{
+      if (unlockBar.classList.contains('fading')) unlockBar.hidden=true
+    }
+  }
+}
 async function playVoice() {
-  const request=++playRequest
-  clip.pending=true
+  if (paused) return
+  const request=++playRequest,epoch=sessionEpoch
   await clip.ready
-  if (request!==playRequest) return
+  if (epoch!==sessionEpoch || request!==playRequest) return
   try {
     if (!clip.url) throw Error('录音未送达')
     if (clip.position!==null) voice.currentTime=clip.position
     clip.position=null
     voice.playbackRate=speed
     await voice.play()
-    if (request===playRequest) clip.pending=false
-  } catch(e) {
-    if (request!==playRequest || e.name==='AbortError') return
-    clip.pending=false
+    if (request===playRequest) unlockPrompt(false)
+  } catch (e) {
+    if (epoch!==sessionEpoch || request!==playRequest) return
+    if (e.name==='NotAllowedError') {
+      clip.position=0
+      return unlockPrompt(true)
+    }
     clip.failed=true
-    notice('录音未能播放，点按台词重播')
+    clip.dialogue=null
+    unlockPrompt(false)
+    notice('录音未能播放，已切回原文')
+    surface.replaceChildren()
+    surface.className=''
+    setScript({...view,audio:null,cues:null})
     schedule(reading())
   }
 }
 function toggleAuto() {
-  if (panel==='debug') closeSheet()
   if (btn('auto').disabled || panel) return
   if (liveStream) return command(liveAuto()?'pause':'auto')
   if (auto) return pause()
   auto=true
   controls()
-  const resume=paused
-  paused=false
-  if (resume && remaining) return schedule(remaining)
-  if (clip && !voice.ended) return playVoice()
-  if (clip && resume && voice.ended) return schedule(550)
-  if (!resume) render(frame,true)
-  else schedule(reading())
+  if (paused) resumeStage()
+  else if (clip && !voice.ended && !clip.failed) playVoice()
+  else render(frame,true)
 }
 function sync() {
-  if (voice.paused || !view.cues) return
+  if (voice.paused || !view?.cues || clip?.failed || paused) return
+  const level=sound.level()
+  if (level!==null) surface.style.setProperty('--volume',.45+Math.min(1,level))
+  if (clip.dialogue) {
+    const row=clip.dialogue.findLastIndex(time=>time<=voice.currentTime)
+    if (row!==clip.row) {
+      clip.row=row
+      const lines=below.querySelector('.wolf-lines')
+      for (const [i,node] of [...lines.children].entries()) node.setAttribute('aria-current',i===row)
+      if (!manualThought && row>=0) lines.children[row].scrollIntoView({block:'nearest',behavior:'smooth'})
+    }
+  }
   const index=segments.findLastIndex((_,i)=>cueTime(i)<=voice.currentTime)
   if (index>=0 && index!==part) {
     part=index
@@ -453,14 +504,9 @@ voice.addEventListener('playing',()=>{
   followVoice()
 })
 voice.addEventListener('ended',()=>{
-  if (!clip || !voice.ended || paused) return
-  if (stream || liveStream) {
-    if (clip.judge && part+1<parts.length) schedule(reading())
-    return
-  }
-  if (clip.judge) {
-    if (auto || part+1<parts.length) schedule(Math.max(320,reading()-lake.age*1000))
-  } else if (auto) schedule(Math.max(760,(minimum[view.phase==='pk'?'duel':view.fx] || 0)-lake.age*1000))
+  if (!clip || !voice.ended || paused || voice.currentSrc!==clip.url) return
+  if (stream || liveStream || due) return
+  if (auto) schedule(Math.max(clip.judge?320:760,readingMs(view)-(lake?.age || 0)*1000))
 })
 function seekPart(i) {
   if (panel || !parts[i]) return
@@ -478,12 +524,7 @@ function seekPart(i) {
         if (pending===playRequest) seekPart(i)
       },{once:true,signal:clip.controller.signal})
     }
-    if (hold) {hold.voice=true;hold.paused=false}
-  } else if (hold) {
-    remaining=reading()
-    hold.paused=false
   } else schedule(reading())
-  paused=!!hold
 }
 surface.onclick=e=>{
   if (panel || e.target.closest('#parts')) return
@@ -508,19 +549,19 @@ function scriptStatus(f) {
   const script=$('#script')
   script.hidden=!!stream || f.phase==='setup'
   const fault=!!liveStream && !!state.fault
-  let name=director?.mode==='replay'?'录像回放':director?.mode==='classic'?'经典剧场':simulations.find(([mode])=>mode===director?.mode)?.[1]
+  let name='录像回放'
   if (liveStream) {
     name=f.result?'真实终局':state.pace?.paused?'直播 · 暂停':liveAuto()?'直播 · 自动':'直播 · 步进'
     if (fault) name=state.fault.retryable?'故障 · 重试':'故障停局'
   }
   script.classList.toggle('fault',fault)
   script.title=liveStream?(fault?state.fault.message+' · 进入联机演播台':'进入联机演播台'):'进入剧场大厅换局'
-  script.innerHTML=icon(liveStream?'live':'scenes')+f.config.n+'人 · '+(name || (director?.mode==='guard'?'私屏纠错':'自定义局'))
+  script.innerHTML=icon(liveStream?'live':'recording')+f.config.n+'人 · '+name
 }
 function standings(f) {
   const results=f.ballots || []
   const goal=validate(f.config).goal
-  $('#chapter').innerHTML=astrolabe(f.day,f.phase==='night',f.alive.length,f.config.n)+
+  $('#chapter').innerHTML=(f.phase==='setup'?'':astrolabe(f.day,f.phase==='night',f.alive.length,f.config.n))+
     '<span class="goal">'+icon(goal)+goal+'</span>'+
     (f.quiet?'<strong>'+icon('空轮')+'空轮 '+f.quiet+'/2</strong>':'')+
     (f.potions && f.config.gods.includes('女巫')?'<span class="crystals">'+bottles(f.potions)+'</span>':'')
@@ -619,7 +660,7 @@ function visual(f,reset=false) {
   stage.dataset.fx=f.fx || f.phase
   standings(f)
   seats(f)
-  lake.update(f,reset,$('#seats').children)
+  lake?.update(f,reset,$('#seats').children)
   $('#curtain').innerHTML=ceremony(f)
   $('#report').classList.remove('expanded')
   $('#report').innerHTML=report(f,stream,!!liveStream)
@@ -638,30 +679,32 @@ function render(next,speak=false,reset=false) {
       (previous?.phase!=='night' || previous.game!==next.game || previous.day!==next.day)
   }
   frame=next
-  if (director && god && next.observer) director.exposed=true
+  stage.classList.remove('idle')
+  seatCount=next.config.n
+  if (connection==='connected') statusLine('')
+  reconcileTurn(next)
   view=project(next,god,privateSeat)
   const f=view
   if (f.phase==='end') f.finale??={order:ids(f.config.n)}
   if (f.result || next.seat?.turn) auto=false
-  if (reset) $('#seats').replaceChildren()
+  if (reset && panel!=='setup') $('#seats').replaceChildren()
   hold=null
   $('#summary').inert=false
   if (reset) below.replaceChildren()
   if (reset || f.phase==='night' || surface.matches('.prompter')) surface.replaceChildren()
+  surface.style.removeProperty('--volume')
   surface.className=f.audio?'audio':''
   if (panel!=='setup') visual(f,reset)
   innerVoice(f)
   surface.title=f.audio?'重播语音':'重播本幕'
-  segments=speechScript(f)
-  parts=segments.map(s=>s.text)
-  part=f.still && f.audio?-1:0
-  partControls()
-  publicLine(f.still || parts[0] || '',part)
-  if (!scrubbing) sound.play(f,speed,lake.age)
+  setScript(f)
+  if (remotePaused) freeze(true)
+  if (!scrubbing && !paused) sound.play(f,speed,lake?.age)
   const judge=speak && !scrubbing && !voice.muted && judgeClip(f,nightEntry)
   if (f.audio || judge) {
     prepareVoice(f.audio || judge,!!judge)
     if (speak) playVoice()
+    if (judge && parts.length>1) schedule(reading())
   } else {
     if (!scrubbing && (parts.length>1 || auto)) schedule(reading())
   }
@@ -669,40 +712,90 @@ function render(next,speak=false,reset=false) {
   renderHuman()
   if (next.seat?.turn && !privateSeat) notice('等待本席定案 · 请在独立设备进入私屏')
 }
+function setScript(f) {
+  segments=speechScript(f)
+  parts=segments.map(s=>s.text)
+  part=0
+  partControls()
+  publicLine(parts[0] || '')
+}
 function advance(by) {
-  if (stream || liveStream || panel || (frame.seat?.turn && by>0)) return
-  const list=director.frames
-  let index=director.index+by
-  // 只停在公开夜幕和本人未定案的回合，不复演已交的输入框。
-  const blind=frame.seat || !god
-  while (list[index]) {
-    const f=list[index]
-    if (f.seat?.turn) break
-    if (f.phase!=='turn' && !(blind && f.phase==='night' && list[index-1]?.phase==='night')) break
-    index+=by
-  }
-  if (!list[index]) return pause()
-  render(director.seek(index),by>0)
+  if (!director || panel) return
+  const list=timeline(director,observing())
+  const current=list.findLastIndex(step=>step.index<=director.index)
+  const step=list[current+by]
+  if (!step) return pause()
+  render(director.seek(step.index),by>0)
+}
+function statusLine(message) {
+  const box=$('#connection')
+  box.hidden=!message
+  box.querySelector('span').textContent=message
+  box.querySelector('[data-do=idle]').hidden=message===unauthorized || !message
+}
+const unauthorized='未获导演授权 · 请使用本机启动器的一次性入口'
+function drawIdle() {
+  stage.classList.add('idle')
+  stage.classList.remove('ending','night','blood')
+  stage.dataset.fx='idle'
+  const holder=$('#seats')
+  holder.replaceChildren(...ids(seatCount).map(()=>document.createElement('button')))
+  lake?.update({phase:'idle',config:preset(seatCount),alive:ids(seatCount)},true,holder.children)
+  sound.ambience(false)
+}
+// 同步撤去文字、音源、卷宗和画布。只有同一授权流内的本地视角切换可保留原始快照。
+function clearProjection() {
+  frame=view=hold=selected=turnDraft=null
+  segments=parts=steps=[]
+  stop()
+  showSettings(false)
+  closeSheet(true)
+  layer(human,false,true)
+  for (const node of [surface,below,dots,$('#report'),$('#curtain'),$('#chapter'),$('#script'),$('#trail'),
+    $('h1'),$('#scores'),$('#order'),$('#notice'),dock]) node.replaceChildren()
+  surface.className=below.className=''
+  surface.removeAttribute('title')
+  surface.style.removeProperty('--volume')
+  $('#summary').inert=false
+  $('#notice').classList.remove('show')
+  $('#report').classList.remove('expanded')
+  drawIdle()
 }
 function leaveStage() {
+  sessionEpoch++
+  changing=false
+  stateVersion++
+  archiveVersion++
   loading?.abort()
   loading=null
   liveStream?.source.close()
-  closeSheet(true)
-  liveStream=null
-  auto=privateSeat=pending=false
-  currentScene=null
-  stop()
+  send?.close()
+  director=liveStream=send=null
+  auto=privateSeat=god=remotePaused=false
+  drafts.clear()
+  connection=''
+  clearProjection()
+  controls()
 }
-function jump(index,speak=true) {
-  if (stream) return
+function enterIdle(message=admin?'':stream?'已退出观演，可重新连接本局':unauthorized) {
   leaveStage()
-  currentScene=index
-  auto=false
-  director=highlight(index)
-  privateSeat=!!director.frame.seat
-  render(director.frame,speak,true)
-  if (!privateSeat && !god && frame.observer?.fx) notice('学生盲猜已隐藏夜行，隔离观演可切换上帝透视')
+  statusLine(message)
+}
+async function mountArt() {
+  const error=$('#art-error')
+  error.hidden=true
+  try {
+    lake=await mountLake($('#lake'),$('#mist'),sound.level)
+    lake.changeRate(speed)
+    if (panel==='setup') visual(draftView(),true)
+    else if (view) lake.update(view,true,$('#seats').children)
+    else drawIdle()
+    lake.toggleReflections(showReflections)
+    lake.pause(paused)
+  } catch (err) {
+    error.firstChild.textContent='盐湖原画加载失败，请检查网络与本机素材。'+(err.message.startsWith('原画')?err.message:'')
+    error.hidden=false
+  }
 }
 
 // 退场可以被下一次打开取消。切换权限时先抹除旧文字，不让它参与退场。
@@ -732,20 +825,24 @@ function layer(node,open,clear=false) {
 function closeSheet(clear=false) {
   if (!panel && !clear) return
   const setupOpen=panel==='setup'
-  if (panel==='live') loading?.abort()
   if (inHall(panel)) btn('setup').setAttribute('aria-expanded',false)
   if (panel) sound.touch()
   panel=''
   layer(sheet,false,clear)
   stage.classList.remove('setup','overlay')
-  if (setupOpen) visual(view,true)
+  if (setupOpen && !clear) {
+    if (view) visual(view,true)
+    else drawIdle()
+    lake?.pause(paused)
+  }
   updateTransport()
 }
-const draftView=()=>({title:'组局 · '+draft.n+' 人',config:draft,day:1,phase:'setup',alive:ids(draft.n),human:assigned})
+const draftView=()=>({title:'组局 · '+draft.n+' 人',config:draft,phase:'setup',alive:ids(draft.n),human:assigned})
 function setup() {
+  lake?.pause(false)
   stage.classList.add('setup')
   visual(draftView())
-  $('#hall-body').innerHTML=setupPanel(draft,assigned,perspective,broadcast)
+  $('#hall-body').innerHTML=setupPanel(draft,assigned,perspective,admin?broadcast:null)
 }
 function refreshPanel() {
   if (panel==='log') {
@@ -762,10 +859,11 @@ function refreshPanel() {
   sheet.scrollTop=0
 }
 function switchHall(name) {
-  if (panel==='live') loading?.abort()
   if (panel==='setup' && name!==panel) {
     stage.classList.remove('setup')
-    visual(view,true)
+    if (view) visual(view,true)
+    else drawIdle()
+    lake?.pause(paused)
   }
   panel=name
   sheet.className='hall '+name
@@ -777,38 +875,40 @@ function switchHall(name) {
   body.setAttribute('aria-labelledby','tab-'+name)
   if (name==='setup') setup()
   else if (name==='live') {
+    if (!admin) {
+      body.innerHTML='<p class="empty">'+unauthorized+'</p><button class="secondary" data-do="reconnect">重新连接</button>'
+      return
+    }
     body.innerHTML=livePanel()
     paintSession()
     refreshState()
     health()
     archives()
-  } else body.innerHTML=name==='scenes'?screening(currentScene):studio()
+  }
   body.scrollTop=0
   updateTransport()
 }
 function openPanel(name,id=0) {
   showSettings(false)
   if (name===panel && !id) return closeSheet()
+  if (inHall(name) && loading) enterIdle()
   if (inHall(name) && inHall(panel)) {
     sound.touch()
     return switchHall(name)
   }
   closeSheet()
-  if (hold) {hold.auto=false;hold.paused=true;hold.voice=false}
-  if (!liveStream) {
-    pause()
-    sound.stop()
-  }
+  if (hold) {hold.auto=false;hold.paused=true}
+  if (director) pause()
   sheet.className=name
   stage.classList.add('overlay')
   layer(sheet,true)
   sound.touch()
   if (inHall(name)) {
-    draft=structuredClone(frame.config)
+    draft=structuredClone(frame?.config || preset(seatCount))
     assigned=0
     perspective='god'
     btn('setup').setAttribute('aria-expanded',true)
-    sheet.innerHTML=hall(admin)
+    sheet.innerHTML=hall()
     return switchHall(name)
   }
   panel=name
@@ -818,7 +918,7 @@ function openPanel(name,id=0) {
   updateTransport()
 }
 function seekStep(position) {
-  if (stream || liveStream) return
+  if (!director) return
   auto=false
   scrubbing=true
   render(director.seek(steps[position-1].index),false,true)
@@ -894,7 +994,7 @@ sheet.onclick=e=>{
     standings(draftView())
     $('#balance').innerHTML=balance(draft)
     $('#valid').textContent=validText(draft)
-    for (const start of sheet.querySelectorAll('.start button')) start.disabled=!!validate(draft).errors.length
+    for (const start of sheet.querySelectorAll('[data-do=launch]')) start.disabled=!!validate(draft).errors.length
     sound.touch()
     return
   }
@@ -905,43 +1005,12 @@ sheet.onclick=e=>{
     for (const arc of sheet.querySelectorAll('.flow')) arc.classList.toggle('filtered',active && !arc.matches(match))
     return
   }
-  if (b.dataset.sim || b.dataset.finale) {
-    leaveStage()
-    director=new Director(b.dataset.sim || b.dataset.finale)
-    if (b.dataset.finale) director.seek(director.frames.length-1)
-    privateSeat=false
-    currentScene=null
-    auto=!!b.dataset.sim
-    render(director.frame,true,true)
-    return
-  }
-  if (b.dataset.role && observing()) {
-    const role=b.dataset.role
-    const mode=role==='守卫'?'clash':role==='猎人'?'extra':'classic'
-    leaveStage()
-    director=new Director(mode)
-    const effect={狼人:'plot',预言家:'inspect',女巫:'save',猎人:'shot',守卫:'guard',平民:'speech'}[role]
-    const index=director.frames.findIndex(f=>f.observer.role===role && (f.observer.fx || f.fx)===effect &&
-      (role!=='平民' || f.phase==='speak'))
-    if (!showReflections) actions.reflection()
-    currentScene=null
-    render(director.seek(index),false,true)
-    return
-  }
-  if (b.dataset.join) {
-    if (liveStream) return takeover(+b.dataset.join)
-    const next=director.takeOver(+b.dataset.join)
-    closeSheet()
-    privateSeat=false
-    render(next,false,true)
-    notice('已接管 '+next.seat.id+' 号 · 请在独立设备进入私屏')
-  }
+  if (b.dataset.join) return takeover(+b.dataset.join)
   if (b.dataset.tab!==undefined) {
     sound.touch()
     tab=+b.dataset.tab
     refreshPanel()
   }
-  if (b.dataset.scene!==undefined) jump(+b.dataset.scene)
   const {key,value}=b.dataset
   if (!key) return
   sound.touch()
@@ -951,8 +1020,10 @@ sheet.onclick=e=>{
   else if (key==='n') {
     draft={...preset(+value),self:draft.self,sheriff:draft.sheriff,focus:draft.focus}
     if (assigned>draft.n) assigned=0
-  } else if (key==='seat') assigned=assigned===+value?0:+value
-  else if (key==='gods') {
+  } else if (key==='seat') {
+    const seat=value==='random'?value:+value
+    assigned=assigned===seat?0:seat
+  } else if (key==='gods') {
     draft.gods=draft.gods.includes(value)?draft.gods.filter(g=>g!==value):[...draft.gods,value]
     draft.villagers=Math.max(1,Math.min(6,draft.n-draft.wolves-draft.gods.length))
   } else if (key==='self') draft.self=value
@@ -962,14 +1033,35 @@ sheet.onclick=e=>{
     return
   }
   if (key==='seat' || key==='n' || key==='gods') setup()
-  else $('#hall-body').innerHTML=setupPanel(draft,assigned,perspective,broadcast)
+  else $('#hall-body').innerHTML=setupPanel(draft,assigned,perspective,admin?broadcast:null)
   sheet.querySelector('[data-key="'+key+'"]'+(value?'[data-value="'+value+'"]':'')).focus({preventScroll:true})
+}
+// 草稿仅存在本页内存。切换 G 保留同一回合，撤去 turn 后才丢弃。
+function reconcileTurn(f) {
+  const seat=f.seat,turn=seat?.turn
+  const key=turn && JSON.stringify([f.game,seat.id,turn.id])
+  if (!turn) {
+    const locked=drafts.size && seat && privateSeat
+    drafts.clear()
+    turnDraft=null
+    if (locked) notice('本回合已锁定')
+    return
+  }
+  const attempts=turn.attempts || 0
+  if (!drafts.has(key)) {
+    drafts.clear()
+    drafts.set(key,{text:'',note:'',attempts})
+  }
+  turnDraft=drafts.get(key)
+  if (turnDraft.attempts!==attempts) {
+    Object.assign(turnDraft,{attempts,delivery:'',submissionId:null})
+  }
 }
 function renderHuman() {
   const seat=view.seat,turn=seat?.turn
-  const previous=selected?.target
-  selected=invalid=null
-  if (!turn) {layer(human,false,!privateSeat);return}
+  selected=null
+  if (!turn) {layer(human,false,true);return}
+  const memory=turnDraft
   if (human.hidden || human.inert) layer(human,true)
   const speech=isSpeech(turn.kind)
   human.innerHTML=corners+watermark(seat.role,seat.id)+'<header><i class="stamp">'+icon(seat.role)+'</i><h2>'+
@@ -982,31 +1074,55 @@ function renderHuman() {
       icon(({救:'解药',毒:'毒药',验:'预言家',守:'结界',开枪:'枪决',交徽:'警徽',撕徽:'撕徽',弃票:'弃票',发言:'voice',投:'亮票'})[c.action] || (c.target?'目标':'卷宗'))+safe(label(c))+'</button>').join('')+'</div>'+
     '<p id="error">'+safe(turn.error?('第 '+turn.attempts+' 次退回 · '+turn.error):turn.reason || (speech?'':turn.choices.some(c=>c.target)?'点击湖岸人物选择目标，再确认定案。':''))+'</p>'+
     '<div class="row"><input id="note" aria-label="本席私记" placeholder="本席私记（可选）">'+
-    '<button class="submit" data-do="send" '+(pending?'disabled':'')+'>'+(pending?'已锁定 · 等待裁判':'确认定案 '+icon('next'))+'</button></div>'
-  if (speech) human.querySelector('textarea').oninput=e=>{
-    human.querySelector('output').textContent=Array.from(e.target.value).length+' 字'
-    select(turn.choices[1])
+    '<button class="submit" data-do="send">确认定案 '+icon('next')+'</button></div>'
+  const note=$('#note')
+  note.value=memory.note
+  note.oninput=()=>{memory.note=note.value;memory.submissionId=null}
+  if (speech) {
+    const text=human.querySelector('textarea')
+    text.value=memory.text
+    const count=()=>{human.querySelector('output').textContent=Array.from(text.value).length+' 字'}
+    count()
+    text.oninput=()=>{
+      memory.text=text.value
+      count()
+      select(turn.choices[1])
+    }
   }
-  if (turn.error) warning(previous)
+  if (memory.choice) {
+    selected=turn.choices.find(c=>c.action===memory.choice.action && c.target===memory.choice.target)
+    if (selected) markChoice(selected)
+  }
+  if (turn.error) warning(memory.choice?.target)
+  delivery()
+}
+function delivery() {
+  if (!view?.seat?.turn) return
+  const status=turnDraft.delivery
+  for (const node of human.querySelectorAll('textarea,input,[data-option],.submit')) node.disabled=!!status
+  if (status) human.querySelector('.submit').textContent=status
 }
 function warning(id) {
   sound.touch(true)
-  lake.warn(id || view.seat.id)
+  lake?.warn(id || view.seat.id)
   $('#error').animate([{translate:'0',backgroundSize:'0% 100%'},{translate:'-6px',backgroundSize:'42% 100%'},
     {translate:'4px',backgroundPosition:'20% 50%'},{translate:'0',backgroundPosition:'220% 50%',backgroundSize:'90% 100%'}],
     {duration:650})
 }
-function select(choice,bad=false) {
-  if (pending) return
-  selected=choice
-  invalid=bad
+function markChoice(choice) {
   const turn=view.seat.turn
   for(const b of human.querySelectorAll('[data-option]')) {
     const active=turn.choices[b.dataset.option]===choice
     b.classList.toggle('selected',active)
     b.setAttribute('aria-pressed',active)
   }
-  lake.select(bad?0:choice.target)
+}
+function select(choice,bad=false) {
+  if (turnDraft.delivery) return
+  selected=turnDraft.choice=choice
+  turnDraft.submissionId=null
+  markChoice(choice)
+  lake?.select(bad?0:choice.target)
   if (bad) warning(choice.target)
   $('#error').textContent=bad?reason(choice.target)+'　确认提交才计入纠错。':'已选 · '+label(choice)
   human.querySelector('.submit').innerHTML=(bad?'确认提交此选择 ':'确认定案 ')+icon('next')
@@ -1022,11 +1138,11 @@ human.onclick=e=>{
 }
 $('#seats').onpointerover=e=>{
   const b=e.target.closest('.seat')
-  if (b && !b.contains(e.relatedTarget)) lake.hover(+b.dataset.id)
+  if (b && !b.contains(e.relatedTarget)) lake?.hover(+b.dataset.id)
 }
 $('#seats').onpointerout=e=>{
   const b=e.target.closest('.seat')
-  if (b && !b.contains(e.relatedTarget)) lake.hover(0)
+  if (b && !b.contains(e.relatedTarget)) lake?.hover(0)
 }
 $('#seats').onclick=e=>{
   const id=+e.target.closest('.seat')?.dataset.id
@@ -1035,7 +1151,8 @@ $('#seats').onclick=e=>{
     assigned=assigned===id?0:id
     return setup()
   }
-  const turn=view.seat?.turn
+  const turn=view?.seat?.turn
+  if (!view) return
   if (!turn?.choices.some(c=>c.target) || e.shiftKey) return openPanel('profile',id)
   closeSheet()
   const possible=turn.choices.filter(c=>c.target===id)
@@ -1045,51 +1162,51 @@ $('#seats').onclick=e=>{
   if (possible.length>1) $('#error').textContent+='　也可在上方选择另一瓶药'
 }
 async function decide() {
-  if (pending || !view.seat?.turn) return
+  if (!view?.seat?.turn || turnDraft.delivery) return
+  if (!selected) return notice('请先选择本次行动')
   const choice={...selected}
-  if (choice.action==='发言') choice.text=human.querySelector('textarea').value
-  const note=$('#note').value
-  if (stream) {
-    pending=true
-    const button=human.querySelector('.submit')
-    button.disabled=true
-    button.textContent='等待裁判'
-    const submitted=frame
-    try {
-      await send(choice,note)
-      if (frame===submitted && privateSeat) {
-        human.querySelector('.submit').textContent='已锁定 · 等待裁判'
-        const mark=$('#seats [data-id="'+view.seat.id+'"] .plate small')
-        mark.title='真人 · 已锁定'
-        mark.innerHTML=icon('锁定')
-      }
-    } catch (err) {
-      if (frame!==submitted) return
-      pending=false
-      if (privateSeat) {
-        human.querySelector('.submit').disabled=false
-        human.querySelector('.submit').textContent='重新提交'
-      }
-      notice(err.message)
+  const memory=turnDraft,epoch=sessionEpoch,attempt=memory.attempts
+  if (choice.action==='发言') choice.text=memory.text
+  // 局域网 HTTP 也能使用 getRandomValues。未知送达结果重试时复用编号。
+  memory.submissionId??=crypto.getRandomValues(new Uint32Array(4)).join('-')
+  memory.delivery='正在提交…'
+  delivery()
+  const current=()=>epoch===sessionEpoch && turnDraft===memory && memory.attempts===attempt
+  try {
+    await send(choice,memory.note,memory.submissionId)
+    if (!current()) return
+    memory.delivery='已送达 · 等待裁判裁决'
+    delivery()
+  } catch {
+    if (!current()) return
+    memory.delivery=''
+    delivery()
+    if (privateSeat) {
+      human.querySelector('.submit').textContent='重新提交'
+      notice('未确认送达，可重试同一次提交')
     }
-    return
-  }
-  const res=director.decide(choice,note)
-  if (res.error) {
-    $('#error').textContent='第 '+res.attempts+' 次退回 · '+(invalid?reason(choice.target):res.error)+'　还可提交 '+(3-res.attempts)+' 次'
-    warning(choice.target)
-  } else {
-    render(director.frame)
-    notice(res.fallback?'规则定案　·　第三次非法，本次「'+label(res.choice)+'」':'本席已定案',res.fallback)
   }
 }
 // 同源控制面只更新导演状态。台上的每一幕都从独立的 SSE 连接进入。
+function logout(message='已退出导演台 · 重新授权请使用新的导演入口') {
+  clearAdmin()
+  admin=false
+  csrfToken=null
+  state={status:'idle',links:{}}
+  enterIdle(message)
+}
 async function api(path,{data,method=data?'POST':'GET',signal}={}) {
+  const epoch=sessionEpoch
   if (!admin) throw Error('仅本机导演可操作')
   const res=await fetch('/api/'+path,{method,signal,credentials:'same-origin',
     headers:{'X-Admin-Session':csrfToken,...(data && {'Content-Type':'application/json'})},
     ...(data && {body:JSON.stringify(data)})})
     .catch(()=>{throw Error('无法连接本机裁判，请检查服务是否正在运行')})
+  if (epoch!==sessionEpoch || signal?.aborted) throw Error('已离开本场')
+  if (res.status===403) {
+    logout('导演授权已失效 · 请使用新的本机导演入口')
+    throw Error('导演授权已失效')
+  }
   if (res.status===204) return
   const result=await res.json()
   if (!res.ok) throw Error(result.error || '裁判暂时不可用')
@@ -1106,54 +1223,88 @@ function paintSession() {
     target.content=html
   }
 }
+const connectionText={
+  connecting:'正在连接裁判…',
+  connected:'裁判已连接 · 等待第一幕',
+  reconnecting:'连接暂时中断 · 正在重连…',
+  closed:'观演凭证已失效或连接已关闭 · 请核对本局链接'
+}
+function listen(url,game) {
+  let epoch=sessionEpoch
+  const status=value=>{
+    if (epoch!==sessionEpoch) return
+    if (value==='closed') return enterIdle(connectionText.closed)
+    connection=value
+    statusLine(frame && value==='connected'?'':connectionText[value])
+  }
+  const receive=f=>{
+    if (epoch!==sessionEpoch) return
+    if (game && f.game!==game) return refreshState()
+    if (frame && (frame.game!==f.game || frame.seat?.id!==f.seat?.id || (frame.observer && (!f.observer || f.human)))) {
+      epoch=++sessionEpoch
+      privateSeat=god=false
+      drafts.clear()
+      clearProjection()
+    }
+    if (connection==='connecting') connection='connected'
+    render(f,true,!frame)
+    if (['profile','log','journal'].includes(panel)) refreshPanel()
+    if (f.phase==='end') source.close()
+    if (game) refreshState()
+  }
+  const source=connect(url,receive,status,pace=>{
+    if (epoch===sessionEpoch) syncPace(pace)
+  })
+  return source
+}
 function watchLive() {
   if (state.status!=='running') return
   const {game,links,pace}=state
   const url=liveAddress(state)
-  if (liveStream?.url===url) return closeSheet()
-  leaveStage()
-  director=null
+  if (liveStream?.url===url && connection==='connected') return closeSheet()
+  enterIdle()
   god=url===links.director
-  speed=pace.speed
-  lake.changeRate(speed)
-  const source=connect(url,f=>{
-    // 换局后只能按新局凭证重新连接。
-    if (f.game!==game) return refreshState()
-    const first=!liveStream.received
-    liveStream.received=true
-    render(f,true,first)
-    if (first && state.pace.paused) pause()
-    if (panel==='profile' || panel==='log') refreshPanel()
-    if (f.phase==='end') source.close()
-    refreshState()
-  },notice)
-  liveStream={game,url,source,received:false}
-  if (view) controls()
+  syncPace(pace)
+  liveStream={game,url,source:listen(url,game)}
+  statusLine(connectionText.connecting)
+}
+async function reconnect() {
+  if (stream) {
+    enterIdle(connectionText.connecting)
+    try {
+      const url=new URL(stream,location.href)
+      if (decodeURIComponent(url.pathname).startsWith('/api/')) throw Error('无效的观演地址')
+      send=listen(stream)
+    } catch { enterIdle('观演链接无效，请向导演索取本局链接') }
+    return
+  }
+  if (!admin) {
+    enterIdle(unauthorized)
+    return notice('请使用启动器提供的本机导演入口')
+  }
+  enterIdle(connectionText.connecting)
+  const epoch=sessionEpoch
+  if (!await refreshState() || epoch!==sessionEpoch) return
+  if (state.status==='running') watchLive()
+  else statusLine('')
 }
 function applyState(next) {
   const previous=state
   state={lanOrigins:previous.lanOrigins,...next}
   if (shareOrigin!==location.origin && !state.lanOrigins?.includes(shareOrigin)) shareOrigin=location.origin
+  if ((state.status==='stopped' && previous.status==='running') || (liveStream && state.status==='idle')) {
+    enterIdle()
+    return notice('本局已终止 · 录像已归档')
+  }
   if (liveStream) {
-    if (state.status==='stopped' || state.status==='idle') {
-      god=true
-      jump(opening,false)
-      notice('本局已终止 · 录像已归档')
-    } else if (state.game!==liveStream.game) watchLive()
-    else if (liveStream.received) {
-      if (state.status==='failed') liveStream.source.close()
-      changeSpeed(state.pace.speed)
-      if (previous.pace?.paused!==state.pace.paused && !hold) {
-        if (state.pace.paused) pause()
-        else if (paused) {
-          paused=false
-          if (remaining) schedule(remaining)
-          else if (clip && !voice.ended) playVoice()
-        }
-      }
+    if (state.game!==liveStream.game || liveAddress(state)!==liveStream.url && state.status==='running') watchLive()
+    else if (state.status==='failed') {
+      enterIdle('本局故障停局 · 请在真实对局与录像中查看详情')
+    } else {
+      syncPace(state.pace)
       if (panel==='profile' && previous.canTakeover!==state.canTakeover) refreshPanel()
-      if (previous.status!==state.status || previous.fault?.message!==state.fault?.message ||
-          previous.pace.mode!==state.pace.mode || previous.pace.paused!==state.pace.paused) {
+      if (view && (previous.status!==state.status || previous.fault?.message!==state.fault?.message ||
+          previous.pace.mode!==state.pace.mode || previous.pace.paused!==state.pace.paused)) {
         if (panel!=='setup') scriptStatus(view)
         controls()
       }
@@ -1163,26 +1314,35 @@ function applyState(next) {
   if (panel==='live' && (previous.status!==state.status || previous.game!==state.game)) archives()
 }
 async function refreshState() {
-  if (changing) return
-  const version=++stateVersion
+  if (!admin || changing) return
+  const version=++stateVersion,epoch=sessionEpoch
   try {
     const next=await api('state')
-    if (version===stateVersion) applyState(next)
+    if (epoch!==sessionEpoch || version!==stateVersion) return
+    applyState(next)
+    return true
   } catch {
-    if (version===stateVersion && (panel==='live' || liveStream)) notice('暂时无法连接本机裁判')
+    if (epoch!==sessionEpoch || version!==stateVersion) return
+    if (panel==='live') $('#session').innerHTML='<p>无法连接本机裁判</p><button data-do="reconnect">重新连接</button>'
+    if (!frame) statusLine('无法连接本机裁判 · 请检查服务是否正在运行')
+    else notice('暂时无法连接本机裁判')
   }
 }
 async function changeState(path,data) {
   if (changing) return
-  changing=true
+  const epoch=sessionEpoch
+  changing=epoch
   stateVersion++
   try {
     const next=await api(path,{data:{...data,expectedGame:state.game ?? null}})
+    if (epoch!==sessionEpoch) return
     applyState(next)
     return next
   } catch (error) {
-    notice(error.message)
-  } finally { changing=false }
+    if (epoch!==sessionEpoch) return
+    if (!frame) statusLine(error.message)
+    else notice(error.message)
+  } finally { if (changing===epoch) changing=false }
 }
 function command(action,value) {
   return changeState('director/control',{action,speed:value})
@@ -1195,13 +1355,15 @@ function confirmAction(button,label,warning) {
   return false
 }
 async function launch() {
-  if (validate(draft).errors.length) return
+  if (!admin || changing || validate(draft).errors.length) return
   if (state.status==='running' && !confirmAction($('[data-do=launch]'),'确认换局','开新局会终止并归档当前对局')) return
+  seatCount=draft.n
+  enterIdle('正在开启真实对局…')
   const next=await changeState('games',{config:draft,human:assigned,blindStart:!assigned && perspective==='blind',
     pace:broadcast.pace,speed,voice:broadcast.voice})
   if (!next) return
   if (liveStream?.game!==next.game) watchLive()
-  if (next.human) openPanel('invite')
+  if (next.human && liveStream) openPanel('invite')
 }
 async function takeover(seat) {
   if (!canJoin() || !view.alive.includes(seat)) return notice('请在未透视的幕间接管在场席位')
@@ -1209,15 +1371,17 @@ async function takeover(seat) {
   if (next?.links.seat) openPanel('invite')
 }
 async function share(key,open) {
+  const epoch=sessionEpoch
   const url=shareAddress(shareOrigin,state.links,key)
   if (open) return window.open(url,'_blank','noopener,noreferrer')
   try {
     await navigator.clipboard.writeText(url)
-    notice(key==='seat'?'私屏链接已复制 · 仅交给本人':'共屏链接已复制')
-  } catch { notice('无法复制，请允许本机浏览器访问剪贴板') }
+    if (epoch===sessionEpoch) notice(key==='seat'?'私屏链接已复制 · 仅交给本人':'共屏链接已复制')
+  } catch { if (epoch===sessionEpoch) notice('无法复制，请允许本机浏览器访问剪贴板') }
 }
 async function health(active=false) {
-  if (probing || checking && !active) return
+  if (!admin || probing || checking && !active) return
+  const epoch=sessionEpoch
   if (active) probing=true
   else checking=true
   const button=$('[data-do=probe]')
@@ -1227,10 +1391,11 @@ async function health(active=false) {
   }
   try {
     const status=await api(active?'health/probe':'health',active?{data:{}}:{})
+    if (epoch!==sessionEpoch) return
     if (active) for (const [key,value] of Object.entries(status.cli)) probes[key]=value.probe
     if (panel==='live' && (active || !probing)) $('#lamps').innerHTML=healthLamps(status,probes)
   } catch {
-    if (panel==='live') $('#lamps').textContent='体检未完成，请检查本机裁判连接'
+    if (epoch===sessionEpoch && panel==='live') $('#lamps').textContent='体检未完成，请检查本机裁判连接'
   } finally {
     if (active) {
       probing=false
@@ -1245,57 +1410,69 @@ async function archives() {
     const rows=await api('replays')
     if (panel==='live' && version===archiveVersion) $('#archive').innerHTML=replayCards(rows)
   } catch {
-    if (panel==='live') $('#archive').textContent='录像读取失败，请刷新重试'
+    if (version===archiveVersion && panel==='live') $('#archive').textContent='录像读取失败，请刷新重试'
   }
 }
 async function removeRecording(button) {
   if (!confirmAction(button,'确认删除','将同时删除本局两轨录像和全部原声')) return
+  const epoch=sessionEpoch
   button.disabled=true
   try {
     await api('replays/'+encodeURIComponent(button.dataset.remove),{method:'DELETE'})
+    if (epoch!==sessionEpoch) return
     await refreshState()
-    if (panel==='live') archives()
+    if (epoch===sessionEpoch && panel==='live') archives()
   } catch (error) {
+    if (epoch!==sessionEpoch) return
     button.disabled=false
     notice(error.message)
   }
 }
 async function playRecording(game,track) {
-  loading?.abort()
-  const controller=loading=new AbortController()
+  enterIdle()
+  const epoch=sessionEpoch,controller=loading=new AbortController()
   const {signal}=controller
-  notice('正在载入录像与本局原声…')
+  statusLine('正在载入录像与本局原声…')
   try {
     const record=await api('replays/'+encodeURIComponent(game)+'?view='+track,{signal})
+    if (epoch!==sessionEpoch || signal.aborted) return
     const replay=new ReplayDirector(record)
-    const missing=await preloadRecording(replay,signal,record.replayKey)
+    const missing=await replay.preload(signal)
+    if (epoch!==sessionEpoch || signal.aborted) return
     loading=null
-    leaveStage()
+    statusLine('')
     director=replay
     god=track==='director'
     pinned=auto=true
     render(director.frame,true,true)
     notice(missing?missing+' 段录音缺失 · 保留字幕':'录像与原声已载入 · 可断网回放')
   } catch (error) {
-    if (!signal.aborted) notice(error.message)
+    if (epoch===sessionEpoch && !signal.aborted) enterIdle(error.message)
   } finally {
     if (loading===controller) loading=null
   }
 }
 const actions={
+  idle:()=>enterIdle(),reconnect,logout:()=>logout(),retryArt:mountArt,
+  unlock:()=>{
+    sound.unlock()
+    if (!clip) return
+    clip.position=0
+    if (paused) return notice('演播已暂停，恢复后从头播放本幕')
+    part=0
+    publicLine(parts[0])
+    playVoice()
+  },
   launch,live:()=>openPanel('live'),probe:()=>health(true),reload:archives,resumeLive:watchLive,
   retry:()=>command('retry'),
   terminate:()=>{
-    if (confirmAction($('[data-do=terminate]'),'确认终止','终止后仅可回放已归档的画面')) command('stop')
+    if (!changing && confirmAction($('[data-do=terminate]'),'确认终止','终止后仅可回放已归档的画面')) {
+      enterIdle('正在终止本局…')
+      command('stop')
+    }
   },
   auto:toggleAuto,
-  transcript:()=>{
-    if (!panel && part===-1 && parts.length>1) {
-      part=0
-      publicLine(parts[0])
-    }
-    toggleRoll(surface)
-  },
+  transcript:()=>toggleRoll(surface),
   thought:()=>toggleRoll(below),
   back:()=>{auto=false;advance(-1)},next:()=>{
     if (liveStream) {
@@ -1312,7 +1489,7 @@ const actions={
     sound.muteVoice(!voice.muted)
     if (voice.muted && clip?.judge) {
       clearVoice()
-      if (auto) schedule(Math.max(320,reading()-lake.age*1000))
+      if (auto) schedule(Math.max(320,reading()-(lake?.age || 0)*1000))
     }
     controls()
     notice('人声语音 · '+(voice.muted?'关':'开'))
@@ -1323,26 +1500,26 @@ const actions={
     controls()
     notice('强光白板增强 · '+(bright?'开':'关'))
   },
-  debug:()=>{if (!stream) openPanel('debug')},
-  playStudio:toggleAuto,
+  playReplay:toggleAuto,
   pin:()=>{pinned=!pinned;updateTransport()},
   full:()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>notice('当前浏览器未开放全屏')),
   fold:()=>{showSettings(false);bar.hidden=!bar.hidden;$('#unfold').hidden=!bar.hidden;updateTransport()},
   reflection:()=>{
     showReflections=!showReflections
-    lake.toggleReflections(showReflections)
+    lake?.toggleReflections(showReflections)
     controls()
     notice('身份倒影 · '+(showReflections?'开':'关'))
   },
   view:()=>{
-    if (panel!=='debug' && panel!=='scenes') closeSheet(true)
+    const current=frame
+    const previousAudio=view.audio,position=voice.currentTime
+    const resume=!voice.paused || clip && !clip.failed && !voice.ended && !paused
+    const frozen=paused && !hold
     if (frame.seat) privateSeat=!privateSeat
     else god=!god
-    // 只续播同一段公开发言。切换视角时立即清空旧视角的文字、席位反馈和音效。
-    const previousAudio=view.audio
-    const resume=!!previousAudio && !voice.paused
-    const position=voice.currentTime
-    render(frame,false,true)
+    clearProjection()
+    render(current,false,true)
+    if (frozen && !remotePaused) pause()
     if (view.audio) {
       if (previousAudio===view.audio && position>0) {
         clip.position=position
@@ -1352,11 +1529,11 @@ const actions={
           publicLine(parts[index],index)
         }
       }
-      if (resume || auto) playVoice()
+      if (resume || auto || view.audio!==previousAudio) playVoice()
     }
     notice(frame.seat?(privateSeat?'本席私屏 · 请勿共屏':'共屏 · 仅公开信息'):god?'上帝透视':'学生盲猜')
   },
-  setup:()=>{if (!stream) openPanel('setup')},log:()=>openPanel('log'),matrix:()=>openPanel('log',1),close:()=>closeSheet(),
+  setup:()=>{if (!stream || !frame) openPanel('setup')},log:()=>openPanel('log'),matrix:()=>openPanel('log',1),close:()=>closeSheet(),
   own:()=>openPanel('journal'),thread:()=>openPanel('log','thread'),
   recap:()=>{
     const open=$('#report').classList.toggle('expanded')
@@ -1364,17 +1541,6 @@ const actions={
     button.setAttribute('aria-expanded',open)
     button.querySelector('span').textContent=open?'收起复盘':'展开复盘'
     $('.recap').inert=!open
-  },
-  start:()=>{
-    if (stream || validate(draft).errors.length) return
-    leaveStage()
-    const match=startCustom(draft,assigned,perspective)
-    director=match.director
-    god=match.god
-    currentScene=null
-    privateSeat=auto=false
-    render(director.frame,false,true)
-    notice(assigned?'已选 '+assigned+' 号 · 在独立设备进入私屏':god?'上帝透视 · 按 I 切换身份倒影':'盲猜观战 · 可在结算后点人接管')
   },
   restart:()=>{
     if (stream) return
@@ -1385,11 +1551,11 @@ const actions={
   human:()=>{
     if (frame.seat) actions.view()
     else if (canJoin()) openPanel('profile',frame.alive[0])
-    else notice('可在组局时选座，或于未透视的自定义局结清后接管')
+    else notice('可在组局时选座，或于未透视的盲猜局幕间接管')
   },
-  scenes:()=>{if(!stream) openPanel('scenes')},send:decide
+  send:decide
 }
-const keys={ArrowLeft:'back',ArrowRight:'next',' ':'auto',r:'replay',e:'transcript',m:'effects',v:'voice',d:'debug',b:'bright',s:'setup',l:'log',h:'human',g:'view',i:'reflection',f:'full',Tab:'scenes'}
+const keys={ArrowLeft:'back',ArrowRight:'next',' ':'auto',r:'replay',e:'transcript',m:'effects',v:'voice',b:'bright',s:'setup',l:'log',h:'human',g:'view',i:'reflection',f:'full'}
 document.addEventListener('keydown',e=>{
   if (e.key==='Escape') {
     if (hold && !panel && popover.hidden) return toggleRoll(surface.matches('.expanded')?surface:below)
@@ -1405,8 +1571,6 @@ document.addEventListener('keydown',e=>{
   }
   if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
   if (/INPUT|TEXTAREA/.test(e.target.tagName) && (e.target.type!=='range' || e.key.startsWith('Arrow'))) return
-  if (e.key==='Tab' && (stream || e.shiftKey || !popover.hidden || !frame || frame.seat?.turn ||
-      e.target.closest?.('#sheet,#human') || panel==='scenes')) return
   if (e.target.matches?.('.transcript [data-part]') && ['Enter',' '].includes(e.key)) {
     e.preventDefault()
     return seekPart(+e.target.dataset.part)
@@ -1416,14 +1580,17 @@ document.addEventListener('keydown',e=>{
     return invoke('replay')
   }
   const action=keys[e.key.length===1?e.key.toLowerCase():e.key]
-  if (action && frame) {
+  if (action && available(action)) {
     e.preventDefault()
     if (!e.repeat) {revealControls();invoke(action)}
   }
 })
+function available(name) {
+  return !!frame || !['auto','next','back','log','replay','view','reflection','human','transcript','thought','pin'].includes(name)
+}
 function invoke(name) {
   const button=btn(name)
-  if (button?.getAttribute('aria-disabled')==='true') return notice(button.title)
+  if (button?.disabled || button?.getAttribute('aria-disabled')==='true') return notice(button.title)
   actions[name]()
   if (['reflection','view','voice','effects','bright','pin','fold'].includes(name)) sound.touch()
 }
@@ -1431,42 +1598,20 @@ stage.addEventListener('click',e=>{
   const b=e.target.closest('button')
   if (b?.dataset.profile) openPanel('profile',+b.dataset.profile)
   else if (b?.dataset.speed) {
-    if (liveStream && !view.result) command('speed',+b.dataset.speed)
+    if (liveStream && !view?.result) command('speed',+b.dataset.speed)
     else changeSpeed(+b.dataset.speed)
   }
   else if (b?.dataset.mark) {seekStep(+b.dataset.mark);sound.touch()}
-  else if (b?.dataset.do && frame) invoke(b.dataset.do)
+  else if (b?.dataset.do && available(b.dataset.do)) invoke(b.dataset.do)
   else if (!b && panel && !e.target.closest('#sheet')) closeSheet()
 })
-const opening=scenes.findIndex(([name])=>name.startsWith('平票对决'))
-if (stream) {
-  god=false
-  bar.classList.add('live')
-  for(const action of ['setup','back','next','auto']) btn(action).hidden=true
-  const receive=f=>{
-    pending=false
-    if (frame?.game!==f.game || frame?.seat?.id!==f.seat?.id || (frame?.observer && !f.observer)) {
-      god=false
-      if (frame) closeSheet(true)
-      privateSeat=false
-    }
-    render(f,true,!!f.seat || !f.observer)
-    if (panel) refreshPanel()
-  }
-  try {
-    const url=new URL(stream,location.href)
-    if (decodeURIComponent(url.pathname).startsWith('/api/')) throw Error('无效的观演地址')
-    send=connect(stream,receive,notice)
-  } catch { notice('观演链接无效，请向导演索取本局链接') }
-} else {
-  if (admin) {
-    await refreshState()
-    if (state.status==='running') watchLive()
-    setInterval(()=>{
-      if (panel==='live' || liveStream && state.status==='running') refreshState()
-    },2000)
-    setInterval(()=>{if (panel==='live') health()},8000)
-  }
-  if (!liveStream) jump(opening,false)
-  if (query.get('debug')==='1') openPanel('debug')
+if (stream) bar.classList.add('live')
+if (admin || stream) reconnect()
+else enterIdle()
+mountArt()
+if (admin) {
+  setInterval(()=>{
+    if (admin && (panel==='live' || liveStream && state.status==='running')) refreshState()
+  },2000)
+  setInterval(()=>{if (admin && panel==='live') health()},8000)
 }

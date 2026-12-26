@@ -11,9 +11,12 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { createApp } from '../index.js'
 import { createReplayStore } from '../recorder.js'
 import { connect, preset, project } from '../../web/js/protocol.js'
-import { ReplayDirector } from '../../web/js/mock-director.js'
-import { timeline, audit } from '../../web/js/debug-studio.js'
-import { entryMode, liveAddress, shareAddress, locks, preloadRecording } from '../../web/js/controls.js'
+import { ReplayDirector } from '../../web/js/replay-director.js'
+import { timeline } from '../../web/js/replay-transport.js'
+import { audit } from '../../tests/fixtures/projection-audit.js'
+import { readingMs, speechScript } from '../../web/js/stage.js'
+import { displayMs } from '../director-pace.js'
+import { entryMode, liveAddress, shareAddress, locks, clearAdmin } from '../../web/js/controls.js'
 import { hall, setupPanel, healthLamps, sessionPanel, replayCards, profile, report, logPanel } from '../../web/js/panels.js'
 
 const origin = 'http://127.0.0.1:3900'
@@ -27,9 +30,13 @@ function browser(t) {
   t.after(() => { delete globalThis.location })
 }
 
-test('引导码仅兑换一次，干净入口、受限页和离线调试零管理请求', async t => {
+test('引导码仅兑换一次，仅当前标签刷新恢复导演授权，干净入口和受限页零管理请求', async t => {
   browser(t)
-  let replaced
+  let replaced, navigation='navigate'
+  const storage = new Map()
+  globalThis.sessionStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}
+  t.after(()=>{delete globalThis.sessionStorage})
+  t.mock.method(performance,'getEntriesByType',()=>[{type:navigation}])
   globalThis.history={replaceState(_,__,path){replaced=path}}
   t.after(()=>{delete globalThis.history})
   const probe = t.mock.method(globalThis, 'fetch', async (path,options) => {
@@ -52,13 +59,27 @@ test('引导码仅兑换一次，干净入口、受限页和离线调试零管�
   assert.deepEqual(await inspect(''), {})
   assert.equal(probe.mock.callCount(),0)
   assert.deepEqual(await inspect('?boot=本机引导码'), { admin:true, csrfToken:'仅此页' })
+  assert.equal(storage.size,1)
+  navigation='reload'
+  assert.deepEqual(await inspect(''), {admin:true,csrfToken:'仅此页'})
+  const [key,value]=storage.entries().next().value
+  assert.ok((await inspect('?s=私屏')).stream)
+  assert.equal(storage.size,0)
+  navigation='navigate'
+  storage.set(key,value)
+  assert.deepEqual(await inspect(''),{})
+  assert.equal(storage.size,0)
+  storage.set(key,value)
+  clearAdmin()
+  assert.equal(storage.size,0)
   assert.equal(probe.mock.callCount(),1)
   assert.equal(liveAddress({ links }), links.director)
   assert.equal(liveAddress({ links, blindStart: true }), links.public)
   assert.equal(liveAddress({ links, human: 1 }), links.public)
-  assert.doesNotMatch(hall() + setupPanel(config, 0), /data-hall="live"|开启真实 AI 对局/)
-  assert.match(hall(true), /真实对局与录像/)
-  assert.match(setupPanel(config, 2, 'blind', { pace: 'manual', voice: true }), /手动步进.*自动演播[\s\S]*Ming-3.0 语音[\s\S]*离线演示[\s\S]*开启真实 AI 对局/s)
+  assert.doesNotMatch(hall() + setupPanel(config, 0), /模拟剧场|高光与审计|离线演示|开启真实 AI 对局/)
+  assert.match(hall(), /真实对局与录像/)
+  assert.match(setupPanel(config,'random'),/data-value="random" aria-pressed="true"[^>]*>随机入席/)
+  assert.match(setupPanel(config, 2, 'blind', { pace: 'manual', voice: true }), /手动步进.*自动演播[\s\S]*Ming-3.0 语音[\s\S]*开启真实 AI 对局/s)
 })
 
 test('同源连接继续返回本席提交函数，断流后排队的旧消息也不消费', async t => {
@@ -66,19 +87,25 @@ test('同源连接继续返回本席提交函数，断流后排队的旧消息�
   let source, closed = 0
   const original = globalThis.EventSource
   globalThis.EventSource = class {
+    static CONNECTING = 0
+    static CLOSED = 2
+    readyState = 0
     constructor(url) { this.url = url; source = this }
+    addEventListener(name,fn) { this[name]=fn }
     close() { closed++ }
   }
   t.after(() => {
     if (original) globalThis.EventSource = original
     else delete globalThis.EventSource
   })
-  const seen = [], status = []
+  const seen = [], status = [], speeds=[]
   assert.throws(() => connect('https://elsewhere.invalid/game/events'), /同源/)
-  const send = connect('/game/events?s=seat', f => seen.push(f.seq), message => status.push(message))
+  const send = connect('/game/events?s=seat', f => seen.push(f.seq), message => status.push(message),pace=>speeds.push(pace))
   source.onopen()
   source.onerror()
-  assert.deepEqual(status, ['已连接裁判','等待裁判重连'])
+  assert.deepEqual(status,['connecting','connected','reconnecting'])
+  source.pace({data:JSON.stringify({speed:2,paused:true})})
+  assert.deepEqual(speeds,[{speed:2,paused:true}])
   const receive = source.onmessage
   const emit = fields => receive({ data: JSON.stringify(fields) })
   emit({ game: '甲', version: 2, seq: 3 })
@@ -89,13 +116,26 @@ test('同源连接继续返回本席提交函数，断流后排队的旧消息�
     assert.equal(url.href, origin + '/game/events?s=seat')
     assert.equal(options.method, 'POST')
     assert.deepEqual(JSON.parse(options.body), { v: 2, version: 2, game: '乙', seat: 3, turn: '回合',
-      choice: { action: '过' }, note: '本席私记' })
+      submissionId:'同次提交', choice: { action: '过' }, note: '本席私记' })
     return new Response(null, { status: 204 })
   })
-  await send({ action: '过' }, '本席私记')
+  await send({ action: '过' }, '本席私记','同次提交')
   assert.equal(submit.mock.callCount(), 1)
+  source.readyState=EventSource.CLOSED
+  source.onerror()
+  assert.equal(status.at(-1),'closed')
   send.close()
-  assert.equal(closed, 1)
+  source.pace({data:JSON.stringify({speed:1,paused:false})})
+  assert.equal(speeds.length,1)
+  assert.equal(closed, 0)
+  const active=connect('/game/events?s=new',f=>seen.push(f.seq),message=>status.push(message))
+  active.close()
+  assert.equal(closed,1)
+  const finished=connect('/game/events?s=last',f=>seen.push(f.seq),message=>status.push(message))
+  source.closed()
+  assert.equal(status.at(-1),'closed')
+  finished.close()
+  assert.equal(closed,2)
   emit({ game: '乙', v: 2, seq: 2 })
   emit({ game: '丙', v: 2, seq: 1 })
   assert.deepEqual(seen, [3, 1])
@@ -119,7 +159,10 @@ class Output extends EventEmitter {
   }
   get bytes() { return Buffer.concat(this.chunks) }
   get json() { return JSON.parse(this.bytes) }
-  get latest() { return JSON.parse(this.chunks.at(-1).toString().match(/^data: (.+)$/m)[1]) }
+  get latest() {
+    const packet=this.chunks.findLast(c=>c.toString().startsWith('id:'))
+    return packet && JSON.parse(packet.toString().match(/^data: (.+)$/m)[1])
+  }
 }
 
 async function invoke(id, { userPrompt }) {
@@ -156,7 +199,7 @@ async function theatre(t, overrides = {}) {
     return response
   }
   assert.equal((await request('/api/session')).status, 403)
-  assert.equal((await request('/')).status,403)
+  assert.equal((await request('/')).status,200)
   const entry = await request('/?boot=boot')
   assert.equal(entry.status, 200)
   assert.match(entry.bytes.toString(), /js\/main.js/)
@@ -251,7 +294,7 @@ test('真实裁判双轨落盘后装入录像，断网逐幕定位、读取 WAV�
   const { app, api, request, replayRoot, control } = await theatre(t)
   const launch = (await api('games', { config, voice: true })).json
   const stream = await request(liveAddress(launch))
-  for (let i=0;i<100 && !stream.chunks.length;i++) await wait(2)
+  for (let i=0;i<100 && !stream.latest;i++) await wait(2)
   assert.ok(stream.latest.observer)
   assert.equal((await api('state')).json.directorPeeked, true)
   assert.equal((await api('takeover', { seat: 1 })).status, 409)
@@ -274,7 +317,7 @@ test('真实裁判双轨落盘后装入录像，断网逐幕定位、读取 WAV�
     const recording = await store.loadReplay(launch.game, track)
     const response = await api('replays/' + launch.game + '?view=' + track)
     assert.deepEqual(response.json, recording)
-    const replay = new ReplayDirector(recording)
+    const replay = new ReplayDirector({...recording,replayKey:response.headers['x-replay-session']})
     assert.equal(replay.mode, 'replay')
     assert.equal(replay.seek(-1), replay.frames[0])
     assert.equal(replay.frames.length, rows[0].frames[track])
@@ -285,7 +328,7 @@ test('真实裁判双轨落盘后装入录像，断网逐幕定位、读取 WAV�
       assert.ok(timeline(replay, false).length < steps.length)
     } else assert.doesNotMatch(JSON.stringify(replay.frames), new RegExp(secret))
     offline = false
-    assert.equal(await preloadRecording(replay,new AbortController().signal,response.headers['x-replay-session']),0)
+    assert.equal(await replay.preload(new AbortController().signal),0)
     offline = true
     const requests = fetcher.mock.callCount()
     const nights = new Set()
@@ -298,13 +341,12 @@ test('真实裁判双轨落盘后装入录像，断网逐幕定位、读取 WAV�
       if (!full) {
         assert.ok(!frame.observer && !frame.thoughts && !frame.identities)
         assert.ok(locks(frame, false).view)
-        // 离线调试器沿用无夜间语音的旧契约，新增的公开入夜音轨逐字段单独核验。
+        assert.ok(audit(frame,view).isolated)
         if (view.phase==='night') {
-          const { audio, cues, ...dark } = view
+          const { audio, cues } = view
           assert.equal(audio, '/voice/'+frame.game+'/'+frame.seq+'-0.wav')
           assert.deepEqual(cues, [[0,'天黑了。']])
-          assert.ok(audit(frame,dark).isolated)
-        } else assert.ok(audit(frame,view).isolated)
+        }
         if (!view.result) assert.ok(!view.roles && !view.finale && !view.recap)
         if (frame.phase === 'night') {
           assert.ok(!nights.has(frame.day))
@@ -326,4 +368,57 @@ test('双击启动入口可执行，Bash 语法通过', async () => {
   const path = fileURLToPath(new URL('../../start-arena.command', import.meta.url))
   assert.ok((await stat(path)).mode & 0o111)
   execFileSync('bash', ['-n', path])
+})
+
+test('生产入口全依赖闭包不携带本地裁判，默认待机，大厅仅两页，浏览器保留焦点导航', async () => {
+  const root = new URL('../../web/',import.meta.url)
+  const visited = new Set()
+  async function walk(url) {
+    if (visited.has(url.href)) return
+    visited.add(url.href)
+    assert.ok(url.href.startsWith(root.href+'js/'))
+    const source=await readFile(url,'utf8')
+    assert.doesNotMatch(source,/mock-director|sim-scenarios|debug-studio|tests\/fixtures|function\s*\*\s*match\(|demo-.*\.wav|模拟剧场|高光与审计|离线演示/)
+    for (const hit of source.matchAll(/(?:from\s*|import\s*\(?\s*)['"]([^'"]+)['"]/g)) await walk(new URL(hit[1],url))
+  }
+  await walk(new URL('js/main.js',root))
+  assert.ok(visited.has(new URL('js/replay-director.js',root).href))
+  assert.ok(visited.has(new URL('js/replay-transport.js',root).href))
+  const main=await readFile(new URL('js/main.js',root),'utf8')
+  assert.doesNotMatch(main,/['"]debug['"]|\bTab\b|\bd:\s*['"]/)
+  assert.match(main,/function enterIdle\(/)
+  const html=await readFile(new URL('index.html',root),'utf8')
+  assert.match(html,/class="idle"[\s\S]*自由组局 · 开启新局[\s\S]*真实对局与录像/)
+  assert.match(html,/点击开启实时语音/)
+  assert.equal(hall().match(/data-hall=/g).length,2)
+  for (const file of ['../start-preview.command','js/debug-studio.js','js/mock-director.js','js/sim-scenarios.js']) {
+    await assert.rejects(stat(new URL(file,root)),{code:'ENOENT'})
+  }
+})
+
+test('语音分句只定位高亮，清洗、额外播报和无声分页均按原文回拼，整幕预算与导演一致', () => {
+  const line='**我**保3号。\n\n<低声>  先听完发言。'+'再逐项核对票型。'.repeat(16)
+  for (const cues of [undefined,[[0,'我保3号。'],[2,'先听完发言。'],[3,'再逐项核对票型。']],[[0,'逐票播报'],[1,'总结']]]) {
+    const f={line,fx:'speech',audio:cues && '1.wav',cues}
+    const segments=speechScript(f)
+    assert.equal(segments.map(s=>s.text).join(''),line)
+    if (cues) assert.equal(segments[0].cue,0)
+    assert.equal(readingMs(f),displayMs(f))
+  }
+  const observer={fx:'plot',dialogue:[{text:line},{text:'过'}],quote:'心声'}
+  assert.equal(readingMs(observer),displayMs({observer}))
+})
+
+test('录像去重、只对导演语音发送回放授权，缺失独立统计并可取消', async t => {
+  const pub='/voice/game/1-1.wav', hidden='/voice/game/d-2-0.wav'
+  const replay=new ReplayDirector({frames:[{audio:pub},{audio:pub},{observer:{audio:hidden}},{observer:{audio:hidden}}],replayKey:'本局授权'})
+  const calls=[]
+  t.mock.method(globalThis,'fetch',async (path,{headers})=>{
+    calls.push([path,headers['X-Replay-Session']])
+    return new Response(path===pub?voice:null,{status:path===pub?200:404})
+  })
+  assert.equal(await replay.preload(new AbortController().signal),1)
+  assert.deepEqual(calls,[[pub,undefined],[hidden,'本局授权']])
+  await assert.rejects(replay.preload(AbortSignal.abort()),{name:'AbortError'})
+  assert.equal(calls.length,2)
 })

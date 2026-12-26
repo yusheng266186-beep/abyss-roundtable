@@ -25,13 +25,14 @@ function write(res, message) {
 }
 
 function disconnect(channel) {
-  for (const client of channel.clients) client.end()
+  // 主动收回本轨时立即通知播放器清场，普通网络中断仍由浏览器重连。
+  for (const client of channel.clients) client.end('event: closed\ndata: {}\n\n')
   channel.clients.clear()
   channel.token = null
 }
 
 export class SessionHub {
-  constructor({ game, human = 0, directorExpected = false, getSeat, atBoundary, onFrame }) {
+  constructor({ game, human = 0, pace, directorExpected = false, getSeat, atBoundary, onFrame }) {
     this.game = game
     this.human = human
     this.getSeat = getSeat
@@ -42,6 +43,17 @@ export class SessionHub {
     this.firstDirector = Promise.withResolvers()
     this.locked = new Set()
     this.channels = { director: stream(!human), public: stream(true), seat: stream(human) }
+    if (pace) this.setPace(pace)
+  }
+
+  // 单独的只读控制事件不占用快照序号，不透露推演、缓冲或交卷状态。
+  setPace({ speed, paused }) {
+    const event = 'event: pace\ndata: ' + JSON.stringify({ speed, paused }) + '\n\n'
+    if (event === this.paceEvent) return
+    this.paceEvent = event
+    for (const channel of Object.values(this.channels)) {
+      for (const client of channel.clients) write(client, event)
+    }
   }
 
   get directorConnected() { return this.channels.director.clients.size > 0 }
@@ -76,6 +88,7 @@ export class SessionHub {
       clearInterval(heartbeat)
       clients.delete(res)
     })
+    if (this.paceEvent) write(res, this.paceEvent)
     if (channel.latest && write(res, packet(channel.latest)) && view === 'director') this.peek()
     return true
   }
@@ -122,7 +135,7 @@ export class SessionHub {
     const pending = Promise.withResolvers()
     const fields = publicFrame(base)
     if (base.phase === 'turn') Object.assign(fields, { title: base.title, line: base.line })
-    this.pending = { turn, fields, record, resolve: pending.resolve }
+    this.pending = { turn, fields, record, submissions: new Set(), resolve: pending.resolve }
     this.sendSeat(fields, turn)
     return pending.promise
   }
@@ -133,6 +146,13 @@ export class SessionHub {
     if (this.locked.has(body.turn)) return 204
     const p = this.pending
     if (!p || p.turn.id !== body.turn) return 409
+    // 会话固定局号与席位，当前回合只保留至多三次收件记录。
+    const { submissionId } = body
+    if (submissionId !== undefined) {
+      if (typeof submissionId !== 'string' || !submissionId.trim() || submissionId.length > 128) return 400
+      if (p.submissions.has(submissionId)) return 204
+      p.submissions.add(submissionId)
+    }
     const result = submit(p.turn, body.choice, p.turn.attempts)
     if (result.error) {
       p.turn = { ...p.turn, ...result }

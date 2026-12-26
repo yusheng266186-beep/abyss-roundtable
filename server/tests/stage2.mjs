@@ -7,7 +7,8 @@ import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { ids, match, preset, SELF, project, validate, GODS } from '../../web/js/protocol.js'
+import { match } from '../../tests/fixtures/match.js'
+import { ids, preset, SELF, project, validate, GODS } from '../../web/js/protocol.js'
 import { GameEngine, dealCards, normalizeConfig } from '../game-engine.js'
 import { DirectorPace, displayMs } from '../director-pace.js'
 import { createApp, createServer } from '../index.js'
@@ -482,7 +483,7 @@ class Response extends EventEmitter {
   write(chunk) {
     this.chunks.push(Buffer.from(chunk))
     const data = chunk.toString().match(/^data: (.+)$/m)
-    if (data) this.frames.push(JSON.parse(data[1]))
+    if (data && !chunk.toString().startsWith('event:')) this.frames.push(JSON.parse(data[1]))
     return true
   }
   end(chunk) {
@@ -560,7 +561,12 @@ function ballot(frame, choice, note) {
 test('静态入口、同源和管理权限，多标签查询凭证优先，重连最新帧，透视立即禁接管', async t => {
   const { app, api, control, auth } = await harness(t)
   const entry = await request(app, '/')
-  assert.equal(entry.status, 403)
+  assert.equal(entry.status, 200)
+  assert.match(entry.data.toString(), /自由组局 · 开启新局/)
+  for (const path of ['/README.md','/tests/rules.mjs','/tests/preview.cjs','/tests/fixtures/match.js',
+    '/js/mock-director.js','/assets/audio/demo-wolf-sly.wav','/%74ests/rules.mjs']) {
+    assert.equal((await request(app,path)).status,404,path)
+  }
   assert.ok(!entry.headers['set-cookie'])
   assert.equal((await request(app, '/?boot=boot')).status, 403)
   assert.equal((await request(app, '/api/auth/bootstrap', { data: { bootstrapToken: 'boot' } })).status, 403)
@@ -679,7 +685,9 @@ test('真人狼同时收件、非法两退三兜底、锁定幂等、私记隔�
   assert.equal(await post({...invalid,note:'字'.repeat(90000)}), 413)
   assert.equal(seat.latest.seq, turn.seq)
   for (let i = 1; i <= 2; i++) {
-    assert.equal(await post(invalid, links.seat), 204)
+    const request = {...invalid, submissionId:'点击-' + i}
+    assert.equal(await post(request, links.seat), 204)
+    assert.equal(await post(request, links.seat), 204)
     assert.equal(seat.latest.seq, turn.seq + i)
     const updated = seat.latest.seat.turn
     assert.equal(updated.id, invalid.turn)
@@ -951,7 +959,7 @@ test('真实 TCP 服务、SSE 全局、真人定案和 WAV 分段读取', async 
       pending = packets.pop()
       for (const packet of packets) {
         const raw = packet.match(/^data: (.+)$/m)
-        if (!raw) continue
+        if (!raw || packet.startsWith('event:')) continue
         const frame = JSON.parse(raw[1])
         frames.push(frame)
         if (frame.seat.turn) {
@@ -1447,4 +1455,43 @@ test('慢共屏堵塞时断开该连接，其他连接和重连快照继续推�
   assert.ok(slow.destroyed)
   assert.ok(!normal.destroyed)
   assert.deepEqual((await request(app,links.public)).latest,normal.latest)
+})
+
+test('真人随机入席独立于发牌与模型排序，座号固定后才签发私屏', async t => {
+  const { app, api, control } = await harness(t)
+  for (const n of [5,7,12]) {
+    const result = await api('games',{ config:preset(n), human:'random', voice:false })
+    assert.equal(result.status,201)
+    const { human, links } = result.json
+    assert.ok(ids(n).includes(human))
+    assert.ok(links.seat && !links.director)
+    assert.equal((await request(app,links.seat)).latest.seat.id,human)
+    assert.equal((await request(app,links.public)).latest.human,human)
+    assert.deepEqual(app.getActive().engine.deal,dealCards(preset(n),seed))
+    await control('stop')
+  }
+  assert.equal((await api('games',{ human:'1' })).status,400)
+})
+
+test('公开、私屏只读倍速与暂停，重连先发当前节奏，快照保持原形', async t => {
+  const { app, api, control } = await harness(t)
+  const { links } = (await api('games',{ human:1, speed:2, voice:false })).json
+  const screens = await Promise.all([links.public,links.seat].map(url=>request(app,url)))
+  const events = output=>output.chunks.map(String).filter(s=>s.startsWith('event: pace')).map(s=>JSON.parse(s.split('data: ')[1]))
+  await control('pause')
+  await control('speed',0.5)
+  for (const screen of screens) {
+    assert.deepEqual(events(screen),[{speed:2,paused:false},{speed:2,paused:true},{speed:.5,paused:true}])
+    assert.equal(screen.frames.length,1)
+    assert.ok(!('pace' in screen.latest))
+  }
+  const again=await request(app,links.public)
+  assert.deepEqual(events(again),[{speed:.5,paused:true}])
+  await control('resume')
+  assert.deepEqual(events(again).at(-1),{speed:.5,paused:false})
+  await control('stop')
+  for (const screen of [...screens,again]) {
+    assert.equal(screen.chunks.at(-1).toString(),'event: closed\ndata: {}\n\n')
+    assert.equal(screen.frames.length,1)
+  }
 })

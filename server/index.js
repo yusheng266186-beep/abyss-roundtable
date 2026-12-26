@@ -216,6 +216,7 @@ export function createApp(options = {}) {
     else if (action === 'retry') {
       if (!engine.retry()) error(409, '当前没有待重试的故障')
     } else error(400, '未知导演指令')
+    engine.hub.setPace(pace.state)
     return state()
   }
 
@@ -362,9 +363,11 @@ export function createApp(options = {}) {
       return serveFile(req, res, await store.audioFile(game, file, released), true)
     }
     const entry = path === '/' || path === '/index.html'
-    const file = await realpath(join(web, entry ? 'index.html' : path))
-    if (!file.startsWith((await realpath(web)) + sep)) error(403, '路径无效')
-    if (entry && !url.search) error(403, '请用本机一次性导演入口或本局观演链接进入')
+    const resource = entry ? 'index.html' : path.slice(1)
+    if (!entry && resource !== 'salt-lake.css' && !/^js\/[\w-]+\.js$/.test(resource) &&
+        !/^assets\/(?:art|fx|audio)\/[\w.-]+\.(?:json|webp|wav)$/.test(resource)) error(404, '资源不存在')
+    const file = await realpath(join(web, resource))
+    if (file !== (await realpath(web)) + sep + resource) error(403, '路径无效')
     if (entry && query.has('boot') && (!local(req, url) || !bootstrapToken || query.size !== 1 ||
         query.get('boot') !== bootstrapToken)) error(403, '导演入口无效或已使用')
     return serveFile(req, res, file)

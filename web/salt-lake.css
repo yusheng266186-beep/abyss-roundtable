@@ -122,6 +122,7 @@ h1,#scores,.seat b,#surface p,#below p {-webkit-text-stroke:.022em currentColor}
 #below h2 span {background:none;box-shadow:none;padding:0;transform:none;color:inherit}
 #below h2 .ribbon {color:inherit;height:.16rem;opacity:.58}
 .ribbon {display:flex;align-items:center;gap:.03rem;height:.24rem;color:#aa3924;opacity:.8}
+#surface.audio .ribbon {scale:1 var(--volume,1)}
 .ribbon i {display:block;width:.02rem;border-radius:.02rem;background:currentColor;animation:sound 1.2s ease-in-out infinite alternate}
 .night .ribbon,#below .ribbon {color:var(--gold)}
 @keyframes sound {to {scale:1 .32;opacity:.55}}
@@ -234,6 +235,9 @@ h1,#scores,.seat b,#surface p,#below p {-webkit-text-stroke:.022em currentColor}
 .wolf-lines:has(>div:nth-child(3)) {grid-template-columns:1fr 1fr}
 .wolf-lines>div {display:flex;align-items:baseline;padding:.1rem .18rem;overflow-wrap:anywhere;
   background:linear-gradient(100deg,#011724b8,#0117248c 64%,transparent)}
+.wolf-lines>div[aria-current] {transition:color .26s,opacity .26s}
+.wolf-lines>div[aria-current=true] {color:var(--gold)}
+.wolf-lines>div[aria-current=false] {opacity:.68}
 .wolf-lines span {white-space:pre-wrap}
 .wolf-lines b {flex:none;width:.48rem;text-align:center;font:bold .32rem/.46rem Georgia,serif;color:#ffe4d2;
   border:1px solid #d29a81aa;border-radius:50%;background:#561f24a8}
@@ -346,8 +350,6 @@ h1,#scores,.seat b,#surface p,#below p {-webkit-text-stroke:.022em currentColor}
 #stage.setup :is(#lake,#mist,#seats) {translate:0 min(0px,calc(48.889vh - 7.1rem))}
 #stage.setup .plate {opacity:0}
 #stage.setup .seat:has([data-icon=真人]) b {color:var(--red)}
-#stage.overlay:has(.hall.scenes,.hall.debug) .seat b {opacity:0}
-#stage.overlay:has(.audit[open]) :is(#lake,#mist,#seats) {translate:0 min(0px,calc(48.889vh - 5.94rem))}
 .bright-board #lake {filter:contrast(1.14) saturate(1.08) brightness(1.04)}
 .bright-board.night #lake {filter:brightness(1.28) contrast(1.08) saturate(1.12)}
 .bright-board :is(h1,#scores,.seat b,#surface p,#below p) {-webkit-text-stroke:.036em currentColor}
@@ -361,11 +363,10 @@ h1,#scores,.seat b,#surface p,#below p {-webkit-text-stroke:.022em currentColor}
 #stage.overlay #depth {opacity:.24}
 #stage.overlay.setup #depth {opacity:.09}
 #notice.ruling {color:#ffe2b9;background:radial-gradient(ellipse,#470b09dd,transparent 72%);padding:.2rem 1rem;letter-spacing:.03rem}
-/* 模拟剧场和停靠时间条共用一条可寻址的菱晶轨。 */
+/* 真实录像时间轴。 */
 .transport {display:flex;align-items:center;gap:.15rem;white-space:nowrap;font:500 .21rem var(--sans);min-height:.64rem}
-.debug .transport {border-top:1px solid var(--line);padding-top:.1rem}
 .transport output {min-width:1.28rem;font-variant-numeric:tabular-nums}
-.transport [data-do=playStudio] {color:var(--gold);font-size:.27rem;padding:.07rem}
+.transport [data-do=playReplay] {color:var(--gold);font-size:.27rem;padding:.07rem}
 .track {position:relative;flex:1;margin:0 .24rem 0 .06rem;height:.78rem}
 .track input {--progress:0%;position:absolute;inset:0 auto auto 0;width:100%;height:.31rem;margin:0;cursor:ew-resize;touch-action:none;
   background:linear-gradient(90deg,#bb8746,#ffdf93 var(--progress),#c6b38b4f var(--progress)) center/100% .035rem no-repeat}
@@ -564,7 +565,7 @@ th,td {padding:.065rem .02rem;border-bottom:1px solid var(--line)}
 th {color:var(--gold);font-weight:500}
 
 /* 档案与卷宗 */
-.portrait,.secret,.entry,.museum article,.metrics>div,.medal,#cast-list button,.simulations button,.altars button {
+.portrait,.secret,.entry,.museum article,.metrics>div,.medal,#cast-list button,.altars button {
   position:relative;background:linear-gradient(112deg,#47859621,#2c59650d);border:1px solid #dcbd882e;border-radius:.065rem
 }
 .portrait {overflow:hidden;isolation:isolate;padding:.22rem .28rem;margin-bottom:.16rem;
@@ -656,9 +657,8 @@ kbd {font:600 .2rem/1.73 var(--sans);color:var(--gold)}
 .hall .tabs {margin:0 auto;width:8.85rem;border:0}
 .hall .close {margin-left:0}
 #hall-body {overflow:auto;overscroll-behavior:contain;padding:.025rem .04rem}
-.debug #hall-body>*,.scenes #hall-body>* {animation:ink-in .28s both}
 .row,.cast-title {display:flex;align-items:center;flex-wrap:wrap;gap:.09rem}
-.row strong,#balance strong,.rehearse strong,.cast-title strong,.scene-group strong {font:700 .24rem var(--song);color:var(--gold);margin-right:.05rem}
+.row strong,#balance strong,.cast-title strong {font:700 .24rem var(--song);color:var(--gold);margin-right:.05rem}
 .row strong:not(:first-child),.row .toggle {margin-left:.16rem}
 .row .toggle {padding:.06rem .1rem;font-size:.23rem}
 #sheet .view-hint {font-size:.2rem;color:var(--muted);max-width:4.85rem}
@@ -666,7 +666,7 @@ kbd {font:600 .2rem/1.73 var(--sans);color:var(--gold)}
 .cast-title {margin:.08rem 0 .095rem;gap:.18rem}
 .cast-title small:last-child {margin-left:auto}
 .row .submit,.choices button {padding:.05rem .13rem;border:1px solid var(--line);border-radius:.06rem}
-.choices button.selected,#cast-list .selected,#scenes .selected,.simulations [aria-pressed=true],.altars button.selected {
+.choices button.selected,#cast-list .selected,.cast-title .selected,.altars button.selected {
   color:var(--gold);border-color:#ebc782ab;background:linear-gradient(135deg,#d6a85832,#76562a1f);box-shadow:inset 0 0 .21rem #ddb16210
 }
 .row .submit {font:800 .24rem/1.36 var(--song);color:#ffedc7;background:linear-gradient(120deg,#a03926,#7f291d);padding:.08rem .23rem;border-color:#f2c88f8f}
@@ -691,7 +691,7 @@ kbd {font:600 .2rem/1.73 var(--sans);color:var(--gold)}
 .altars button.selected:before {position:absolute;content:"";inset:0;pointer-events:none;
   background:linear-gradient(117deg,transparent 32%,#fcda8e29,transparent 65%) 150% 0/270% 100%;animation:gilt 5s infinite ease-in-out}
 @keyframes gilt {45%,to {background-position:-50% 0}}
-#cast-list,.simulations {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:.09rem .12rem}
+#cast-list {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:.09rem .12rem}
 #cast-list button {display:grid;grid-template-columns:auto 1fr;align-items:center;column-gap:.09rem;text-align:left;font-size:.22rem;line-height:1.28;padding:.055rem .12rem}
 #cast-list .coin {grid-row:span 2}
 #cast-list small {display:flex;align-items:center;gap:.09rem;font-size:.2rem}
@@ -699,62 +699,7 @@ kbd {font:600 .2rem/1.73 var(--sans);color:var(--gold)}
 #cast-list .selected .coin {color:#ffe6a6;background:#94432e}
 .start {margin-top:.12rem}
 #valid {flex:1;color:var(--gold)}
-#sheet button:is([data-sim],[data-key],[data-scene]):hover:not([aria-disabled=true]) {border-color:var(--gold);color:var(--gold)}
-.hint {margin-top:.15rem;font-size:.2rem;color:var(--muted)}
-/* 三枚终局章，沿湖岸线铺开各自的天光。 */
-.finales {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.24rem;margin:.12rem 0 .24rem}
-.finales button {--glow:#ffd181;--haze:#9d5c22;position:relative;isolation:isolate;overflow:hidden;
-  display:grid;text-align:left;grid-template-columns:auto 1fr;align-content:center;align-items:center;gap:.1rem .24rem;
-  min-height:1.63rem;padding:.18rem .3rem;border:1px solid color-mix(in srgb,var(--glow) 60%,transparent);
-  border-radius:.09rem;color:var(--glow);font:800 .32rem/1.35 var(--song);
-  background:radial-gradient(ellipse 77% 115% at 13% 80%,var(--haze),transparent),linear-gradient(125deg,#18222d,#031521);
-  box-shadow:inset 0 0 0 .05rem #05142370,inset 0 0 0 .06rem #efc98733}
-.finales [data-finale=red] {--glow:#ff9a80;--haze:#832331}
-.finales [data-finale=draw] {--glow:#c1ecff;--haze:#39657d}
-.finales button:before,.finales button:after {content:"";position:absolute;pointer-events:none;z-index:-1}
-.finales button:before {inset:0;background:linear-gradient(transparent 73%,var(--glow) 74%,transparent 75%),
-  repeating-linear-gradient(176deg,transparent 0 .065rem,var(--glow) .076rem,transparent .085rem);
-  mask-image:linear-gradient(transparent 67%,#0008 76%,transparent)}
-.finales button:after {inset:0 auto 0 0;width:.055rem;background:var(--glow);box-shadow:0 0 .26rem var(--glow)}
-.finales i {display:grid;place-items:center;grid-row:span 2;width:1.05rem;height:1.05rem;border-radius:50%;border:1px solid;
-  outline:1px dashed;outline-offset:.05rem;background:#081624ad;box-shadow:0 0 .33rem var(--haze),inset 0 0 .22rem var(--haze)}
-.finales i .etch {margin:0;font-size:.63rem;stroke-width:1.15;filter:drop-shadow(0 0 .06rem var(--glow))}
-#sheet .finales small {color:#fff3d9;font-size:.22rem;letter-spacing:.02rem}
-#sheet .finales button:hover {color:var(--glow);border-color:currentColor;box-shadow:inset 0 0 .32rem var(--haze)}
-/* 模拟剧本与共屏检查 */
-.simulations {grid-template-columns:repeat(8,minmax(0,1fr));margin:.18rem 0}
-.simulations button {padding:.11rem .035rem;font:700 .24rem var(--song)}
-.simulations em {display:grid;margin:0 auto .065rem;width:.49rem;height:.49rem}
-.simulations small {display:flex;align-items:center;justify-content:center;gap:.02rem;margin-top:.08rem}
-.simulations b {color:var(--jade);font-weight:500;padding:0 .06rem;margin-left:.08rem;border:1px solid var(--line);border-radius:.04rem}
-.simulations [data-end=血月] {color:var(--red)}
-.simulations [data-end=破晓] {color:var(--gold)}
-.rehearse,.scene-group {display:flex;align-items:center;gap:.1rem;min-height:.59rem;font-size:.225rem}
-.rehearse {margin:.13rem 0;border-bottom:1px solid var(--line);padding-bottom:.13rem}
-.rehearse button {padding:.07rem .19rem;border:1px solid var(--line);border-radius:.28rem;background:#d2b16d0d}
-.rehearse small {margin-left:auto}
-.rehearse [aria-pressed=true] {color:var(--gold);border-color:#f9da966e}
-#scenes {display:flex;flex-wrap:wrap;column-gap:.55rem}
-.scene-group:nth-child(-n+3) {width:100%}
-.scene-group {--band:#bea7ec}
-.scene-group[data-group=白昼] {--band:#e2c489}
-.scene-group[data-group=票决] {--band:#f38a72}
-.scene-group[data-group=席位] {--band:#76b4e5}
-.scene-group[data-group=终局] {--band:#7cd2bc}
-.scene-group strong {width:.91rem;padding-left:.12rem;border-left:.028rem solid var(--band);color:var(--band)}
-#scenes button {text-align:left;padding:.065rem .113rem;border-radius:.07rem;white-space:nowrap;border:1px solid transparent}
-#scenes button:hover {background:#e3bf7414}
-#scenes .etch {color:var(--band)}
-.audit {margin:.14rem 0 .03rem;color:var(--muted)}
-.audit summary span {margin-left:.16rem}
-.audit p {font-size:.2rem;margin:.025rem 0}
-.lamps {display:grid;grid-template-columns:repeat(7,1fr);gap:.13rem;margin-top:.11rem}
-.lamps span {display:flex;align-items:center;gap:.09rem;padding:.07rem .15rem;background:#79b6b60c;border:1px solid #a0c4ac2b}
-.lamps .etch {margin-left:auto}
-.lamps i {width:.09rem;height:.09rem;border-radius:50%;background:currentColor;box-shadow:0 0 .1rem currentColor}
-.audit .pass {color:#9be9c4}
-.audit .fail {color:#ff917d}
-
+#sheet button[data-key]:hover:not([aria-disabled=true]) {border-color:var(--gold);color:var(--gold)}
 /* 真人定案栏及终局。预留湖岸人物、翻牌与停靠时间条的净空。 */
 #human {z-index:3;max-height:calc(48.889% - .98rem)}
 #human .watermark {opacity:.36}
@@ -890,7 +835,7 @@ kbd {font:600 .2rem/1.73 var(--sans);color:var(--gold)}
 }
 
 /* 联机演播台沿用大厅的金线、刻印和矿石玻璃。投屏区不显示凭证原文。 */
-.hall:has(#tab-live) .tabs {width:12.75rem;gap:.14rem}
+.cast-title [data-key=seat] {border:1px solid #ecc88769;border-radius:.25rem;padding-inline:.2rem}
 #sheet.hall:has(#tab-live):is(.setup,.live) {max-height:min(8.85rem,calc(100% - 1.1rem))}
 #sheet .broadcast {margin-top:.14rem;padding-top:.12rem;border-top:1px solid var(--line);gap:.16rem}
 .broadcast small {margin-left:auto}
@@ -930,3 +875,50 @@ kbd {font:600 .2rem/1.73 var(--sans);color:var(--gold)}
 #sheet .recording p {font-size:.21rem;margin:.04rem 0 .08rem}
 .recording .row:last-child small {margin:0 auto 0 0}
 .recording button {padding:.06rem .1rem;font-size:.2rem}
+
+/* 待机时保留完整湖岸，片名落在天光里，两枚入口浮于倒影下方。 */
+#stage:not(.idle) #idle,.idle.overlay #idle,.idle:not(.setup) :is(#summary,#seats),.overlay #connection {display:none}
+#idle header,#idle .entrances,#connection,#unlock,#art-error {
+  position:absolute;left:50%;translate:-50% -50%;text-align:center;width:max-content;max-width:94vw
+}
+#idle header {top:18%;color:#182b2e;text-shadow:0 .02rem .2rem #fffce9;font-weight:900}
+#idle header span {display:flex;align-items:center;gap:.24rem;justify-content:center;letter-spacing:.25em;font-size:max(15px,.27rem);color:#7f422b}
+#idle header span:before,#idle header span:after {content:"";width:1.04rem;height:1px;background:linear-gradient(90deg,transparent,#9d6744)}
+#idle header span:after {scale:-1 1}
+#idle header strong {display:block;font-size:max(38px,.96rem);letter-spacing:.18em;padding-left:.18em;line-height:1.55}
+#idle .entrances {top:76%;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:max(10px,.27rem)}
+#idle button,#connection,#unlock,#art-error {
+  color:var(--gold);border:1px solid #f2cd87a6;border-radius:.08rem;backdrop-filter:blur(12px);
+  background:linear-gradient(155deg,#143c46ee,#021624ed 70%,#193336ef);
+  box-shadow:inset 0 0 0 .045rem #021b28aa,inset 0 0 0 .055rem #e8ca8d44,0 .11rem .32rem #00141e69
+}
+#idle button {padding:.19rem .4rem;min-height:48px;font:800 max(16px,.31rem) var(--song);letter-spacing:.04em}
+#idle button:first-child {background:linear-gradient(130deg,#853327eb,#56211aeb 72%,#923426d9);color:#ffe8ba}
+#idle button:is(:hover,:focus-visible),#unlock:hover {scale:1.035;border-color:#fff2c6;color:#fff5d8}
+#connection,#unlock,#art-error {z-index:6;top:7%;font:600 max(15px,.22rem)/1.5 var(--sans);padding:.09rem .25rem}
+#connection button,#art-error button {margin-left:.15rem;text-decoration:underline;text-underline-offset:.2em;color:#fff5d5}
+.idle #connection {top:87%;color:var(--paper);padding:.02rem .19rem;background:#031b29bf;border-color:transparent;box-shadow:none}
+#art-error {top:32%;z-index:8}
+#unlock {z-index:7;min-height:44px;top:max(32px,.38rem);border-radius:.5rem;transition:opacity .35s,scale .25s}
+#unlock.fading {opacity:0;pointer-events:none}
+#stage.paused :is(#seats,#report,#summary,#curtain,#surface,#below),
+#stage.paused :is(#seats,#report,#summary,#curtain,#surface,#below) * {animation-play-state:paused}
+@media (max-width:640px) {
+  #human,#human:has(textarea) {inset:auto 8px max(60px,env(safe-area-inset-bottom));max-height:calc(100dvh - 130px);
+    border-radius:10px;padding:14px;font-size:16px;line-height:1.5;overscroll-behavior:contain}
+  #human header,#human .row,#human .choices {gap:8px;flex-wrap:wrap}
+  #human :is(button,input,textarea),#connection button,#art-error button {min-height:44px;font-size:16px;padding:7px 10px}
+  #human :is(small,output,p,.brief,.bottle) {font-size:15px}
+  #human h2 {font-size:19px}
+  #human .stamp {width:28px;height:28px}
+  #human :is(.stamp,.bottle) svg {width:22px;height:22px}
+  #human .brief,#human:has(textarea) .brief,#human p {max-height:120px;gap:5px;margin:8px 0}
+  #human .brief span {padding:4px 8px}
+  #human .choices {margin:10px 0}
+  #human textarea {height:122px;padding:8px 10px 28px}
+  #human output {bottom:4px;right:9px}
+  #human input {min-width:120px}
+  #human .row .submit {font-size:16px;min-height:44px}
+  #idle .entrances {top:72%}
+  .idle #connection {top:88%}
+}

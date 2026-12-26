@@ -1,4 +1,5 @@
 // 图表只接收 project 的结果。身份、私屏密录和公开点名分轨，发言永不充当选票。
+import {directStatements} from './cues.js'
 import {accordion,roundMenu} from './controls.js'
 import {validate,numbers} from './protocol.js'
 import {safe,glyph,icon,bottles} from './icons.js'
@@ -34,9 +35,16 @@ export function factionRings(view) {
 // 同一条发言里，多句录音可能重复点名。保留态度变化，合并重复光弦。
 export function mentions(list) {
   const unique=new Map()
-  for (const h of list) for (const link of h.links || []) {
-    if (h.speaker===link.from && link.to!==link.from)
-      unique.set([link.from,link.to,link.tone].join('/'),link)
+  for (const {links,speaker,line} of list) {
+    if (!links?.length) continue
+    const clauses=directStatements(line).flatMap(s=>s.split(/[，,。！!；;\n]/))
+      .filter(s=>!/(?:不(?!信)|没|未|别|不能|不要|并非|无法|否认)(?:有|是|敢|会|再|太|能|要|想|去|去过|打算|应该|可以|觉得|认为)*(?:保|相信|金水|怀疑|质疑|踩|查杀|问|对|不信|归票|投)|(?:不是|并非|没有|不算)/.test(s))
+    for (const link of links) {
+      if (speaker!==link.from || link.to===link.from) continue
+      const num=['','一','二','三','四','五','六','七','八','九','十','十一','十二'][link.to]
+      const seat=new RegExp('(?:^|[^0-9十])(?:'+Number(link.to)+'|'+num+')号')
+      if (clauses.some(s=>seat.test(s))) unique.set([link.from,link.to,link.tone].join('/'),link)
+    }
   }
   return [...unique.values()]
 }

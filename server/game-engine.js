@@ -104,8 +104,9 @@ const polls = ['elect', 'vote', 'revote']
 
 export class GameEngine {
   constructor(options = {}) {
-    const { human = 0, seed, preview = false, voice = true, game = randomUUID() } = options
+    const { human: requested = 0, seed, preview = false, voice = true, game = randomUUID() } = options
     const config = normalizeConfig(options.config)
+    const human = requested === 'random' ? randomInt(1, config.n + 1) : requested
     if (!Number.isInteger(human) || human < 0 || human > config.n) throw new RangeError('真人席号无效')
     this.controller = new AbortController()
     this.signal = this.controller.signal
@@ -130,7 +131,7 @@ export class GameEngine {
     this.recap = []
     this.failures = new Map()
     this.pace = options.pace || new DirectorPace()
-    this.hub = new SessionHub({ game, human, directorExpected: options.directorExpected, onFrame: options.onFrame,
+    this.hub = new SessionHub({ game, human, pace: this.pace.state, directorExpected: options.directorExpected, onFrame: options.onFrame,
       atBoundary: () => this.boundary && this.pace.state.waiting && !this.pace.state.buffered,
       getSeat: (id, frame, turn) => this.seatView(id, frame, turn) })
     for (const id of queue) this.remember(id, '狼队裁决顺序 ' + numbers(queue))

@@ -1,19 +1,21 @@
 // 从仓库根目录运行 node --test web/tests/rules.mjs，无额外依赖。
 import {test} from 'node:test'
-import {constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards} from '../js/charts.js'
+import {mentions,constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards} from '../js/charts.js'
 import {logPanel,profile,report,journal} from '../js/panels.js'
 import assert from 'node:assert/strict'
-import {simulations,story,annotate} from '../js/sim-scenarios.js'
-import {timeline,audit} from '../js/debug-studio.js'
+import {simulations,story,annotate} from '../../tests/fixtures/sim-scenarios.js'
+import {timeline} from '../../tests/fixtures/fixture-timeline.js'
+import {audit} from '../../tests/fixtures/projection-audit.js'
+import {match} from '../../tests/fixtures/match.js'
 import {readFileSync,readdirSync} from 'node:fs'
 import {pages,poseFor,cameraGoal,layout,viewport,spriteBounds,publicTrail} from '../js/stage.js'
 import {minimum,beat,cadence,feedback,judgeClip,extractStance,thoughtTags} from '../js/cues.js'
 import {reflections,animateSpirit,cinematicLayers} from '../js/salt-lake-gl.js'
 import {paintLake} from '../js/lake-fx.js'
 import {soundStage,seatPan,flipTime} from '../js/sfx.js'
-import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,ACTIONS,match} from '../js/protocol.js'
+import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,ACTIONS} from '../js/protocol.js'
 import {locks} from '../js/controls.js'
-import {Director,scenes,examples,highlight,startCustom} from '../js/mock-director.js'
+import {Director,scenes,examples,highlight,startCustom} from '../../tests/fixtures/mock-director.js'
 
 test('全部预设与自定义边界',()=>{
   for (let n=5;n<=12;n++) {
@@ -106,14 +108,14 @@ test('经典剧本、盲猜投影、三段录音及公开轨隔离',()=>{
   assert.equal(new Director('draw').frames.at(-1).result,'和局')
 })
 
-test('五至十二席按序取用模型与声线，法官单独标注',()=>{
+test('五至十二席保留完整的模型与声线配对，法官单独标注',()=>{
   const seats=['OpenAI GPT·灵阅川','Google Gemini·灵妙音','Anthropic Claude·灵渊霆','DeepSeek·灵妩月',
     '字节豆包·灵惊鸿','通义千问·灵惜蕊','月之暗面 Kimi·灵旭扬','智谱 GLM·灵语烟','稀宇 MiniMax·灵断尘',
     '阶跃星辰 Step·灵语萱','小米 MiMo·灵思齐','Claude Sonnet·灵慈萱']
   for(let n=5;n<=12;n++) {
     const config=preset(n)
     assert.equal(config.judgeVoice,'灵决冥')
-    assert.deepEqual(config.seats.map(s=>s.model+'·'+s.voice),seats.slice(0,n))
+    assert.deepEqual(config.seats.map(s=>s.model+'·'+s.voice).sort(),seats.slice(0,n).sort())
   }
 })
 
@@ -459,7 +461,7 @@ test('双轨静音彼此独立，隔离审计能检出单项泄漏',()=>{
 test('裁判同源限制、序号丢弃、版本兼容与换局',t=>{
   let source
   globalThis.location=new URL('https://salt.test/')
-  globalThis.EventSource=class {constructor(url){source=this;this.url=url}}
+  globalThis.EventSource=class {constructor(url){source=this;this.url=url} addEventListener(){}}
   t.after(()=>{delete globalThis.EventSource;delete globalThis.location})
   const seen=[]
   assert.throws(()=>connect('https://elsewhere.test/events'),/同源/)
@@ -559,6 +561,7 @@ test('首夜同批死者逐席遗言再退场，后续夜亡和枪下死者直�
   const start=frames.findIndex(f=>f.phase==='dawn')
   const [dawn,first,second,shot]=frames.slice(start,start+4)
   for (const id of dawn.gone) assert.match(poseFor(dawn,id).asset,/^coat-/)
+  for (const id of dawn.gone) assert.match(poseFor({...dawn,phase:'ready',gone:undefined},id).asset,/^coat-/)
   assert.equal(poseFor(first,first.speaker).asset,'pose-last')
   assert.match(poseFor(first,second.speaker).asset,/^coat-/)
   assert.equal(poseFor(second,first.speaker).asset,'empty')
@@ -984,8 +987,11 @@ test('方向、位移、回落、奶穿双影碎盾与最后一席翻牌后的�
       assert.equal(animateSpirit(shield,1.4,1920).alpha,0)
     }
   }
-  const end=project(new Director('full').frames.at(-1))
-  const win={...end,result:'狼人胜'}
+  const raw={...new Director('full').frames.at(-1),result:'狼人胜'}
+  const end=project(raw)
+  const win=project(raw,true)
+  for (const f of [end,project({...raw,human:1},true),project({...raw,seat:{id:1}},true,true)])
+    assert.deepEqual(spiritsFor(f),[])
   const wolves=spiritsFor(win)
   assert.deepEqual(wolves.map(l=>l.id),end.finale.order.filter(id=>end.roles[id]==='狼人'))
   assert.equal(wolves.length,4)
@@ -1301,6 +1307,10 @@ test('立场只摘录当轮口述，排除引述、否认、假设和暗投，�
   assert.deepEqual(extractStance('5号金水。我保2号，保2号。归票4号。归票6号。',f),['金水 5号','保 2号','归票 6号'])
   assert.deepEqual(extractStance('他喊“我跳女巫，查杀5号”。我不保2号。你踩3号？如果我跳预言家，归票6号。',f),[])
   for (const text of ['我想再听一轮。','他说，3号查杀。','保13号。踩0号。','不是我跳预言家。']) assert.deepEqual(extractStance(text,f),[])
+  for (const line of ['我不保2号。','我没有怀疑2号。','他认为，保2号。','听说2号金水。','假设他说得对，踩2号。','他喊“我保2号”。','我只是转述，2号查杀。']) {
+    assert.deepEqual(extractStance(line,f),[],line)
+    assert.deepEqual(mentions([{speaker:8,line,links:[{from:8,to:2,tone:'gold'}]}]),[],line)
+  }
   for (const phase of ['waiting','night','turn','reveal','end'])
     assert.deepEqual(extractStance('我是预言家，查杀3号。',{...f,phase}),[])
 })
@@ -1336,9 +1346,9 @@ test('长篇原文逐字回拼，导演折卷、思绪标签及密谋在三种�
 test('经典三段原声独立于长篇台词，七、九、十二人局双轨推理与每狼两轮密谋篇幅',()=>{
   const clips=new Director().frames.filter(f=>f.audio)
   assert.deepEqual(clips.map(f=>[f.speaker,f.phase,f.audio,f.cues.map(c=>c[0])]),[
-    [4,'speak','assets/audio/demo-lingkai.wav',[0,2.1,5.1,7.1,10.2]],
-    [5,'speak','assets/audio/demo-lingxiaorou.wav',[0,3.3,6.4]],
-    [3,'pk','assets/audio/demo-wolf-sly.wav',[0,2,4.2,6.5,8.2,10.9]]])
+    [4,'speak','tests/fixtures/demo-lingkai.wav',[0,2.1,5.1,7.1,10.2]],
+    [5,'speak','tests/fixtures/demo-lingxiaorou.wav',[0,3.3,6.4]],
+    [3,'pk','tests/fixtures/demo-wolf-sly.wav',[0,2,4.2,6.5,8.2,10.9]]])
   for (const f of clips) assert.equal((f.still || '')+f.cues.map(c=>c[1]).join(''),f.line)
   for (const mode of ['classic','extra','full']) {
     const {frames}=new Director(mode)

@@ -11,10 +11,10 @@ const spirits={
   女巫:['witch',[.38,.83,.72]],猎人:['hunter',[1,.56,.18]],
   守卫:['guard',[.38,.72,1]],平民:['villager',[1,.88,.65]]
 }
-// 水底虚影只取获准的行动席。终局只读完整翻开的公开身份，忽略局中推演表。
+// 水底虚影只取获准的行动席。公开翻牌不授予终局倒影权限。
 export function reflections(f,xs,art,W) {
   if (!canPlayFx(f)) return []
-  const finale=f.phase==='end' && f.result==='狼人胜' && f.finale?.order.length===xs.length &&
+  const finale=f.phase==='end' && !!f.identities && !f.seat && !f.human && f.result==='狼人胜' && f.finale?.order.length===xs.length &&
     f.finale.order.every(id=>f.roles?.[id])
   if (!finale && !f.reflectionRole) return []
   const {fx}=f
@@ -951,7 +951,7 @@ async function loadArt(folder) {
   await Promise.all(manifest.map(async entry=>{
     const img=new Image()
     img.src=folder+entry.file
-    await img.decode()
+    await img.decode().catch(()=>{throw Error('原画无法读取 · '+entry.file)})
     if (img.naturalWidth!==entry.width || img.naturalHeight!==entry.height) throw Error('原画尺寸不符 '+entry.file)
     art[entry.file.replace('.webp','')]={...entry,img}
   }))
@@ -986,15 +986,20 @@ export async function mountLake(canvas,mist,level) {
   const v={time:0,night:0,pk:0,layers:[],shot:9,gun:[0,0],zoom:1,pan:0}
   const ui={hover:0,selected:0,legal:[],cue:0,cueStart:0}
   let seats=[],xs=[],prev,last,start,goalNight,goal,initial,enabled=true,moving,labels,dpr
-  let rate=1,baseAge=0,spirits=[],rhythm,offset=''
+  let rate=1,frozen=false,baseAge=0,spirits=[],rhythm,offset=''
   const hud=canvas.parentElement.querySelectorAll('#summary,#surface,#below')
-  const ageAt=now=>Math.max(0,baseAge+(now-start)*rate/1000)
+  const ageAt=now=>Math.max(0,baseAge+(frozen?0:(now-start)*rate/1000))
   function changeRate(next) {
     const now=performance.now()
     baseAge=ageAt(now)
     start=now
     rate=next
     return baseAge
+  }
+  function pause(value) {
+    if (value===frozen) return
+    changeRate(rate)
+    frozen=value
   }
   function castSpirits(f) {
     spirits=enabled?reflections(f,xs,art,v.w):[]
@@ -1065,7 +1070,7 @@ export async function mountLake(canvas,mist,level) {
     ui.legal=[...new Set(f.seat?.turn?.choices.map(c=>c.target).filter(Boolean))]
 
     // 撤权时连同正在淡出的夜行纹理、跟焦偏移一起清除。私屏选中环不驱动姿态。
-    const clearNight=!f.identities && (goalNight || prev?.phase==='night' || reset && prev?.identities)
+    const clearNight=!!prev?.identities && !f.identities
     if (reset || clearNight) {v.zoom=1;v.pan=0}
     initial={zoom:v.zoom,pan:v.pan,night:v.night}
     v.departures=[]
@@ -1106,6 +1111,7 @@ export async function mountLake(canvas,mist,level) {
     requestAnimationFrame(tick)
   }
   function paint(now,dt) {
+    if (frozen) dt=0
     v.time+=dt
     v.age=ageAt(now)
     dt*=rate
@@ -1195,7 +1201,7 @@ export async function mountLake(canvas,mist,level) {
     castSpirits(prev)
     if (!on) paint(performance.now(),0)
   }
-  return {update,changeRate,get age(){return ageAt(performance.now())},toggleReflections,hover(id){ui.hover=id;ui.since=v.time},select(id){ui.selected=id},
+  return {update,pause,changeRate,get age(){return ageAt(performance.now())},toggleReflections,hover(id){ui.hover=id;ui.since=v.time},select(id){ui.selected=id},
     // 将当前倒影的关键部位还原到 1920 宽的舞台坐标，供水下文字避让。
     get reflectionX(){
       const layer=spirits.find(l=>l.id===prev.reflectionSeat)

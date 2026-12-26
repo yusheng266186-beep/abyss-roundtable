@@ -3,7 +3,6 @@ import {icon,bottles,safe,corners,spirit,wave} from './icons.js'
 import {constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards,face,mentions} from './charts.js'
 import {idlePose} from './stage.js'
 import {accordion,toggle} from './controls.js'
-import {scenes} from './mock-director.js'
 import {finaleTime} from './sfx.js'
 
 export {safe}
@@ -92,11 +91,11 @@ function museum(f) {
   const rules=goal==='屠城'?'好人全部出局，狼人胜。':'有狼存活且神职或平民全灭，狼人胜。'
   return '<section class="museum">'+
     card(goal,goal+' · '+c.n+' 席',c.wolves+' 狼　'+c.gods.join('、')+'　'+c.villagers+' 民')+
-    card('天平','胜负裁决','遗言与枪决结清后，清狼则好人胜。'+rules)+
-    card('警徽',f.badge?f.badge+' 号持徽':'警长 · '+(c.sheriff?'开启':'关闭'),c.sheriff?'警长放逐票计 1.5 票。':'所有有效选票等权。')+
-    card('亮票','亮票与复投','暗投齐备后同时揭票。最高正票并列时台下复投一次，仍并列则平安日。')+
+    card('天平','胜负裁决','遗言与枪决结清后，全灭优先判和。否则清狼先判好人胜。'+rules)+
+    card('警徽',f.badge?f.badge+' 号持徽':'警长 · '+(c.sheriff?'开启':'关闭'),(c.sheriff?'警长放逐票计 1.5 票。':'关闭时所有有效选票等权。')+'竞选时全员留选无选民，本局无徽。')+
+    card('亮票','亮票与复投','暗投齐备后同时揭票。最高正票并列时台下复投一次，仍并列则平安日。全员上台时无选民，对决后为平安日。')+
     card('空轮','和局','全员出局，或连续两整轮无减员。')+
-    card('对质','焦点对质 · '+(c.focus?'开启':'关闭'),'仅有一对互邀时，两席按轮序对质。')+
+    card('对质','焦点对质 · '+(c.focus?'开启':'关闭'),'至少 4 人在场且仅有一对互邀时，两席按轮序对质。')+
     (c.gods.includes('女巫')?card('女巫','双瓶 · 自救'+c.self,'解药、毒药各一瓶，每夜限用其一。'):'')+
     card('voice','法官旁白',c.judgeVoice || JUDGE_VOICE)+'</section>'
 }
@@ -107,29 +106,15 @@ export function logPanel(f,tab=1) {
     '</div><div id="scroll">'+(tab===1?matrix(f):tab===2?museum(f):f.history.length?thread(f.history.map(h=>record(f,h))):empty('全员落座，等待入夜。'))+'</div>'
 }
 
-const sceneMarks=['轮次','狼人','查杀','守卫','奶穿','金水','预言家','解药','毒药','bright','voice','对质','警徽','冠','警徽','撕徽',
-  '密录','亮票','对质','改票','放逐','枪决','真人','星盘','bright','轮次','空轮','对话']
-export const hallTabs=[['setup','自由组局','S'],['live','真实对局与录像','联机演播台'],['debug','模拟剧场','D'],['scenes','高光与审计','Tab']]
-export function hall(admin=false) {
-  const tabs=hallTabs.filter(([key])=>admin || key!=='live')
+export const hallTabs=[['setup','自由组局','S'],['live','真实对局与录像','联机演播台']]
+export function hall() {
   return corners+`<div class="sheet-title">${stamp('setup')}<h2>剧场大厅</h2>
-    <div class="tabs" role="tablist" aria-label="剧场大厅">${tabs.map(([key,name,shortcut])=>
+    <div class="tabs" role="tablist" aria-label="剧场大厅">${hallTabs.map(([key,name,shortcut])=>
       `<button id="tab-${key}" role="tab" data-hall="${key}" aria-controls="hall-body"
         title="${name}（${shortcut}）">${icon(key)}${name}</button>`).join('')}</div>${closeButton}</div>
     <div id="hall-body" role="tabpanel"></div>`
 }
 
-export function highlights(current) {
-  // 展示次序与分镜编号分开，新增入口保留原有高光的编号。
-  const groups=[['夜行',[0,1,2,3,4,5,6,7,8]],['白昼',[9,10,27,11,12,13,14,15]],
-    ['票决',[16,17,18,19,20,21]],['席位',[22,23]],['终局',[24,25,26]]]
-  return '<div id="scenes">'+groups.map(([group,indices])=>
-    `<div class="scene-group" data-group="${group}"><strong>${group}</strong>${indices.map(i=>{
-      const [name]=scenes[i]
-      const short=name.replace(' · 3 号与 5 号','').replace('真人点选纠错 · 私屏','私屏纠错')
-      return `<button data-scene="${i}" title="${safe(name)}" class="${current===i?'selected':''}">${icon(sceneMarks[i])}${safe(short)}</button>`
-    }).join('')}</div>`).join('')+'</div>'
-}
 export function validText(d) {
   const {errors,goal}=validate(d)
   return errors.length?errors.join('，'):goal+'　'+d.wolves+' 狼 · '+d.gods.length+' 神 · '+d.villagers+' 民'
@@ -161,7 +146,7 @@ export function setupPanel(d,assigned,perspective='god',online) {
   const options=online?`<div class="row broadcast">
     <strong>${icon('live')}节奏模式</strong><div class="segments">${opt('pace','manual',online.pace==='manual','手动步进')}${opt('pace','auto',online.pace==='auto','自动演播')}</div>
     <strong>${icon('voice')}本地配音</strong><div class="segments">${opt('voice','on',online.voice,'Ming-3.0 语音')}${opt('voice','off',!online.voice,'纯字幕')}</div>
-    <small>仅真实对局生效</small></div>`:''
+    <small>座次与身份独立抽签</small></div>`:''
   return `<div class="setup-body"><div class="ruleset">
       <div class="row"><strong>人数</strong><div class="segments">${ids(8).map(i=>opt('n',i+4,d.n===i+4)).join('')}</div>
       ${stepper('wolves','狼人',d.wolves,4)}${stepper('villagers','平民',d.villagers,6)}</div>
@@ -171,15 +156,14 @@ export function setupPanel(d,assigned,perspective='god',online) {
         <small class="view-hint">${assigned?icon('锁定')+locked:'盲猜观战支持中途点人接管'}</small></div>
       <div id="balance">${balance(d)}</div></div>
       <div class="altars">${GODS.map((x,i)=>opt('gods',x,d.gods.includes(x),watermark(x)+icon(x)+'<b>'+x+'</b><small>'+skills[i]+'</small>')).join('')}</div></div>
-      <div class="cast-title"><strong>${icon('真人')}真人接管</strong><small>点选一席，再点取消 · 未选时全员由模型扮演</small>
+      <div class="cast-title"><strong>${icon('真人')}真人接管</strong>${opt('seat','random',assigned==='random','随机入席')}<small>再点取消 · 未选时全员由模型扮演，模型和声线将在开局时随机排座</small>
         <small>法官 · ${safe(d.judgeVoice || JUDGE_VOICE)}</small></div>
       <div id="cast-list">${d.seats.map(({id,model,voice})=>opt('seat',id,assigned===id,
         `<em class="coin">${id}</em><span>${assigned===id?icon('真人')+'真人接管':safe(model)}</span><small>${safe(voice)}${wave}</small>`)).join('')}</div>
       ${options}
       <div class="row start"><span id="valid" role="status">${validText(d)}</span>
-        ${online?`<button class="secondary" data-do="start" ${disabled}>${icon('debug')}离线演示</button>
-          <button class="submit" data-do="launch" ${disabled}>开启真实 AI 对局 ${icon('next')}</button>`:
-        `<button class="submit" data-do="start" ${disabled}>开启新局 ${icon('next')}</button>`}</div>`
+        ${online?`<button class="submit" data-do="launch" ${disabled}>开启真实 AI 对局 ${icon('next')}</button>`:
+        '<small>请用启动器提供的一次性导演入口开局</small><button data-do="reconnect">重新连接</button>'}</div>`
 }
 
 export function report(f,stream,live=false) {
@@ -209,7 +193,7 @@ export function livePanel() {
     <button class="secondary" data-do="probe">${icon('live')}主动探活</button></div>
     <div id="lamps">正在读取本机状态…</div></section>
     <div class="broadcast-desk"><section><h3>${icon('live')}联机演播台</h3><div id="session"></div></section>
-    <section><h3>${icon('debug')}历史真实录像馆<button data-do="reload">${icon('replay')}刷新</button></h3>
+    <section><h3>${icon('recording')}历史真实录像馆<button data-do="reload">${icon('replay')}刷新</button></h3>
     <div id="archive">正在读取录像…</div></section></div>`
 }
 

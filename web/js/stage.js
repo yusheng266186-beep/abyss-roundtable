@@ -1,4 +1,5 @@
 import {hasLastWords} from './protocol.js'
+import {minimum} from './cues.js'
 
 // 仅摘录已结清的裁判记录，永远不从发言提取出局、票型或身份。
 export function publicTrail(history=[]) {
@@ -62,6 +63,48 @@ export function pages(text) {
   return parts
 }
 
+// 与 DirectorPace 的 displayMs 同步，阅读预算属于整幕，按原文长度分给各页。
+export function readingMs(f) {
+  const text=f.dialogue?f.dialogue.map(d=>d.text).join(''):f.line
+  return Math.max(minimum[f.fx] || 1600,1000*(Math.max(text?.length || 0,f.quote?.length || 0)/6+.6))
+}
+
+// 分句只提供时间锚点。按顺序在原文中定位朗读文字，保留换行、标签与未朗读的标点。
+export function speechScript(f) {
+  const line=f.line || (f.thinking?'等待定案。':'')
+  const split=text=>Array.from(text).length>36 || /[\r\n]/.test(text)?pages(text):[text]
+  if (!f.audio || !f.cues?.length) return split(line).map(text=>({text}))
+  const anchors=[0]
+  let cursor=0
+  for (const [,caption] of f.cues.slice(0,-1)) {
+    for (const char of caption) {
+      if (/\s/.test(char)) continue
+      const next=line.indexOf(char,cursor)
+      if (next<0) continue
+      cursor=next+char.length
+    }
+    if (cursor<=anchors.at(-1) || cursor>=line.length) break
+    anchors.push(cursor)
+  }
+  // 票型播报等旁白可能长于屏幕原文，此时依原文分页并按比例映射媒体时间。
+  if (anchors.length!==f.cues.length) {
+    const pieces=split(line)
+    return pieces.map((text,i)=>{
+      const position=i*f.cues.length/pieces.length
+      return {text,cue:Math.floor(position),fraction:position%1}
+    })
+  }
+  return anchors.flatMap((start,cue)=>{
+    const source=line.slice(start,anchors[cue+1])
+    let offset=0
+    return split(source).map(text=>{
+      const fraction=offset/Math.max(1,source.length)
+      offset+=text.length
+      return {text,cue,fraction}
+    })
+  })
+}
+
 // 舞台坐标以较短的适配轴为准，宽屏向两侧延展，窄屏向上下延展。
 export function viewport(width,height,dpr=1) {
   const unit=Math.min(width/1920,height/1080)
@@ -85,11 +128,11 @@ export const idlePose=id=>({asset:'coat-'+coats[id-1],mirror:0,active:false})
 // 已公告离场的席位先等候应有的遗言，避免空衣在下一幕重新站起。
 function awaitingLast(f,id) {
   if (hasLastWords(f.phase,f.day)) return f.gone?.includes(id)
-  if (f.phase!=='last' && f.phase!=='turn') return false
+  if (!['last','turn','ready'].includes(f.phase)) return false
   const batch=f.history.findLastIndex(h=>h.gone)
   if (!f.history[batch]?.gone.includes(id)) return false
   const death=f.history[batch]
-  const phase=f.ballots.some(b=>b.kind==='vote')?'exile':'dawn'
+  const phase=death.title.endsWith('放逐')?'exile':'dawn'
   return death.day===f.day && !death.shot && hasLastWords(phase,death.day) &&
     !f.history.slice(batch+1).some(h=>h.speaker===id)
 }

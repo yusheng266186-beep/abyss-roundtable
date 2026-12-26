@@ -78,16 +78,22 @@ export function feedback(f,age,xs,width) {
   return {focus,tint,shade:depth*power,shake,flash,shock:impact && d>=0 && d<2.4?d:-1}
 }
 
+// 去掉引文，条件、转述和问句不作为本人表态。保留同一发言中独立的肯定句。
+export function directStatements(text) {
+  return text.replace(/“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|'[^']*'/g,'…').replace(/[ \t　]/g,'')
+    .split(/(?<=[。！？!?；;\n])/)
+    .filter(s=>!/[?？]|如果|假如|假设|要是|倘若|万一|若是|假使|除非|即使|据说|听说|转述|引用|原话|说过|(?:他|她|你|有人|号)(?:刚才|曾经|刚刚)?(?:说|认为|声称|喊|报|表示)|(?:没说|并非|否认|不是说)/.test(s))
+    .map(s=>s.replace(/(?:^|[，,])若.+/,''))
+}
+
 // 仅摘出发言者在原话中直接表态的短语。宁可漏掉含混转述，也不把别人的话记在他名下。
 export function extractStance(text,f={}) {
   if (f.phase && !['speak','last','campaign','focus','pk'].includes(f.phase)) return []
   const claims=new Map()
   const digits='零一二三四五六七八九十'
-  const direct=text.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/g,'…').replace(/[ \t　]/g,'')
-    .replace(/(验了?[^，。,；!?？]{1,4}号)[，,](?:结果)?(?:为|是)?(金水|查杀)/g,'$1$2')
-  for (const sentence of direct.split(/(?<=[。！？!?；;\n])/)) {
-    if (/[?？]|^(如果|假如|假设|要是|倘若|有人说)|(?:他|她|你|号)(?:说|声称|报|喊)[，,:：]/.test(sentence)) continue
-    for (const clause of sentence.split(/[，,。！!；;\n]/)) {
+  for (const sentence of directStatements(text)) {
+    const direct=sentence.replace(/(验了?[^，。,；!?？]{1,4}号)[，,](?:结果)?(?:为|是)?(金水|查杀)/g,'$1$2')
+    for (const clause of direct.split(/[，,。！!；;\n]/)) {
       const phrase=clause.replace(/^(?:所以|但是|但|现在|今天|这轮|昨晚|昨夜|首夜|刚才)/,'')
       const role=phrase.match(/^(?:我(?:才|就)?(?:是|跳|认|来跳)|跳)(预言家|女巫|猎人|守卫|平民|狼人)$/)
       if (role || /^预言家(?:在这里|在这)?$/.test(phrase)) claims.set('跳','跳'+(role?.[1] || '预言家'))
