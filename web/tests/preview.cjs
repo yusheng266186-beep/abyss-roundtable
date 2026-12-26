@@ -94,12 +94,14 @@ withPage(async page=>{
     gl.clear=function(mask) {
       window.drawn=[]
       window.sprites=[]
+      window.spirit=null
       window.frameFilm=[]
       return clear.call(this,mask)
     }
     gl.drawArrays=function(...args) {
       const name=names.get(bound)
       if (name) window.drawn.push(name)
+      if (/^(wolf|seer|witch|guard|hunter|villager)$/.test(name)) window.spirit={name,...state}
       if (/^(pose-|coat-|empty)/.test(name)) {
         if (name.startsWith('pose-') && state.alpha>.99) window.seenPoses.add(name)
         window.sprites.push({name,...state})
@@ -263,12 +265,15 @@ withPage(async page=>{
         const p=box.querySelector('.caption:not(.past) p')
         if (!p) continue
         const lower=box.id==='below',double=p.innerText.includes('\n')
-        const limit=double?(lower?(box.querySelector('small')?58:66):88):(lower?92:138)
-        if (size(p)>limit+.05 || rect(p).width>(lower?860:960)*unit+1 || rect(p).left<0 ||
-            rect(p).right>innerWidth || p.scrollWidth>p.clientWidth+1) errors.push([box.id,size(p),p.innerText])
+        const limit=double?(lower?(box.querySelector('small')?58:66):92):(lower?92:138)
+        const glyphs=document.createRange()
+        glyphs.selectNodeContents(p)
+        const bounds=glyphs.getBoundingClientRect()
+        if (size(p)>limit+.05 || (!lower && size(p)<91.95) || bounds.width>(lower?860:960)*unit+1 ||
+            bounds.left<0 || bounds.right>innerWidth) errors.push([box.id,size(p),p.innerText])
         if (lower && (rect(box).bottom>rect($('#bar')).top ||
             seats.some(s=>rect(s.querySelector('.plate')).bottom>rect(box).top))) errors.push('心声与名牌或底栏')
-        if (!lower && Array.from(p.parentNode.dataset.text).length>28) errors.push('单幕超过 28 字')
+        if (!lower && Array.from(p.parentNode.dataset.text).length>36) errors.push('大字短句超过 36 字')
       }
       for (const s of seats) {
         const b=rect(s.querySelector('b'))
@@ -280,14 +285,175 @@ withPage(async page=>{
         const boxes=nodes.map(rect)
         if (boxes.some((r,i)=>r.left<0 || r.right>innerWidth || (i && r.left<boxes[i-1].right))) errors.push(selector)
       }
-      const replay=$('#surface .caption:not(.past) [data-do=replay]')
-      if (rect(replay).height<48*unit-.1 || rect(replay).left<rect($('#parts')).right) errors.push('重放热区')
+      const replay=$('#surface > :not(.past) [data-do=replay]')
+      if (rect(replay).height<48*unit-.1 || (rect(replay).top<rect($('#parts')).bottom && rect(replay).bottom>rect($('#parts')).top && rect(replay).left<rect($('#parts')).right)) errors.push('重放热区')
       return errors
     })
     assert.deepEqual(issues,[],JSON.stringify(issues))
   }
   async function brightPanel(selector) {
     assert.equal(await el(selector).evaluate(n=>getComputedStyle(n).backgroundColor),'rgba(2, 20, 31, 0.96)')
+  }
+  async function previewLong() {
+    const index=scenes.findIndex(([name])=>name.includes('长篇深度推理'))
+    const f=highlight(index).frame
+    const {pages}=await import('../js/stage.js')
+    const parts=pages(f.line)
+    const active='.lines [aria-current=true]'
+    assert.ok(f.line.length>=250 && f.observer.quote.length>=200 && parts.length>5)
+    const waitMotion=()=>page.evaluate(async()=>{
+      const nodes=document.querySelectorAll('#surface,#surface *,#below,#below *')
+      const moving=[...nodes].flatMap(n=>n.getAnimations()).filter(a=>a.effect.getTiming().iterations!==Infinity)
+      await Promise.allSettled(moving.map(a=>a.finished))
+    })
+    async function fit() {
+      await waitMotion()
+      const issues=await page.evaluate(()=>{
+        const $=s=>document.querySelector(s),rect=s=>$(s).getBoundingClientRect()
+        const rem=parseFloat(getComputedStyle(document.documentElement).fontSize)
+        const size=s=>parseFloat(getComputedStyle($(s)).fontSize)/rem
+        const errors=[],sky=rect('#surface'),water=rect('#below'),unit=rem/100
+        const seatTop=Math.min(...[...document.querySelectorAll('.seat b')].map(n=>n.getBoundingClientRect().top))
+        const headTop=Math.min(...window.sprites.map(s=>(552-s.bounds[3])*unit))
+        if (sky.bottom>Math.min(seatTop,headTop)) errors.push('席号或人物')
+        if (sky.right>innerWidth || sky.top<0 || sky.left<0) errors.push('画幅')
+        if (!$('#surface.expanded')) {
+          const current='.lines [aria-current=true]'
+          if (size(current)<.4199 || size(current)>.501) errors.push('焦点字号 '+size(current))
+          if (rect('.context').right>sky.left || rect('#script').right>sky.left) errors.push('左上标题')
+          for (const n of document.querySelectorAll('.lines button:not([inert]) span')) {
+            const r=n.getBoundingClientRect()
+            if (r.right>sky.right+1 || r.left<sky.left) errors.push(n.textContent)
+          }
+        } else if (size('.transcript')<.32) errors.push('全文字号')
+        for (const n of document.querySelectorAll('.mind,.transcript,.speech-roll header,#below header'))
+          if (n.scrollWidth>n.clientWidth+1) errors.push('横向溢出 '+n.className)
+        if (size('.mind')<.28 || size('.mind')>.341) errors.push('心声字号')
+        const {bounds:[x,,w],mirror,core}=window.spirit
+        const center=(x+w*(mirror?1-core[0]:core[0]))*unit
+        if (center>innerWidth/2?water.right>center-145*unit:water.left<center+145*unit) errors.push('身份倒影')
+        if (water.top<innerHeight*.51111 || water.bottom>rect('#bar').top) errors.push('水天线或底栏')
+        if ($('#dock:not([hidden])') && water.bottom>rect('#dock').top) errors.push('停靠时间条')
+        return errors
+      })
+      assert.deepEqual(issues,[])
+    }
+    for (const [width,height] of [[1280,720],[1920,1080],[3840,2160]]) {
+      await page.setViewportSize({width,height})
+      await page.goto(base)
+      await el('.seat.speaking').waitFor()
+      await page.keyboard.press('Tab')
+      await click('[data-group=白昼] [data-scene="'+index+'"]')
+      await page.waitForFunction(()=>window.spirit?.name==='wolf' && window.spirit.alpha>.99 && document.querySelector('.mind'))
+      assert.equal(await el('.mind').textContent(),f.observer.quote)
+      assert.deepEqual(await el('.claims em').allTextContents(),['保 9号','踩 7号','归票 1号'])
+      assert.equal(await el('.transcript').textContent(),f.line)
+      assert.equal(await el('#parts [data-part]').count(),0)
+      await fit()
+      await click('.lines [data-part="1"]')
+      assert.equal(await el(active).textContent(),parts[1])
+      await click('#parts [data-step="1"]')
+      assert.equal(await txt('#parts output'),'3 / '+parts.length+' 句')
+      await click('#parts [data-step="-1"]')
+      assert.deepEqual(await el('.lines button:not([inert])').allTextContents(),parts.slice(0,3))
+      await el('#parts input').fill(String(1+parts.findIndex(t=>t.length===Math.max(...parts.map(p=>p.length)))))
+      await fit()
+      await el('.mind').hover()
+      await page.mouse.wheel(0,800)
+      await page.waitForFunction(()=>document.querySelector('.mind').scrollTop>0)
+      await control('settings')
+      await click('#popover [data-speed="2"]')
+      await click('#popover [data-do=pin]')
+      await page.keyboard.press('Escape')
+      await control('auto')
+      await el('#parts input').fill(String(parts.length))
+      await click('[data-do=transcript]')
+      await fit()
+      assert.equal(await el('.transcript [aria-current=true]').textContent(),parts.at(-1))
+      assert.ok(await el('.transcript').evaluate(n=>n.scrollTop>0 && n.scrollHeight>n.clientHeight))
+      assert.ok(await el('#bar [data-do=auto]').isDisabled())
+      await el('.transcript').hover()
+      await page.mouse.wheel(0,-2000)
+      await page.waitForFunction(()=>document.querySelector('.transcript').scrollTop===0)
+      await click('.transcript [data-part="0"]')
+      assert.equal(await el('.transcript [aria-current=true]').textContent(),parts[0])
+      await page.keyboard.press('e')
+      assert.ok(await el('#bar .playing').count())
+      await waitMotion()
+      await page.keyboard.press('e')
+      await click('[data-do=thought]')
+      await fit()
+      await click('[data-do=transcript]')
+      assert.ok(await el('#bar [data-do=auto]').isDisabled())
+      await waitMotion()
+      await el('#parts input').fill(String(parts.length))
+      // 等到超过最后一段在二倍速下的阅读时间，确保只有收卷才会进入下一幕。
+      await page.waitForTimeout(3400)
+      assert.equal(await el(active).textContent(),parts.at(-1))
+      assert.equal(await el('.mind').textContent(),f.observer.quote)
+      await click('[data-do=thought]')
+      assert.equal(await el('#bar .playing').count(),1)
+      await el('.speaking[data-id="7"]').waitFor()
+      await control('auto')
+      await scene(index)
+      await page.keyboard.press('e')
+      await click('[data-do=thought]')
+      await page.keyboard.press('g')
+      assert.equal(await el('#below').innerHTML(),'')
+      assert.equal(await el('.mind,.fold,[data-do=thought]').count(),0)
+      assert.ok(!(await el('#stage').innerHTML()).includes(f.observer.quote))
+      await hidden()
+      check()
+      console.log('通过  '+width+'×'+height+' 公开 '+f.line.length+' 字、心声 '+f.observer.quote.length+' 字，三句提词、立场、全文与全思、暂停续播、倒影和席位避让，控制台错误 0，页面异常 0')
+    }
+    await page.setViewportSize({width:1920,height:1080})
+    await page.goto(base)
+    await el('.seat.speaking').waitFor()
+    const original=highlight(18).frame
+    await page.keyboard.press('e')
+    assert.equal(await el('.transcript').textContent(),original.line)
+    await waitMotion()
+    await click('.transcript [data-part="1"]')
+    await page.waitForFunction(()=>!document.querySelector('#voice').paused)
+    assert.ok(await el('#voice').evaluate(v=>v.currentTime>=2 && v.currentTime<4.2))
+    await page.keyboard.press('e')
+    await page.waitForFunction(()=>document.querySelector('.lines [aria-current=true]').dataset.part==='2')
+    await click('[data-do=transcript]')
+    const position=await el('#voice').evaluate(v=>v.currentTime)
+    await waitMotion()
+    assert.ok(await el('#voice').evaluate((v,t)=>v.paused && v.currentTime===t,position))
+    await page.keyboard.press('e')
+    await page.waitForFunction(t=>document.querySelector('#voice').currentTime>t,position)
+    assert.equal(await el(active).textContent(),original.cues[2][1])
+    console.log('通过  原声静帧、全文回听、媒体时钟同步与原位续播')
+    // 在靠近画面中线的席位替换长文，实测不同身份图的视觉中心。
+    const center=new Director().frames.find(item=>item.phase==='speak' && item.speaker===4)
+    for (const [n,q,role] of [[36,28,'女巫'],[37,29,'预言家'],[280,350,'猎人'],[280,350,'女巫']]) {
+      const observer={...center.observer,quote:'湖'.repeat(q),identities:{...center.observer.identities,4:role}}
+      streams['/game/edge']={...center,observer,line:'湖'.repeat(n)}
+      await page.goto(base+'?stream=/game/edge')
+      await el('.seat.speaking').waitFor()
+      await page.keyboard.press('g')
+      await page.waitForFunction(()=>window.spirit?.alpha>.99)
+      assert.equal(await el('.lines').count(),Number(n>36))
+      assert.equal(await el('.mind').count(),Number(q>28))
+      if (n===36) await readingFits()
+      else await fit()
+    }
+    console.log('通过  大字与折卷篇幅边界、350 字心声、星瞳与鹰枪和双瓶避让')
+    // 错发导演字段也不能让共屏或私屏装入密思节点。
+    streams['/game/long']={...f,human:2,seat:{id:2,role:'平民',records:[],rights:'在场'}}
+    await page.goto(base+'?stream=/game/long')
+    await el(active).waitFor()
+    for (const label of ['共屏','本席私屏']) {
+      assert.ok((await txt('#bar [data-do=view]')).includes(label))
+      assert.equal(await el('#below').innerHTML(),'')
+      assert.ok(!(await el('#stage').innerHTML()).includes(f.observer.quote))
+      assert.equal(await el('.transcript').textContent(),f.line)
+      await page.keyboard.press('g')
+    }
+    check()
+    console.log('通过  盲猜、真人共屏、真人私屏无密思节点及心声原文')
   }
   async function previewBoard() {
     for (const [width,height] of [[1280,720],[1920,1080],[3840,2160]]) {
@@ -310,9 +476,9 @@ withPage(async page=>{
       assert.deepEqual(sizes,[74,50,138,92,28])
       await click('#surface [data-do=replay]')
       await page.waitForFunction(()=>!document.querySelector('#voice').paused)
-      await click('#parts [data-part="1"]')
+      await click('#parts [data-step="1"]')
       await readingFits()
-      await click('#surface .caption:not(.past) [data-do=replay]')
+      await click('#surface > :not(.past) [data-do=replay]')
       await page.waitForFunction(()=>!document.querySelector('#voice').paused && document.querySelector('#voice').currentTime<1.5)
       await scene(16)
       await verifyThinking()
@@ -339,7 +505,13 @@ withPage(async page=>{
       await readingFits()
       assert.equal(await el('.wolf-lines [data-icon=狼人]').count(),4)
       assert.deepEqual(await el('.wolf-lines b').allTextContents(),['3','7','8','11'])
-      assert.ok(await el('.wolf-lines').evaluate(n=>n.scrollHeight<=n.clientHeight+1))
+      assert.deepEqual(await el('.wolf-lines span').allTextContents(),full.frames.find(f=>f.observer.fx==='plot').observer.dialogue.map(l=>l.text))
+      assert.ok(await el('.wolf-lines').evaluate(n=>{
+        const size=parseFloat(getComputedStyle(n).fontSize)/parseFloat(getComputedStyle(document.documentElement).fontSize)
+        n.scrollTop=n.scrollHeight
+        return size>=.27 && size<=.31 && n.scrollTop>0 && n.scrollWidth<=n.clientWidth+1 &&
+          n.getBoundingClientRect().bottom<=document.querySelector('#bar').getBoundingClientRect().top
+      }))
       assert.equal(voices.length,count)
       await page.keyboard.press('d')
       await seek(full.frames.find(f=>f.phase==='dawn'))
@@ -427,7 +599,7 @@ withPage(async page=>{
       for (let index=0;index<count;index++) {
         await click('#parts [data-part="'+index+'"]')
         await readingFits()
-        text+=await el('#surface .caption:not(.past)').getAttribute('data-text')
+        text+=await el('#surface .lines [aria-current=true]').textContent()
       }
       assert.equal(text,speech.line)
       await checkBar()
@@ -531,7 +703,7 @@ withPage(async page=>{
       assert.equal(await el('#cast-list .coin').count(),12)
       await control('scenes')
       await panelFits('#sheet.scenes')
-      assert.equal(await el('#scenes [data-group] .etch').count(),27)
+      assert.equal(await el('#scenes [data-group] .etch').count(),scenes.length)
       await click('[data-scene="23"]')
       await control('log')
       await panelFits('#sheet.log')
@@ -711,7 +883,7 @@ withPage(async page=>{
       await el('#sheet').waitFor({state:'hidden'})
       assert.equal(voices.length,count)
       if (phase==='dawn') await page.keyboard.press('r')
-      else await click('#surface .caption:not(.past) [data-do=replay]')
+      else await click('#surface > :not(.past) [data-do=replay]')
       await verify(key)
     }
     assert.deepEqual([...heard].sort(),files.map(f=>f.file).sort())
@@ -736,6 +908,7 @@ withPage(async page=>{
     check()
     console.log('通过  同源推演快照空台词等待，控制台错误 0，页面异常 0')
   }
+  if (process.argv.includes('--long')) return previewLong()
   if (process.argv.includes('--voice')) return previewVoices()
   if (process.argv.includes('--board')) return previewBoard()
   if (process.argv.includes('--views')) return previewViews()
@@ -967,7 +1140,11 @@ withPage(async page=>{
     6:['astrolabe','check-crimson'],7:['elixir'],8:['venom'],13:['emblem'],14:['emblem'],
     15:['emblem','emblem-shatter'],21:['muzzle']
   }
-  for (let i=0;i<scenes.length;i++) {
+  // 按大厅中显示的顺序验证，最后由和局终幕直接重开。
+  await control('scenes')
+  const order=await el('#scenes [data-scene]').evaluateAll(nodes=>nodes.map(n=>Number(n.dataset.scene)))
+  assert.equal(new Set(order).size,scenes.length)
+  for (const i of order) {
     await scene(i)
     const f=highlight(i).frame
     assert.equal(await effect(),f.observer?.fx || f.fx || f.phase,scenes[i][0])
@@ -1000,7 +1177,7 @@ withPage(async page=>{
     const art={1:'wolf',2:'wolf',3:'guard',4:'witch',5:'seer',6:'seer',7:'witch',8:'witch',10:'witch',21:'hunter'}[i]
     if (art) assert.equal((await layers()).at(-1),art,scenes[i][0])
     if (i===1 || i===2) assert.deepEqual(await layers(),['wolf','wolf'])
-    if (i!==22 && i<24) await geometry()
+    if (i!==22 && !f.result) await geometry()
     if (i===3 || i===23) {
       const coats=await page.evaluate(()=>window.drawn.filter(n=>n.startsWith('coat-')))
       assert.equal(new Set(coats).size,i===3?7:8)
@@ -1079,7 +1256,7 @@ withPage(async page=>{
       assert.match(await txt('#sheet h2'),/12 号/)
       await control('close')
     }
-    if (i>=24) {
+    if (f.result) {
       assert.equal(await el('.role').count(),f.config.n)
       assert.match(await el('#report').textContent(),/逐夜行动与实际死因/)
       assert.equal(await txt('.declaration h2'),f.result)
@@ -1193,7 +1370,7 @@ withPage(async page=>{
       const long=new Director(mode).frames.find(f=>f.phase==='speak' && f.line.length>38)
       await el('#sheet .track input').fill(String(long.seq))
       await page.keyboard.press('Escape')
-      const line=()=>el('#surface .caption:not(.past)').getAttribute('data-text')
+      const line=()=>el('#surface .lines [aria-current=true]').textContent()
       const first=await line()
       await click('#parts [data-part="1"]')
       assert.notEqual(await line(),first)
@@ -1268,6 +1445,7 @@ withPage(async page=>{
   console.log('通过  模拟剧场直开、八局首夜与终局、拖动和节点、停靠与三档倍速、六身份试映、隔离审计')
   console.log('通过  强光白板、双轨静音、分句回听、底栏单行、抽屉进退与快速连切、五至十二席重排')
   await previewBoard()
+  await previewLong()
   await previewViews()
   await previewPanels()
   await page.goto(base+'?stream=/game/events&debug=1')

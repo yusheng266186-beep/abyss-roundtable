@@ -1196,6 +1196,11 @@ export async function mountLake(canvas,mist,level) {
     if (!on) paint(performance.now(),0)
   }
   return {update,changeRate,get age(){return ageAt(performance.now())},toggleReflections,hover(id){ui.hover=id;ui.since=v.time},select(id){ui.selected=id},
+    // 将当前倒影的关键部位还原到 1920 宽的舞台坐标，供水下文字避让。
+    get reflectionX(){
+      const layer=spirits.find(l=>l.id===prev.reflectionSeat)
+      if (layer) return projectX(v,layer.x+layer.w*(layer.mirror?1-layer.core[0]:layer.core[0]))*1920/v.w
+    },
     warn(id){ui.invalid=id;ui.warningAt=v.time},
     cue(index,text,duration){
       ui.cue=index

@@ -7,7 +7,7 @@ import {simulations,story,annotate} from '../js/sim-scenarios.js'
 import {timeline,audit} from '../js/debug-studio.js'
 import {readFileSync,readdirSync} from 'node:fs'
 import {pages,poseFor,cameraGoal,layout,viewport,spriteBounds,publicTrail} from '../js/stage.js'
-import {minimum,beat,cadence,feedback,judgeClip} from '../js/cues.js'
+import {minimum,beat,cadence,feedback,judgeClip,extractStance,thoughtTags} from '../js/cues.js'
 import {reflections,animateSpirit,cinematicLayers} from '../js/salt-lake-gl.js'
 import {paintLake} from '../js/lake-fx.js'
 import {soundStage,seatPan,flipTime} from '../js/sfx.js'
@@ -246,7 +246,7 @@ test('所有高光均来自裁判，奶穿、余药、查杀和改票都有结�
   const b=frames.find(f=>f.kind==='revote').ballots.at(-1)
   assert.deepEqual(b.changes,[{id:2,target:3,weight:1}])
   assert.deepEqual(frames.filter(f=>f.result).map(f=>f.result),['好人胜','狼人胜','和局'])
-  assert.equal(frames.at(-1).quiet,2)
+  assert.equal(frames.find(f=>f.result==='和局').quiet,2)
 })
 
 test('真人私屏只继承本人资料，共屏与暗投不透露目标、纠错、余药和提交状态',()=>{
@@ -293,7 +293,7 @@ test('同批奶穿或中毒的猎人均无枪，复盘包含实际死因，遗�
     assert.equal(frames[index+1].phase,'last')
     assert.match(frames.at(-1).recap[0],action==='救'?/奶穿死/:/毒死/)
     assert.equal(frames.at(-1).day,3)
-    assert.equal(frames.at(-1).quiet,2)
+    assert.equal(frames.find(f=>f.result==='和局').quiet,2)
   }
 })
 
@@ -1288,5 +1288,68 @@ test('公开脉络按公告标退场，不采信伪造发言，终局粒子无�
       assert.ok([0,3].includes(data[j+6]))
       if (data[j+6]===3) assert.ok(i!==25 && data[j+10]>=data[j+8])
     }
+  }
+})
+
+test('立场只摘录当轮口述，排除引述、否认、假设和暗投，不读取导演及裁判数据',()=>{
+  const f={phase:'speak',config:preset(12),speaker:8,observer:{role:'狼人',quote:'我跳女巫，归票9号。'},
+    identities:{8:'狼人'},history:[{line:'我跳猎人。'}],links:[{from:8,to:2}],ballots:[{target:4}]}
+  assert.deepEqual(extractStance('我跳预言家，昨夜3号查杀。我保2号，踩七号，今天归票3号。',f),
+    ['跳预言家','查杀 3号','归票 3号'])
+  assert.deepEqual(extractStance('我昨晚验了5号，结果是金水。',f),['金水 5号'])
+  assert.deepEqual(extractStance('我是女巫。我保十一号，踩12号。',f),['跳女巫','保 11号','踩 12号'])
+  assert.deepEqual(extractStance('5号金水。我保2号，保2号。归票4号。归票6号。',f),['金水 5号','保 2号','归票 6号'])
+  assert.deepEqual(extractStance('他喊“我跳女巫，查杀5号”。我不保2号。你踩3号？如果我跳预言家，归票6号。',f),[])
+  for (const text of ['我想再听一轮。','他说，3号查杀。','保13号。踩0号。','不是我跳预言家。']) assert.deepEqual(extractStance(text,f),[])
+  for (const phase of ['waiting','night','turn','reveal','end'])
+    assert.deepEqual(extractStance('我是预言家，查杀3号。',{...f,phase}),[])
+})
+
+test('长篇原文逐字回拼，导演折卷、思绪标签及密谋在三种非透视投影中均无残留',()=>{
+  const long=highlight(scenes.findIndex(([name])=>name.includes('长篇深度推理'))).frame
+  assert.ok(long.line.length>=250 && long.observer.quote.length>=200)
+  assert.deepEqual(extractStance(long.line,long),['保 9号','踩 7号','归票 1号'])
+  for (const line of [long.line,long.observer.quote,'🌙十二号说：“保 5号！”\n第二段 GPT 和 Claude。\t'.repeat(14),
+    '逐席核票'.repeat(100),'A'.repeat(350)+'。这些话也不能少。']) {
+    const list=pages(line)
+    assert.equal(list.join(''),line)
+    assert.ok(list.every(part=>part && Array.from(part).length<=28))
+  }
+  assert.deepEqual(thoughtTags({quote:'怕倒钩，先看票型。'}),['防倒钩','盘票型'])
+  const plot=new Director('full').frames.find(f=>f.observer.dialogue)
+  for (const f of [long,plot]) {
+    const directed=project(f,true)
+    assert.equal(directed.quote,f.observer.quote)
+    if (f===long) assert.deepEqual(thoughtTags(directed),long.observer.tags)
+    else assert.deepEqual(directed.dialogue,f.observer.dialogue)
+    const h={...f,human:2,seat:{id:2,role:'平民',records:[]}}
+    for (const v of [project(f),project(h,true),project(h,true,true),project(f,true,true)]) {
+      assert.equal(v.reflectionRole,null)
+      for (const key of ['quote','tags','thoughts','dialogue','detail','identities']) assert.ok(!(key in v))
+      for (const secret of [f.observer.quote,...f.observer.tags || [],...f.observer.dialogue?.map(l=>l.text) || []])
+        assert.ok(!JSON.stringify(v).includes(secret))
+      assert.equal(v.line,f===long?long.line:'天黑了。')
+    }
+  }
+})
+
+test('经典三段原声独立于长篇台词，七、九、十二人局双轨推理与每狼两轮密谋篇幅',()=>{
+  const clips=new Director().frames.filter(f=>f.audio)
+  assert.deepEqual(clips.map(f=>[f.speaker,f.phase,f.audio,f.cues.map(c=>c[0])]),[
+    [4,'speak','assets/audio/demo-lingkai.wav',[0,2.1,5.1,7.1,10.2]],
+    [5,'speak','assets/audio/demo-lingxiaorou.wav',[0,3.3,6.4]],
+    [3,'pk','assets/audio/demo-wolf-sly.wav',[0,2,4.2,6.5,8.2,10.9]]])
+  for (const f of clips) assert.equal((f.still || '')+f.cues.map(c=>c[1]).join(''),f.line)
+  for (const mode of ['classic','extra','full']) {
+    const {frames}=new Director(mode)
+    const speeches=frames.filter(f=>f.speaker && !f.audio && (mode==='classic' || f.line.length>=130))
+    assert.ok(speeches.length>=4)
+    for (const {line,observer} of speeches) assert.ok(line.length>=130 && observer.quote.length>=100)
+    for (const {observer} of frames) for (const {text} of observer.dialogue || [])
+      assert.ok(text.length>=50 && text.length<=90,text)
+  }
+  for (const n of [5,7,9,12]) {
+    for (const f of new Director('custom',{...preset(n),sheriff:true,focus:true}).frames)
+      if (f.speaker) assert.ok(f.line.length>=60 && f.line.length<=130,f.line)
   }
 })

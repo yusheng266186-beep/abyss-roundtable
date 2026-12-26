@@ -77,3 +77,37 @@ export function feedback(f,age,xs,width) {
   const shake=punch?[punch*Math.cos(d*97),-punch*.69*Math.cos(d*133)]:[0,0]
   return {focus,tint,shade:depth*power,shake,flash,shock:impact && d>=0 && d<2.4?d:-1}
 }
+
+// 仅摘出发言者在原话中直接表态的短语。宁可漏掉含混转述，也不把别人的话记在他名下。
+export function extractStance(text,f={}) {
+  if (f.phase && !['speak','last','campaign','focus','pk'].includes(f.phase)) return []
+  const claims=new Map()
+  const digits='零一二三四五六七八九十'
+  const direct=text.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/g,'…').replace(/[ \t　]/g,'')
+    .replace(/(验了?[^，。,；!?？]{1,4}号)[，,](?:结果)?(?:为|是)?(金水|查杀)/g,'$1$2')
+  for (const sentence of direct.split(/(?<=[。！？!?；;\n])/)) {
+    if (/[?？]|^(如果|假如|假设|要是|倘若|有人说)|(?:他|她|你|号)(?:说|声称|报|喊)[，,:：]/.test(sentence)) continue
+    for (const clause of sentence.split(/[，,。！!；;\n]/)) {
+      const phrase=clause.replace(/^(?:所以|但是|但|现在|今天|这轮|昨晚|昨夜|首夜|刚才)/,'')
+      const role=phrase.match(/^(?:我(?:才|就)?(?:是|跳|认|来跳)|跳)(预言家|女巫|猎人|守卫|平民|狼人)$/)
+      if (role || /^预言家(?:在这里|在这)?$/.test(phrase)) claims.set('跳','跳'+(role?.[1] || '预言家'))
+      const hit=phrase.match(/^(?:我)?(?:今天|昨晚|昨夜|首夜|这轮|暂时|先|要|来)?(?:(归票|保|踩|金水|查杀)(?:给|是)?|(?:验了?|查了?|给|报)?)(\d{1,2}|十一|十二|[一二三四五六七八九十])号(?:是|发|一张)?(金水|查杀)?$/)
+      if (!hit) continue
+      const [,prefix,num,result]=hit
+      const id=/^\d/.test(num)?Number(num):num.length===2?10+digits.indexOf(num[1]):digits.indexOf(num)
+      const key=result || prefix
+      if (key && id>0 && id<=(f.config?.n ?? 12)) claims.set(key,key+' '+id+'号')
+    }
+  }
+  const keys=['跳','查杀','金水','保','踩'].filter(k=>claims.has(k))
+  const labels=keys.slice(0,claims.has('归票')?2:3).map(k=>claims.get(k))
+  if (claims.has('归票')) labels.push(claims.get('归票'))
+  return labels
+}
+
+export function thoughtTags({tags,quote}) {
+  if (tags?.length) return tags.slice(0,2)
+  return [['防倒钩',/倒钩|切割/],['藏银水',/银水|解药/],['拟刀口',/刀口|落刀|自刀/],
+    ['盘票型',/票|警徽/],['排狼坑',/队友|狼坑|狼队/],['追验人',/验|金水|查杀/]]
+    .filter(([,pattern])=>pattern.test(quote)).slice(0,2).map(([tag])=>tag)
+}

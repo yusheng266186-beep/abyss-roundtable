@@ -76,12 +76,14 @@ function strategy(kind,id,s,options,role) {
     const aim=rank(other,x=>value(x)*20+(x*5+day*3)%13)
     if (kind==='knife') return pick(aim)
     const threat=badge===aim?'多出的半票太危险。':trust.has(aim)?'再让他报一次验人就晚了。':'先留会互相怀疑的那几位。'
-    if (pack.length===1) return say(s.round===1?aim+'号得走。'+threat:'刀'+aim+'号。天亮我就追问谁在等平票。')
-    const place=pack.indexOf(id)
-    return say(s.round===1?['我提'+aim+'号。'+threat,'刀'+aim+'号可以。我去踩你，别急着反驳。',
-      '谁被点了谁自己辩，别给人抓到两张同票。','我去问验人顺序。你们听谁急着改口。'][place]:
-      ['就定'+aim+'号。天亮我先把水搅浑。','白天我跟着查杀走，留个人能说上话。',
-        '要是平安夜，谁都别抢着报刀口。','我站得远些，留着复票再动。'][place])
+    const cover=s.config.gods.includes('守卫')?'绕开最容易被守的那张牌。':
+      s.config.gods.includes('女巫')?'先把可能的解药算进去。':'今晚刀口别跟着白天的怀疑走。'
+    const tasks=['明天先听谁敢认领这轮信息，再看要不要抢跳，把最容易拉到的票留下。',
+      '天亮我做倒钩，先把同伴发言里的问题挑一个出来问，别急着回头帮我说话。',
+      '我在后面盯着谁要保人，等他们把票分开再找机会把其中一边的理由坐实。',
+      '我只盘票数，不替被点的人解围，把意见相同的几张好人牌尽量拉到对面。']
+    const job=tasks[pack.indexOf(id)]
+    return say((s.round===1?'我提'+aim+'号。'+threat+cover:'我定刀'+aim+'号。'+cover+'天亮前先记清昨晚各自提过的理由。')+job)
   }
   if (kind==='check') {
     const fresh=targets.filter(x=>!checks.some(c=>c.target===x))
@@ -103,27 +105,27 @@ function strategy(kind,id,s,options,role) {
   const check=checks.at(-1)
   const report=check?'预言家，'+check.target+'号'+check.result+'。':''
   const choose=list=>list[(id+day)%list.length]
-  if (kind==='campaign') return say(check?report+'给我警徽，明早再对一轮。':pack.length?
-    '我来拿徽。谁要报验人，先把今晚的打算说清楚。':
-    s.order[0]===id?'我先上警试试，听听有几个人敢跟我争。':'我想听一句，拿到徽以后，你最怕谁弃票？')
+  if (kind==='campaign') return say(check?report+'警徽多出的半票可以留到分票时用。请各位先把今天想听的人点出来，明早我交第二份结果，大家拿今天的票来核对。':pack.length?
+    '我来拿徽。谁要报验人，先把今晚的打算说清楚。现在报结果容易，难的是解释为什么验他。我会先听反对我的人，避免把投给我的票直接当好人。':
+    '我上警想问一句，拿到徽以后，你最怕谁弃票？警徽能多半票，我更关心你愿不愿意提前说清票给谁，明天所有人都能从票箱里翻出答案。')
   const box=history.findLast(h=>h.ballot && h.ballot.kind!=='elect')
   const votes=box?.ballot.votes || []
   const accuser=votes.find(v=>v.target===id)?.id
   if (kind==='last') {
-    if (check) return say(report+'我没机会再验一次了，别记错这一条。')
-    if (accuser) return say('从'+accuser+'号那一票往回看，谁在帮他凑票？')
-    return say(role==='猎人'?'先听完遗言。真能开枪，我会自己选。':'别忙着猜我的身份。谁先认定我有身份，问他理由。')
+    const clue=check?report+'我没机会再验一次了。':accuser?'请从'+accuser+'号那一票往回看，谁在帮他凑票？':
+      role==='猎人'?'先听完遗言。真能开枪，我会自己选。':'别忙着猜我的身份。谁先认定我有身份，问他理由。'
+    return say(clue+'我走以后先按发言顺序复盘，最早提出怀疑的人未必最危险。记下最后才跟着站队的那一位，明天让他讲清换个目标会有什么不同。')
   }
   if (kind==='pk') {
     const mine=votes.find(v=>v.id===id).target
-    return say((mine?'我投的是'+mine+'号。':'我弃票了。')+choose([
-      '请问'+accuser+'号，你凭哪句话投我？','把我推走，谁能从这堆同票里藏起来？','复票前看清楚，谁一直没说自己信谁。']))
+    return say((mine?'我投的是'+mine+'号。':'我弃票了。')+'请问'+accuser+'号，你凭哪句话投我？请台下把每个人说要投谁和实际的票对一遍。今天台上都不能再投，刚才没表明态度的人更应该给出自己的判断。')
   }
-  if (kind==='focus') return say(choose(['你敢把最信和最疑的两个人一起说出来吗？',
-    '咱俩互邀，至少有一件事想得一样。你先想问我什么？','你说服我还不够。明天翻出票来，你希望谁跟你同票？']))
-  if (check?.result==='查杀' && suspect===check.target) return say(report+'今天归票'+suspect+'号。谁要保他，请现在说。')
+  if (kind==='focus') return say(report+choose(['你敢把最信和最疑的两个人一起说出来吗？',
+    '咱俩互邀，至少有一件事想得一样。你先想问我什么？','明天翻出票来，你希望谁跟你同票？'])+
+    '我现在最怀疑'+suspect+'号。如果他今天一票都没吃到，你会先查站出来保他的人，还是先查说过要投他又改了口的人？')
+  if (check?.result==='查杀' && suspect===check.target) return say(report+'今天归票'+suspect+'号。谁要保他，请现在说。别等揭票以后才说是听错了，明天我要从今天和他互相认好的几个人里再验一张，把这条线查到底。')
   if (pack[0]===id && day===1 && s.config.gods.includes('预言家'))
-    return say('我才是预言家，'+suspect+'号查杀。听谁急着救他。')
+    return say('我才是预言家，'+suspect+'号查杀。请记住今天第一个替他开脱的人。要是后面还有人跟我对跳，让他交代清楚为什么挑那个位置验。今天归票'+suspect+'号，明天拿票型核对。')
   const vote=votes.find(v=>v.id===suspect)
   const why=changed.has(suspect)?'复票改了主意，哪句话说动了你？':
     vote?.target?'第'+box.day+'天投了'+vote.target+'号，今天还认那票吗？':
@@ -131,7 +133,9 @@ function strategy(kind,id,s,options,role) {
       choose(['有人报你查杀，你准备拍什么身份？','谁敢拿一张好人牌来保你？','如果查杀是假的，谁最想让它坐实？']):
       choose(['要是只剩最后一票，你敢投谁？','你最怕谁跳出来报验人？','先挑个人保，明天我找你对账。','谁改口会让你跟着改票？'])
   const lead=id===badge?'我手里多半票，先问':role==='女巫'?'我先不交底，想问':pack.length?'替大家问':'我想问'
-  return say(report+lead+suspect+'号，'+why+'我暂时归票'+suspect+'号。')
+  const test=vote?'票箱里的选择比今天的解释更早，先把当时支持谁和今天的说法对一遍。':
+    '现在没有放逐票能比，先听谁愿意替他担保。等到揭票，我要核对每个人说过的话。'
+  return say(report+lead+suspect+'号，'+why+test+'我暂时归票'+suspect+'号。')
 }
 
 export class Director {
@@ -225,7 +229,8 @@ export const scenes=[
   ['十二席满员阵列','full',f=>f.phase==='night'],
   ['好人胜 · 破晓','classic',f=>f.result],
   ['狼人胜 · 血月','red',f=>f.result],
-  ['连续空轮 · 和局','draw',f=>f.result]
+  ['连续空轮 · 和局','draw',f=>f.result],
+  ['长篇深度推理（真实 LLM 压测）','full',f=>f.day===2 && f.phase==='speak' && f.speaker===8]
 ]
 export function highlight(index) {
   const [,mode,find,human]=scenes[index]

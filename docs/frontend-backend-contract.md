@@ -136,7 +136,7 @@
         "thoughts":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","day","kind","quote"],
           "properties":{"id":{"$ref":"#/$defs/id"},"day":{"$ref":"#/$defs/day"},"kind":{"enum":["speak","campaign","last","focus","pk"]},"quote":{"type":"string"}}}},
         "title":{"type":"string"},"line":{"type":"string"},"speaker":{"$ref":"#/$defs/id"},
-        "quote":{"type":"string"},"detail":{"type":"string"},
+        "quote":{"type":"string"},"detail":{"type":"string"},"tags":{"$ref":"#/$defs/strings"},
         "dialogue":{"type":"array","minItems":1,"maxItems":4,"items":{
           "type":"object","additionalProperties":false,"required":["id","text"],
           "properties":{"id":{"$ref":"#/$defs/id"},"text":{"type":"string","minLength":1}}}},
@@ -243,13 +243,14 @@
 | `title/line/speaker`、`quote/detail` | 当幕导演标题、台词、发言席、下方心声与补充信息。只在获准时覆盖公开层。 |
 | `fx` | `plot` 密谋，`knife` 刀票结清，`guard` 守护，`inspect` 查验，`save` 救，`poison` 毒，`clash` 同守同救，`pass` 神职未行动。空刀用 `knife` 并省略目标。 |
 | `pack/pair` | 狼队幕的活狼队序和密谋参与席。可为一人或多人。密谋的 `speaker` 为当前主述席。 |
+| `tags` | 可选的 `observer.tags?: string[]`，仅导演可见。本幕心声可附一至两个短语，如 `["盘票型","藏银水"]`。省略或为空时前端从已授权的心声中提取，旧快照无需补字段。 |
 | `dialogue` | 仅导演 `night` 的 `plot` 幕。两轮各自在整轮结清后按当夜活狼队序发一组 `[{"id":3,"text":"我提六号。"},{"id":7,"text":"过"}]`，每席恰好一条。保留首席 `quote` 与其余席 `detail` 兼容旧播放器。盲猜、共屏、私屏均不传此字段，活狼本席通过自己的 `seat` 继承已知信息。 |
 | `source/target`、`inspectResult`、`clash` | 行动来源、目标，真实查验为金水或查杀，同守同救时 `clash=true`。刀票平局时来源为裁决者。 |
 
 `project(frame, god, privateSeat)` 从公开白名单重建画面。只有导演透视且无 `seat/human` 才展开导演字段。暗投即使透视也仅保留身份表、心声历史和药瓶，不展开当幕动作。以下是投影后生成的字段，发送端不要放到顶层。
 
 - 夜间取 `observer.source || observer.speaker`，枪决取 `shot[0]`，公开发言或对质取 `speaker`。身份按 `observer.identities[id] ?? observer.role ?? null` 查找。获得身份时 `reflectionSeat` 是该席号，`reflectionRole` 与 `view.observer.role` 为该身份。其他幕三者都为 `null`。不能从票向、目标或原话猜测。
-- 盲猜、真人共屏和真人私屏都强制三者为 `null`，不含 `identities/potions/thoughts/quote/detail`。仅授权私屏可保留 `view.seat`。即使终局翻牌也不恢复水下身份演出。倒影开关只控制绘制，不改变投影数据。
+- 盲猜、真人共屏和真人私屏都强制三者为 `null`，不含 `identities/potions/thoughts/quote/detail/tags/dialogue`。仅授权私屏可保留 `view.seat`。即使终局翻牌也不恢复水下身份演出。倒影开关只控制绘制，不改变投影数据。
 - 仅在组与组之间完成交接。后端验证未透视、一人一席、在场及权限，继承权益、私讯和旧决定。当前网络协议没有独立接管请求，切换会话由服务端完成。按 G 只改变本地显示。
 
 ## 5. Ming-3.0-tts-0.5B-bf16 语音
@@ -276,10 +277,14 @@
 
 选举无徽静音。盲猜每夜只播公开入口，任何私密动作、后续折叠帧和私屏定案均不得触发入夜播报。人声关闭、拖动时间轴或已有玩家录音时禁播法官。两者共用一个媒体元素及倍速，重播本幕按钮或 R 可从头重听。离线自动演播等到媒体自然结束并满足本幕阅读保护时长才推进。线上仍由下一份快照推进，播报不会阻塞裁判。
 
-- `line` 保存完整原话，按语义与标点建议每句 25～40 个汉字。短句不补字，长发言不截断。合成为一段完整、同源可读的录音，`audio` 发送相对页面的地址或同源绝对地址。返回真实音频类型，例如 `audio/wav`。前端用 Fetch 读取整段后建立本地媒体源。
+四路 CLI 接入时，常规公开发言建议 80～260 字，篇幅不参与合法性判断。每次发言的 `line` 和对应 `history[].line` 保存同一份完整原文。导演流的 `observer.quote` 保留本席自愿提供的完整心声，两轮狼队密谋的 `observer.dialogue[].text` 分别保留每席完整意见。三者均不截断，不为分页拆分裁判回合。密谋整轮结清后才发送，盲猜、共屏和私屏都不得附带导演字段。
+
+- 单段短句保留电影大字。超过 36 字或有多个分句时，前端滚动提词，可点句回听，按 E 或点击「全文」通读。立场微签仅摘录本次公开原话中的口头声明，不读取心声、底牌或票箱，不写入裁判事实。
+- 心声超过 28 字或补充信息较长时，导演可滚动密思折卷或点击「全思」。狼队长篇密谋独立滚动。展开任一卷暂停本地自动切幕，最后一卷收起后恢复原播放状态。线上仍以新快照为准，撤销权限时立即清除旧视角正文及标签。
+- 有录音时建议按语义与标点每句 25～40 个汉字。短句不补字。合成为一段完整、同源可读的录音，`audio` 发送相对页面的地址或同源绝对地址。返回真实音频类型，例如 `audio/wav`。前端用 Fetch 读取整段后建立本地媒体源。
 - `cues` 为按起点严格递增的二元数组，第一项从 0 开始，单位秒，可含小数。每句到下一句起点结束，末句到音频结束。时间以最终拼接和停顿处理后的媒体时钟为准，所有起点均小于录音时长。`still` 是可选的播放前静帧文案，原经典局有预显句独立于录音的情况。
 - `links` 每项用 `from/to` 指向席位，`tone=red` 表示质疑，`gold` 表示支持。`cue` 为从 0 起的分句索引，−1 对应预显句，省略时不按分句过滤。`start/until` 可选，为从本幕开始计算的演出秒数。点名光弦只用于演出，不能充作选择。
-- 无录音时省略 `audio/cues`，前端按标点拆分正文。点击分句点会跳到对应的 `voice.currentTime` 或文本段。离线 0.5、1、2 倍速调整播放与阅读节奏，不改变原始起点。V 只切人声，M 只切环境、动作与交互声。线上新快照会中断旧录音，服务端应在语音可读后再送发言快照。
+- 无录音时省略 `audio/cues`，前端按标点拆分正文。两至五句显示分句点，超过五句可滑动细线或点按上下句，跳到对应的 `voice.currentTime` 或文本段。离线 0.5、1、2 倍速调整播放与阅读节奏，不改变原始起点。V 只切人声，M 只切环境、动作与交互声。线上新快照会中断旧录音，服务端应在语音可读后再送发言快照。
 
 发言片段示例
 

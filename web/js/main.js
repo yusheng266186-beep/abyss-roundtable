@@ -8,7 +8,7 @@ import {layout,captionBreaks,pages,publicTrail} from './stage.js'
 import {icon,bottles,astrolabe,corners} from './icons.js'
 import {constellationGraph,modelShort} from './charts.js'
 import {soundStage,flipTime} from './sfx.js'
-import {minimum,judgeClip} from './cues.js'
+import {minimum,judgeClip,extractStance,thoughtTags} from './cues.js'
 import {safe,changes,profile,journal,watermark,logPanel,hall,hallTabs,setupPanel,balance,validText,report,ceremony,finalDelay} from './panels.js'
 
 const $=selector=>document.querySelector(selector)
@@ -84,9 +84,10 @@ function caption(box,eyebrow,text,detail='') {
   // 按最窄的 16:9 画幅留足标题间距，改变视口只需等比缩放。
   const unit=parseFloat(getComputedStyle(document.documentElement).fontSize)/100
   const available=lower?860:Math.min(960,1760-$('#summary').getBoundingClientRect().width/unit)
-  const limit=lines.length===1?max:lower?(detail?58:66):88
-  const size=Math.floor(Math.min(limit,available*100/width))
-  part.innerHTML='<h2><span>'+safe(eyebrow)+'</span>'+soundRibbon+'</h2><p style="font-size:'+size/100+'rem">'+safe(lines.join('\n'))+'</p>'+
+  const limit=lines.length===1?max:lower?(detail?58:66):92
+  const size=Math.max(lower?42:92,Math.floor(Math.min(limit,available*100/width)))
+  const scale=Math.min(1,available*100/(width*size))
+  part.innerHTML='<h2><span>'+safe(eyebrow)+'</span>'+soundRibbon+'</h2><p style="font-size:'+size/100+'rem;--fit:'+scale+'">'+safe(lines.join('\n'))+'</p>'+
     (detail?'<small>'+safe(detail)+'</small>':'')
   if (!lower) {
     const head=part.querySelector('h2')
@@ -102,13 +103,165 @@ function caption(box,eyebrow,text,detail='') {
   }
   box.append(part)
 }
+const surface=$('#surface'),below=$('#below')
+let segments=[],hold,manualThought=false
+const lengthOf=text=>Array.from(text || '').length
+const longLine=text=>lengthOf(text)>36 || /[\r\n]/.test(text)
+
+// 录音的原始分句序号继续驱动光弦。超长单条只在显示层按字数分摊该段媒体时间。
+function speechScript(f) {
+  const line=f.line || (f.thinking?'等待定案。':'')
+  if (!f.cues?.length) return (longLine(line)?pages(line):[line]).map(text=>({text}))
+  return f.cues.flatMap(([,text],cue)=>{
+    let offset=0
+    const pieces=f.cues.length===1 && !longLine(line)?[text]:pages(text)
+    return pieces.map(piece=>{
+      const fraction=offset/text.length
+      offset+=piece.length
+      return {text:piece,cue,fraction}
+    })
+  })
+}
+function cueTime(i) {
+  const {cue,fraction}=segments[i]
+  const start=view.cues[cue][0]
+  const end=view.cues[cue+1]?.[0] ?? voice.duration
+  return fraction?start+(end-start)*fraction:start
+}
+function partControls() {
+  dots.classList.toggle('meter',parts.length>5)
+  dots.innerHTML=parts.length>5?
+    '<button data-step="-1" aria-label="上一句">‹</button><input aria-label="跳转分句" type="range" min="1" max="'+parts.length+'">'+
+    '<output></output><button data-step="1" aria-label="下一句">›</button>':
+    parts.length>1?parts.map((_,i)=>'<button data-part="'+i+'" aria-label="回看第 '+(i+1)+' 句"></button>').join(''):''
+}
+function progress(current) {
+  if (dots.classList.contains('meter')) {
+    const input=dots.querySelector('input')
+    input.value=current+1
+    input.style.setProperty('--read',current*100/(parts.length-1)+'%')
+    dots.querySelector('output').textContent=(current+1)+' / '+parts.length+' 句'
+    dots.firstElementChild.disabled=current===0
+    dots.lastElementChild.disabled=current===parts.length-1
+  } else for (const [i,b] of [...dots.children].entries()) b.setAttribute('aria-current',i===current)
+}
+function buildPrompt() {
+  const {phase,speaker,config,audio}=view
+  const seal={last:'遗言',pk:'平票',focus:'对质',campaign:'竞选'}[phase] || (speaker?'公开':'公告')
+  const who=speaker?speaker+'号 · '+modelShort(config.seats[speaker-1].model):''
+  const claims=speaker?extractStance(frame.line,view):[]
+  const marks=claims.length?'<span class="claims">口述'+claims.map(c=>'<em>'+safe(c)+'</em>').join('')+'</span>':''
+  const replay=audio?'重听发言':'重播本幕'
+  const still=view.still && view.line.startsWith(view.still)?view.still:''
+  surface.classList.add('prompter')
+  surface.removeAttribute('title')
+  surface.innerHTML='<div class="speech-roll"><header><strong>'+seal+'</strong><b>'+safe(who)+'</b>'+soundRibbon+marks+
+    '<button data-do="transcript" aria-expanded="false" title="展开或收起全文（E）">全文</button>'+
+    '<button data-do="replay" aria-label="'+replay+'" title="'+replay+'（R）">'+icon('replay')+'</button></header>'+
+    '<div class="lines">'+parts.map((s,i)=>'<button data-part="'+i+'"><span>'+safe(s)+'</span></button>').join('')+'</div>'+
+    '<div class="transcript" hidden>'+safe(still)+parts.map((s,i)=>'<span role="button" tabindex="0" data-part="'+i+'">'+safe(s)+'</span>').join('')+'</div></div>'
+  for (const node of surface.querySelectorAll('.lines button')) {
+    const count=lengthOf(node.textContent)
+    node.style.setProperty('--focus',Math.max(.42,Math.min(.48,11/count))+'rem')
+    node.classList.toggle('dense',count>26)
+  }
+  surface.firstChild.append(dots)
+}
+function focusLine(current) {
+  const lines=surface.querySelector('.lines')
+  const all=surface.querySelector('.transcript')
+  const slot=parts.length<=2?(parts.length-1)/2:Math.min(Math.max(current,1),parts.length-2)
+  for (const [i,node] of [...lines.children].entries()) {
+    const active=i===current
+    node.inert=i<slot-1 || i>slot+1
+    node.style.setProperty('--row',i-slot)
+    node.classList.toggle('before',i<current)
+    node.setAttribute('aria-current',active)
+    all.children[i].setAttribute('aria-current',active)
+  }
+  if (!all.hidden) centerLine(all,current)
+}
+function centerLine(all,index) {
+  const line=all.children[index]
+  all.scrollTop=line.offsetTop+(line.offsetHeight-all.clientHeight)/2
+}
 function publicLine(text,index=0) {
-  const eyebrow=view.phase==='night' && view.speaker?'仅导演':view.speaker?'公开':'公告'
-  caption($('#surface'),eyebrow,text)
-  lake.cue(index,text,reading()/1000)
   const current=Math.max(0,index)
-  for (const [i,b] of [...dots.children].entries()) b.setAttribute('aria-current',i===current)
-  if (dots.scrollWidth>dots.clientWidth) dots.children[current]?.scrollIntoView({block:'nearest',inline:'center'})
+  if (index>=0 && (parts.length>1 || longLine(view.line || ''))) {
+    if (!surface.classList.contains('prompter')) buildPrompt()
+    focusLine(current)
+  } else {
+    const eyebrow=view.phase==='night' && view.speaker?'仅导演':view.speaker?'公开':'公告'
+    caption(surface,eyebrow,text)
+  }
+  progress(current)
+  lake.cue(segments[index]?.cue ?? index,text,reading()/1000)
+  const mind=below.querySelector('.mind')
+  if (mind && !manualThought && !hold && parts.length>1) {
+    const height=parseFloat(getComputedStyle(mind).lineHeight)
+    const steps=(mind.scrollHeight-mind.clientHeight)/height
+    mind.scrollTo({top:height*Math.round(steps*current/(parts.length-1)),behavior:'smooth'})
+  }
+}
+
+function innerVoice(f) {
+  const x=lake.reflectionX ?? layout(f.config.n)[(f.reflectionSeat || f.speaker)-1] ?? 0
+  const folded=lengthOf(f.quote)>28 || lengthOf(f.detail)>28
+  if (below.matches('.pack,.fold') || f.dialogue || folded || !f.quote) below.replaceChildren()
+  below.className=x>960?'left':''
+  below.style.removeProperty('--space')
+  manualThought=false
+  if (f.dialogue) {
+    below.classList.add('pack')
+    below.innerHTML='<div class="wolf-lines" tabindex="0">'+f.dialogue.map(({id,text})=>
+      '<div><b>'+safe(id)+'</b>'+icon('狼人')+'<span>'+safe(text)+'</span></div>').join('')+'</div>'
+  } else if (folded) {
+    below.classList.add('fold')
+    // 为主倒影留下锚点两侧的瓶身、狼首与枪管，中央席位相应收窄卷面。
+    below.style.setProperty('--space',(Math.max(x,1920-x)-265)/100+'rem')
+    const tags=thoughtTags(f).map(t=>'<em>'+safe(t)+'</em>').join('')
+    const stamp=f.reflectionRole?'<b>'+icon(f.reflectionRole)+f.reflectionSeat+'号 '+safe(f.reflectionRole)+'</b>':''
+    below.innerHTML='<header>心声 · 仅导演'+stamp+tags+'<button data-do="thought" aria-expanded="false">全思</button></header>'+
+      '<div class="mind" tabindex="0">'+safe(f.quote || '')+(f.detail?'<small>'+safe(f.detail)+'</small>':'')+'</div>'
+    const mind=below.querySelector('.mind')
+    const fade=()=>below.classList.toggle('more',mind.scrollTop+mind.clientHeight<mind.scrollHeight-2)
+    mind.onscroll=fade
+    mind.onwheel=mind.onpointerdown=mind.onkeydown=()=>{manualThought=true}
+    fade()
+  } else caption(below,'心声',f.quote,f.detail)
+}
+
+// 两卷共用一次暂停。最后一卷合上才恢复；原本手动暂停或静止的幕继续静止。
+function toggleRoll(box) {
+  const button=box.querySelector('[aria-expanded]')
+  if (panel || !button) return
+  const open=box.classList.toggle('expanded')
+  button.setAttribute('aria-expanded',open)
+  button.textContent=open?'收起':box===surface?'全文':'全思'
+  if (box===surface) {
+    const all=surface.querySelector('.transcript')
+    all.hidden=!open
+    surface.querySelector('.lines').hidden=open
+    if (open) centerLine(all,part)
+    $('#summary').inert=open
+  } else {
+    manualThought=true
+    below.querySelector('.mind').onscroll()
+  }
+  if (open && !hold) {
+    hold={auto,paused,voice:!!clip && !voice.ended && !paused && (!voice.paused || clip.pending)}
+    pause()
+  } else if (!open && !surface.matches('.expanded') && !below.matches('.expanded')) {
+    const previous=hold
+    hold=null
+    auto=previous.auto
+    paused=previous.paused
+    controls()
+    if (paused) return
+    if (remaining) schedule(remaining)
+    else if (previous.voice && !voice.ended && voice.paused) playVoice()
+    else if (auto && voice.ended) schedule(760)
+  }
 }
 function updateTransport() {
   if (stream) return
@@ -139,11 +292,11 @@ function controls() {
   btn('bright').setAttribute('aria-checked',stage.classList.contains('bright-board'))
   const blocked=frame.seat?.turn?'请先在本席私屏定案，再重播本幕':''
   lock(btn('replay'),blocked,'重播本幕（R）')
-  const replay=$('#surface .caption:not(.past) [data-do=replay]')
+  const replay=$('#surface > :not(.past) [data-do=replay]')
   if (replay) lock(replay,blocked,replay.getAttribute('aria-label')+'（R）')
   btn('next').disabled=!!stream || !!frame.seat?.turn || !!view.result
   btn('back').disabled=!!stream || director.index===0
-  btn('auto').disabled=!!stream || !!frame.seat?.turn || !!view.result
+  btn('auto').disabled=!!hold || !!stream || !!frame.seat?.turn || !!view.result
   updateTransport()
 }
 function clearVoice() {
@@ -166,6 +319,7 @@ function stop() {
 }
 function pause() {
   auto=false
+  if (clip) clip.pending=false
   playRequest++
   if (!paused) remaining=due?Math.max(1,(due-performance.now())*speed):0
   paused=true
@@ -181,7 +335,7 @@ function schedule(ms) {
   timer=setTimeout(()=>{
     due=0
     if (paused) return
-    if (!view.audio && part+1<parts.length) {
+    if ((!view.audio || clip?.failed) && part+1<parts.length) {
       part++
       publicLine(parts[part],part)
       schedule(reading())
@@ -190,7 +344,7 @@ function schedule(ms) {
 }
 function reading() {
   const words=view.dialogue?.reduce((n,l)=>n+l.text.length,0) ?? view.quote?.length ?? 0
-  return Math.max(minimum[view.phase==='pk'?'duel':view.fx] || 3250,(parts[part]?.length || 0)*205+810,Math.min(14000,words*168))
+  return Math.max(minimum[view.phase==='pk'?'duel':view.fx] || 3250,(parts[part]?.length || 0)*205+810,Math.min(14000,words*168/Math.max(1,parts.length)))
 }
 // 翻牌、亮票和帷幕与本幕共用倍速，控制条及抽屉的动画始终按实时运行。
 function syncAnimations() {
@@ -223,6 +377,7 @@ function prepareVoice(path,judge=false) {
 }
 async function playVoice() {
   const request=++playRequest
+  clip.pending=true
   await clip.ready
   if (request!==playRequest) return
   try {
@@ -231,8 +386,11 @@ async function playVoice() {
     clip.position=null
     voice.playbackRate=speed
     await voice.play()
+    if (request===playRequest) clip.pending=false
   } catch(e) {
     if (request!==playRequest || e.name==='AbortError') return
+    clip.pending=false
+    clip.failed=true
     notice('录音未能播放，点按台词重播')
     schedule(reading())
   }
@@ -253,10 +411,10 @@ function toggleAuto() {
 }
 function sync() {
   if (voice.paused || !view.cues) return
-  const index=view.cues.findLastIndex(c=>c[0]<=voice.currentTime)
+  const index=segments.findLastIndex((_,i)=>cueTime(i)<=voice.currentTime)
   if (index>=0 && index!==part) {
     part=index
-    publicLine(view.cues[index][1],index)
+    publicLine(parts[index],index)
   }
 }
 // 语音进度以媒体时钟为准，避免低频 timeupdate 事件延迟换句。
@@ -276,21 +434,47 @@ voice.addEventListener('ended',()=>{
     if (auto || part+1<parts.length) schedule(Math.max(320,reading()-lake.age*1000))
   } else if (auto) schedule(Math.max(760,(minimum[view.phase==='pk'?'duel':view.fx] || 0)-lake.age*1000))
 })
-$('#surface').onclick=e=>{if (!panel && !e.target.closest('button')) invoke('replay')}
-dots.onclick=e=>{
-  e.stopPropagation()
-  const b=e.target.closest('[data-part]')
-  if (!b || panel) return
+function seekPart(i) {
+  if (panel || !parts[i]) return
   clearTimeout(timer)
   remaining=due=0
-  paused=false
-  part=+b.dataset.part
+  part=i
   publicLine(parts[part],part)
-  if (view.audio) {
-    clip.position=view.cues[part][0]
-    playVoice()
+  if (view.audio && !clip.failed) {
+    clip.position=cueTime(i)
+    if (Number.isFinite(clip.position)) playVoice()
+    else {
+      // 最后一条长录音需要先读到总时长，才能算出段内跳转位置。
+      const pending=++playRequest
+      voice.addEventListener('loadedmetadata',()=>{
+        if (pending===playRequest) seekPart(i)
+      },{once:true,signal:clip.controller.signal})
+    }
+    if (hold) {hold.voice=true;hold.paused=false}
+  } else if (hold) {
+    remaining=reading()
+    hold.paused=false
   } else schedule(reading())
+  paused=!!hold
 }
+surface.onclick=e=>{
+  if (panel || e.target.closest('#parts')) return
+  const line=e.target.closest('[data-part]')
+  if (line) seekPart(+line.dataset.part)
+  else if (!surface.matches('.prompter') && !e.target.closest('button')) invoke('replay')
+}
+surface.onwheel=e=>{
+  if (surface.matches('.prompter:not(.expanded)') && e.deltaY) toggleRoll(surface)
+}
+dots.onclick=e=>{
+  const b=e.target.closest('button')
+  if (b) seekPart(b.dataset.step?Math.max(0,part)+Number(b.dataset.step):Number(b.dataset.part))
+}
+dots.oninput=e=>seekPart(Number(e.target.value)-1)
+surface.addEventListener('transitionend',e=>{
+  if (e.propertyName==='--spread' && surface.matches('.expanded')) centerLine(surface.querySelector('.transcript'),part)
+})
+below.addEventListener('transitionend',()=>below.querySelector('.mind')?.onscroll())
 
 function standings(f) {
   const results=f.ballots || []
@@ -321,8 +505,9 @@ function standings(f) {
   $('#scores').innerHTML=html
   $('#scores').classList.toggle('dense',results.length>1)
   const unit=parseFloat(getComputedStyle(document.documentElement).fontSize)/100
+  const room=longLine(f.line || '') || f.cues?.length>1?684:874
   for (const line of [$('h1'),...$('#scores').children]) {
-    if (line.scrollWidth>874*unit) line.style.fontSize=parseFloat(getComputedStyle(line).fontSize)*8.65/line.scrollWidth+'rem'
+    if (line.scrollWidth>room*unit) line.style.fontSize=parseFloat(getComputedStyle(line).fontSize)*(room-9)/100/line.scrollWidth+'rem'
   }
   $('#order').innerHTML=f.phase==='speak'?(f.direction===1?'顺行':'逆行')+'　'+f.order.map(safe).join(' '+icon('next')):''
 }
@@ -421,25 +606,18 @@ function render(next,speak=false,reset=false) {
   if (f.phase==='end') f.finale??={order:ids(f.config.n)}
   if (f.result || next.seat?.turn) auto=false
   if (reset) $('#seats').replaceChildren()
-  if (reset || !f.quote) $('#below').replaceChildren()
-  if (reset || f.phase==='night') $('#surface').replaceChildren()
+  hold=null
+  $('#summary').inert=false
+  if (reset) below.replaceChildren()
+  if (reset || f.phase==='night' || surface.matches('.prompter')) surface.replaceChildren()
+  surface.className=f.audio?'audio':''
   visual(f,reset)
-  $('#below').classList.toggle('left',layout(f.config.n)[(f.reflectionSeat || f.speaker)-1]>970)
-  const below=$('#below')
-  below.classList.toggle('pack',!!f.dialogue)
-  if (f.dialogue) {
-    below.classList.remove('detailed')
-    below.innerHTML='<div class="wolf-lines">'+f.dialogue.map(({id,text})=>
-      '<div><b>'+safe(id)+'</b>'+icon('狼人')+'<span>'+safe(text)+'</span></div>').join('')+'</div>'
-  } else {
-    if (below.querySelector('.wolf-lines')) below.replaceChildren()
-    caption(below,'心声',f.quote,f.detail)
-  }
-  $('#surface').classList.toggle('audio',!!f.audio)
-  $('#surface').title=f.audio?'重播语音':'重播本幕'
-  parts=f.cues?.length?f.cues.map(c=>c[1]):pages(f.line || (f.thinking?'等待定案。':''))
+  innerVoice(f)
+  surface.title=f.audio?'重播语音':'重播本幕'
+  segments=speechScript(f)
+  parts=segments.map(s=>s.text)
   part=f.still && f.audio?-1:0
-  dots.innerHTML=parts.length>1?parts.map((_,i)=>'<button data-part="'+i+'" aria-label="回看第 '+(i+1)+' 句"></button>').join(''):''
+  partControls()
   publicLine(f.still || parts[0] || '',part)
   if (!scrubbing) sound.play(f,speed,lake.age)
   const judge=speak && !scrubbing && !voice.muted && judgeClip(f,nightEntry)
@@ -557,6 +735,7 @@ function openPanel(name,id=0) {
     return switchHall(name)
   }
   closeSheet()
+  if (hold) {hold.auto=false;hold.paused=true;hold.voice=false}
   pause()
   sound.stop()
   sheet.className=name
@@ -831,6 +1010,14 @@ async function decide() {
 }
 const actions={
   auto:toggleAuto,
+  transcript:()=>{
+    if (!panel && part===-1 && parts.length>1) {
+      part=0
+      publicLine(parts[0])
+    }
+    toggleRoll(surface)
+  },
+  thought:()=>toggleRoll(below),
   back:()=>{auto=false;advance(-1)},next:()=>{auto=false;advance(1)},
   replay:()=>{if (!panel) {showSettings(false);render(frame,true)}},
   settings:()=>{if (panel) closeSheet();showSettings(popover.hidden)},
@@ -872,7 +1059,7 @@ const actions={
     if (view.audio) {
       if (position>0) {
         clip.position=position
-        const index=view.cues?.findLastIndex(c=>c[0]<=position)
+        const index=segments.findLastIndex((_,i)=>cueTime(i)<=position)
         if (index>=0) {
           part=index
           publicLine(parts[index],index)
@@ -914,9 +1101,10 @@ const actions={
   },
   scenes:()=>{if(!stream) openPanel('scenes')},send:decide
 }
-const keys={ArrowLeft:'back',ArrowRight:'next',' ':'auto',r:'replay',m:'effects',v:'voice',d:'debug',b:'bright',s:'setup',l:'log',h:'human',g:'view',i:'reflection',f:'full',Tab:'scenes'}
+const keys={ArrowLeft:'back',ArrowRight:'next',' ':'auto',r:'replay',e:'transcript',m:'effects',v:'voice',d:'debug',b:'bright',s:'setup',l:'log',h:'human',g:'view',i:'reflection',f:'full',Tab:'scenes'}
 document.addEventListener('keydown',e=>{
   if (e.key==='Escape') {
+    if (hold && !panel && popover.hidden) return toggleRoll(surface.matches('.expanded')?surface:below)
     if (!panel && popover.hidden && $('#report.expanded')) return actions.recap()
     if (!popover.hidden) {showSettings(false);btn('settings').focus()}
     else {closeSheet();document.activeElement.blur()}
@@ -931,7 +1119,11 @@ document.addEventListener('keydown',e=>{
   if (/INPUT|TEXTAREA/.test(e.target.tagName) && (e.target.type!=='range' || e.key.startsWith('Arrow'))) return
   if (e.key==='Tab' && (stream || e.shiftKey || !popover.hidden || !frame || frame.seat?.turn ||
       e.target.closest?.('#sheet,#human') || panel==='scenes')) return
-  if (e.target.closest?.('#surface') && ['Enter',' '].includes(e.key)) {
+  if (e.target.matches?.('.transcript [data-part]') && ['Enter',' '].includes(e.key)) {
+    e.preventDefault()
+    return seekPart(+e.target.dataset.part)
+  }
+  if (e.target.closest?.('#surface .caption p') && ['Enter',' '].includes(e.key)) {
     e.preventDefault()
     return invoke('replay')
   }

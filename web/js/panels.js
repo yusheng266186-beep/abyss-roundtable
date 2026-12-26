@@ -108,7 +108,7 @@ export function logPanel(f,tab=1) {
 }
 
 const sceneMarks=['轮次','狼人','查杀','守卫','奶穿','金水','预言家','解药','毒药','bright','voice','对质','警徽','冠','警徽','撕徽',
-  '密录','亮票','对质','改票','放逐','枪决','真人','星盘','bright','轮次','空轮']
+  '密录','亮票','对质','改票','放逐','枪决','真人','星盘','bright','轮次','空轮','对话']
 export const hallTabs=[['setup','自由组局','S'],['debug','模拟剧场','D'],['scenes','高光与审计','Tab']]
 export function hall() {
   return corners+`<div class="sheet-title">${stamp('setup')}<h2>剧场大厅</h2>
@@ -119,10 +119,12 @@ export function hall() {
 }
 
 export function highlights(current) {
-  const groups=[['夜行',0,9],['白昼',9,16],['票决',16,22],['席位',22,24],['终局',24,27]]
-  return '<div id="scenes">'+groups.map(([group,from,to])=>
-    `<div class="scene-group" data-group="${group}"><strong>${group}</strong>${scenes.slice(from,to).map(([name],offset)=>{
-      const i=from+offset
+  // 展示次序与分镜编号分开，新增入口保留原有高光的编号。
+  const groups=[['夜行',[0,1,2,3,4,5,6,7,8]],['白昼',[9,10,27,11,12,13,14,15]],
+    ['票决',[16,17,18,19,20,21]],['席位',[22,23]],['终局',[24,25,26]]]
+  return '<div id="scenes">'+groups.map(([group,indices])=>
+    `<div class="scene-group" data-group="${group}"><strong>${group}</strong>${indices.map(i=>{
+      const [name]=scenes[i]
       const short=name.replace(' · 3 号与 5 号','').replace('真人点选纠错 · 私屏','私屏纠错')
       return `<button data-scene="${i}" title="${safe(name)}" class="${current===i?'selected':''}">${icon(sceneMarks[i])}${safe(short)}</button>`
     }).join('')}</div>`).join('')+'</div>'
