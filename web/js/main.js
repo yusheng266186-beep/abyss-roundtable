@@ -2,7 +2,7 @@ import {preset,validate,ids,project,isSpeech,label,connect,totals} from './proto
 import {studio,screening,transport,timeline,previewStep,updateStudio,updateAudit} from './debug-studio.js'
 import {Director,ReplayDirector,scenes,highlight,startCustom} from './mock-director.js'
 import {simulations} from './sim-scenarios.js'
-import {settings,lock,locks,bindRounds,entryMode,liveAddress,shareAddress} from './controls.js'
+import {settings,lock,locks,bindRounds,entryMode,liveAddress,shareAddress,preloadRecording} from './controls.js'
 import {mountLake} from './salt-lake-gl.js'
 import {layout,captionBreaks,pages,publicTrail} from './stage.js'
 import {icon,bottles,astrolabe,corners} from './icons.js'
@@ -20,7 +20,7 @@ let speed=1,pinned=false,steps=[],scrubbing=false
 let clip,playRequest=0,nightEntry=false
 const observing=()=>god && !!frame.observer && !frame.human && !frame.seat
 const sound=soundStage(voice)
-const [lake,{admin,stream}]=await Promise.all([mountLake($('#lake'),$('#mist'),sound.level),entryMode(query)])
+const [lake,{admin,stream,csrfToken}]=await Promise.all([mountLake($('#lake'),$('#mist'),sound.level),entryMode(query)])
 popover.innerHTML=settings(stream)
 const broadcast=admin?{pace:'manual',voice:true}:null
 let liveStream,state={status:'idle',links:{}},shareOrigin=location.origin
@@ -154,8 +154,8 @@ function progress(current) {
 }
 function buildPrompt() {
   const {phase,speaker,config,audio}=view
-  const seal={last:'遗言',pk:'平票',focus:'对质',campaign:'竞选'}[phase] || (speaker?'公开':'公告')
-  const who=speaker?speaker+'号 · '+modelShort(config.seats[speaker-1].model):''
+  const seal=phase==='night'?'仅导演':{last:'遗言',pk:'平票',focus:'对质',campaign:'竞选'}[phase] || (speaker?'公开':'公告')
+  const who=view.dialogue?'狼队密谋':speaker?speaker+'号 · '+modelShort(config.seats[speaker-1].model):''
   const claims=speaker?extractStance(frame.line,view):[]
   const marks=claims.length?'<span class="claims">口述'+claims.map(c=>'<em>'+safe(c)+'</em>').join('')+'</span>':''
   const replay=audio?'重听发言':'重播本幕'
@@ -386,7 +386,12 @@ function prepareVoice(path,judge=false) {
   const next={controller:new AbortController(),position:0,judge}
   clip=next
   const audio=director?.audio
-  const file=audio?Promise.resolve(audio.get(path)):fetch(path,{signal:next.controller.signal}).then(res=>res.ok?res.blob():null)
+  let source=path
+  if (!audio && path===frame.observer?.audio) {
+    const key=new URL(liveStream?.url || stream,location.href).searchParams.get('s')
+    source=path+'?s='+encodeURIComponent(key)
+  }
+  const file=audio?Promise.resolve(audio.get(path)):fetch(source,{signal:next.controller.signal}).then(res=>res.ok?res.blob():null)
   next.ready=file.then(blob=>{
     if (next!==clip || !blob) return
     voice.src=next.url=URL.createObjectURL(blob)
@@ -1082,11 +1087,14 @@ async function decide() {
 async function api(path,{data,method=data?'POST':'GET',signal}={}) {
   if (!admin) throw Error('仅本机导演可操作')
   const res=await fetch('/api/'+path,{method,signal,credentials:'same-origin',
-    ...(data && {headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})})
+    headers:{'X-Admin-Session':csrfToken,...(data && {'Content-Type':'application/json'})},
+    ...(data && {body:JSON.stringify(data)})})
     .catch(()=>{throw Error('无法连接本机裁判，请检查服务是否正在运行')})
   if (res.status===204) return
   const result=await res.json()
   if (!res.ok) throw Error(result.error || '裁判暂时不可用')
+  const replayKey=res.headers.get('X-Replay-Session')
+  if (replayKey) result.replayKey=replayKey
   return result
 }
 function paintSession() {
@@ -1109,7 +1117,7 @@ function watchLive() {
   speed=pace.speed
   lake.changeRate(speed)
   const source=connect(url,f=>{
-    // 换局时服务器会移交已经打开的共屏，导演须重新按新局权限选择轨道。
+    // 换局后只能按新局凭证重新连接。
     if (f.game!==game) return refreshState()
     const first=!liveStream.received
     liveStream.received=true
@@ -1169,7 +1177,7 @@ async function changeState(path,data) {
   changing=true
   stateVersion++
   try {
-    const next=await api(path,{data})
+    const next=await api(path,{data:{...data,expectedGame:state.game ?? null}})
     applyState(next)
     return next
   } catch (error) {
@@ -1218,7 +1226,7 @@ async function health(active=false) {
     button.textContent='探活中…'
   }
   try {
-    const status=await api('health'+(active?'?active=1':''))
+    const status=await api(active?'health/probe':'health',active?{data:{}}:{})
     if (active) for (const [key,value] of Object.entries(status.cli)) probes[key]=value.probe
     if (panel==='live' && (active || !probing)) $('#lamps').innerHTML=healthLamps(status,probes)
   } catch {
@@ -1260,7 +1268,7 @@ async function playRecording(game,track) {
   try {
     const record=await api('replays/'+encodeURIComponent(game)+'?view='+track,{signal})
     const replay=new ReplayDirector(record)
-    const missing=await replay.preload(signal)
+    const missing=await preloadRecording(replay,signal,record.replayKey)
     loading=null
     leaveStage()
     director=replay
@@ -1331,11 +1339,12 @@ const actions={
     if (frame.seat) privateSeat=!privateSeat
     else god=!god
     // 只续播同一段公开发言。切换视角时立即清空旧视角的文字、席位反馈和音效。
-    const resume=!!view.audio && !voice.paused
+    const previousAudio=view.audio
+    const resume=!!previousAudio && !voice.paused
     const position=voice.currentTime
     render(frame,false,true)
     if (view.audio) {
-      if (position>0) {
+      if (previousAudio===view.audio && position>0) {
         clip.position=position
         const index=segments.findLastIndex((_,i)=>cueTime(i)<=position)
         if (index>=0) {

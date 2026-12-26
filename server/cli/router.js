@@ -53,17 +53,25 @@ export function createRouter({ executors = {}, lockDir } = {}) {
   }
 
   async function invoke(seatId, request) {
-    const seat = roster.seats[seatId - 1]
-    if (!seat || seat.id !== seatId) throw new RangeError('席号不存在')
+    const seat = request.seatRoute ? roster.seats.find(s => s.model === request.seatRoute) : roster.seats[seatId - 1]
+    if (!seat || !Number.isInteger(seatId) || !roster.seats[seatId - 1]) throw new RangeError('席号不存在')
     const errors = []
-    for (const route of [seat.primary, seat.primary, seat.backup]) {
-      try { return await call(route, request) } catch (error) { errors.push(error) }
+    for (const route of request.polish ? [seat.primary] : [seat.primary, seat.primary, seat.backup]) {
+      request.signal?.throwIfAborted()
+      try {
+        const result = await call(route, request)
+        if (result?.data === undefined) throw new Error('模型尚未交卷')
+        return result
+      } catch (error) {
+        request.signal?.throwIfAborted()
+        errors.push(error)
+      }
     }
     // 传输失败没有形成一次提交，由裁判保持原回合待决。
     throw new AggregateError(errors, seatId + '号主备通道均不可用')
   }
 
-  async function healthCheck({ activeProbe = false } = {}) {
+  async function healthCheck({ activeProbe = false, signal } = {}) {
     const statuses = await Promise.all(Object.keys(binaries).map(async provider => {
       const path = binary(provider)
       const executable = await exists(path, constants.X_OK) && (await stat(path)).isFile()
@@ -76,7 +84,7 @@ export function createRouter({ executors = {}, lockDir } = {}) {
           const { data } = await call(route, {
             systemPrompt: '只做连通性测试，不使用工具。', userPrompt: '仅返回 {"ok":true}',
             jsonSchema: { type: 'object', properties: { ok: { type: 'boolean' } },
-              required: ['ok'], additionalProperties: false }, timeoutMs: 15000
+              required: ['ok'], additionalProperties: false }, timeoutMs: 15000, signal
           })
           status.probe = data.ok === true
         } catch { status.probe = false }
@@ -90,13 +98,18 @@ export function createRouter({ executors = {}, lockDir } = {}) {
 
 export const { invoke, healthCheck } = createRouter()
 
-export async function runBatch(tasks, maxConcurrency = 4) {
+export async function runBatch(tasks, maxConcurrency = 4, signal) {
   if (!Number.isInteger(maxConcurrency) || maxConcurrency < 1) throw new RangeError('并发数须为正整数')
   const results = []
   const pending = tasks.entries()
   async function worker() {
-    for (const [index, task] of pending) results[index] = await task()
+    for (const [index, task] of pending) {
+      signal?.throwIfAborted()
+      results[index] = await task(signal)
+    }
   }
-  await Promise.all(Array.from({ length: Math.min(maxConcurrency, tasks.length) }, worker))
+  const settled = await Promise.allSettled(Array.from({ length: Math.min(maxConcurrency, tasks.length) }, worker))
+  const failed = settled.find(r => r.status === 'rejected')
+  if (failed) throw failed.reason
   return results
 }

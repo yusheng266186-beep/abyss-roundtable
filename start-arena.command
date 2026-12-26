@@ -2,9 +2,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-NODE=/Users/yusheng/.local/bin/node
-if [[ ! -x "$NODE" ]]; then NODE="$(command -v node || true)"; fi
-if [[ -z "$NODE" ]] || ! "$NODE" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
+NODE="${NODE:-$(command -v node || true)}"
+supported_node() {
+  [[ -n "$1" ]] && "$1" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'
+}
+if ! supported_node "$NODE"; then NODE=/Users/yusheng/.local/bin/node; fi
+if ! supported_node "$NODE"; then
   echo '请先安装 Node.js 22 或更新版本。' >&2
   exit 1
 fi
@@ -29,12 +32,16 @@ test.once('error', error => {
 test.listen(port, HOST, () => test.close())
 JS
 
-ADMIN_TOKEN="$("$NODE" -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
+random_token() { "$NODE" -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))'; }
+ADMIN_TOKEN="$(random_token)"
+ADMIN_BOOTSTRAP_TOKEN="$(random_token)"
+ready_file="$(mktemp "${TMPDIR:-/tmp}/arena-ready.XXXXXXXX")"
 server_pid=''
 probe_pid=''
 cleanup() {
   trap - EXIT
   trap '' HUP INT TERM
+  rm -f "$ready_file"
   if [[ -n "$probe_pid" ]]; then
     kill -TERM "$probe_pid" 2>/dev/null || true
     wait "$probe_pid" 2>/dev/null || true
@@ -42,7 +49,11 @@ cleanup() {
   if [[ -n "$server_pid" ]]; then
     echo '正在关闭裁判、模型进程与语音服务…'
     kill -TERM "$server_pid" 2>/dev/null || true
+    "$NODE" -e 'setTimeout(() => { try { process.kill(+process.argv[1], "SIGKILL") } catch {} }, 18000)' "$server_pid" &
+    local watchdog=$!
     wait "$server_pid" 2>/dev/null || true
+    kill -KILL "$watchdog" 2>/dev/null || true
+    wait "$watchdog" 2>/dev/null || true
   fi
 }
 trap cleanup EXIT
@@ -50,19 +61,21 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
 # 关闭终端时由本脚本统一通知裁判，留出归档与回收子进程的时间。
-(trap '' HUP; export ADMIN_TOKEN; exec "$NODE" server/index.js) &
+(trap '' HUP; export ADMIN_TOKEN ADMIN_BOOTSTRAP_TOKEN ARENA_NOTIFY_FD=3; exec "$NODE" server/index.js 3>"$ready_file") &
 server_pid=$!
 echo '等待本机裁判与 Ming-3.0 预热，首次加载可能稍久…'
-ADMIN_TOKEN="$ADMIN_TOKEN" "$NODE" --input-type=module - "$server_pid" <<'JS' &
+ADMIN_TOKEN="$ADMIN_TOKEN" "$NODE" --input-type=module - "$server_pid" "$ready_file" <<'JS' &
+import { statSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 const { PORT, ADMIN_TOKEN } = process.env
 const deadline = Date.now() + Number(process.env.WEREWOLF_TTS_START_TIMEOUT_MS || 30000) + 15000
 let result
 while (Date.now() < deadline) {
   try { process.kill(Number(process.argv[2]), 0) } catch { break }
+  if (!statSync(process.argv[3]).size) { await delay(100); continue }
   try {
     const response = await fetch('http://127.0.0.1:' + PORT + '/api/health', {
-      headers: { 'X-Admin-Token': ADMIN_TOKEN }, signal: AbortSignal.timeout(Math.max(1, deadline - Date.now()))
+      headers: { 'X-Admin-Token': ADMIN_TOKEN }, redirect: 'error', signal: AbortSignal.timeout(Math.max(1, deadline - Date.now()))
     })
     if (response.status === 403) break
     if (response.ok) {
@@ -92,7 +105,8 @@ probe_pid=$!
 wait "$probe_pid"
 probe_pid=''
 unset ADMIN_TOKEN
-echo "本机导演台 $URL　按 Ctrl+C 停止服务。"
-open "$URL" || echo "请在浏览器中打开 $URL"
+echo "正在打开一次性导演入口，按 Ctrl+C 停止服务。"
+open "${URL}?boot=$ADMIN_BOOTSTRAP_TOKEN" || echo "请打开裁判打印的一次性导演入口"
+unset ADMIN_BOOTSTRAP_TOKEN
 wait "$server_pid"
 server_pid=''

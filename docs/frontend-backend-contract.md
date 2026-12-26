@@ -4,8 +4,8 @@
 
 ## 1. 连接与生命周期
 
-1. 以 `web/` 为静态根，打开 `/?stream=/game/events`。如果路径含查询参数，先对整个路径做 `encodeURIComponent`。前端以 `new URL(stream, location.href)` 解析并比较 `origin`，拒绝跨源。没有非空 `stream` 时启动离线导演。`?debug=1` 仅对离线有效。
-2. 同一会话通过同源 Cookie 等服务端凭据绑定局与权限。浏览器用原生 `EventSource` 发起 GET。响应类型为 `text/event-stream`，使用 UTF-8，每次推送一个未命名的 `message`，格式为 `data: <完整快照 JSON>` 加两个换行。避免代理缓冲。心跳可用 SSE 注释行。客户端不合并增量，也不消费自定义事件名。
+1. 以 `web/` 为静态根，打开 `/?stream=%2Fgame%2Fevents%3Fs%3D凭证`。如果路径含查询参数，先对整个路径做 `encodeURIComponent`。前端以 `new URL(stream, location.href)` 解析并比较 `origin`，拒绝跨源。本机导演使用第 7 节的一次性入口。`?debug=1` 仅对离线有效。
+2. 每次 GET 和 POST 均须显式携带 `/game/events?s=<本局单轨凭证>`。缺失或错轨返回 403，不使用共享观演 Cookie。浏览器用原生 `EventSource` 发起 GET。响应类型为 `text/event-stream`，使用 UTF-8，每次推送一个未命名的 `message`，格式为 `data: <完整快照 JSON>` 加两个换行。避免代理缓冲。心跳可用 SSE 注释行。客户端不合并增量，也不消费自定义事件名。
 3. 每个会话在同一 `game` 内从正整数 `seq` 起严格递增。允许跳号。只接收安全整数，丢弃小于或等于当前序号的同局快照。断线由 EventSource 自动重连，重发最新完整帧即可。客户端仅保存最近的局和序号，换局允许序号重新起算，服务端不得穿插旧局。建议 SSE 的 `id` 采用局号和序号组合，客户端去重使用 JSON 内的字段。
 4. 标准发送端同时写 `v: 2` 和 `version: 2`。现有接收器用 `(v ?? version) === 2` 兼容单字段。收到新局或席位变动时清空私屏，导演流初始也按盲猜展示。后端必须按下文校验并隔离数据，前端未内置通用 Schema 验证器。
 5. 同一 URL 接受同源 POST。前端只在私屏有 `seat.turn` 时提交。演播倍速、暂停、重播、语音结束和视角切换都不向裁判发送行动。线上下一幕完全由服务器推送。不要用计时器代交、扣权或判弃。
@@ -129,7 +129,9 @@
     },
     "observer":{
       "type":"object","additionalProperties":false,"required":["identities","thoughts","potions","role"],
+      "dependentRequired":{"audio":["cues"]},
       "properties":{
+        "audio":{"type":"string","minLength":1},"cues":{"$ref":"#/properties/cues"},
         "identities":{"$ref":"#/$defs/roles"},"role":{"anyOf":[{"$ref":"#/$defs/role"},{"type":"null"}]},
         "potions":{"type":"object","additionalProperties":false,"required":["heal","poison"],
           "properties":{"heal":{"type":"boolean"},"poison":{"type":"boolean"}}},
@@ -183,7 +185,7 @@
 | `alive`、`badge`、`human` | 在场座号数组、持徽席、真人席。无徽或无真人用 0。失主离场至本批判胜前可暂存旧徽，终局不再交接。 |
 | `order`、`direction`、`quiet` | 当天公开轮序，未排定用空数组。顺行 1，逆行 −1。连续完整空轮数，任意减员清零，平安日且整轮无人死亡才加一。 |
 | `title`、`line`、`speaker`、`pair` | 本幕标题和完整原文，发言者座号，对质双方按发言顺序组成的数组。遗言席可已离场。 |
-| `audio`、`cues`、`still`、`links` | 公开发言可选的录音地址、分句、静帧预显句及光弦，见第 5 节。 |
+| `audio`、`cues`、`still`、`links` | 公开公告和发言可选的录音地址与分句，发言还可附静帧预显句及光弦，见第 5 节。 |
 | `kind`、`voters` | 投票种类为竞选 `elect`、初票 `vote`、复票 `revote`。暗投仅列有资格的座号，顺序不表示提交顺序。 |
 | `thinking` | 可选公开推演状态，例如 `{"seats":[1,3],"label":"深度推演中"}`。等待四路命令行模型时，随完整快照发送公开轮到的一席或整组，结束后省略。前端补「（不限时）」，只渲染微环与文字。 |
 | `ballots` | 本轮已揭的票。竞选结清后清空，初票保留至复票结束，次夜清空。暗投本轮票尚未揭晓时不加入。 |
@@ -243,6 +245,7 @@
 | `title/line/speaker`、`quote/detail` | 当幕导演标题、台词、发言席、下方心声与补充信息。只在获准时覆盖公开层。 |
 | `fx` | `plot` 密谋，`knife` 刀票结清，`guard` 守护，`inspect` 查验，`save` 救，`poison` 毒，`clash` 同守同救，`pass` 神职未行动。空刀用 `knife` 并省略目标。 |
 | `pack/pair` | 狼队幕的活狼队序和密谋参与席。可为一人或多人。密谋的 `speaker` 为当前主述席。 |
+| `audio`、`cues` | 仅导演夜行幕可附，格式同顶层，录音须伴随真实分句起点。多狼按本轮密谋顺序逐席朗读。 |
 | `tags` | 可选的 `observer.tags?: string[]`，仅导演可见。本幕心声可附一至两个短语，如 `["盘票型","藏银水"]`。省略或为空时前端从已授权的心声中提取，旧快照无需补字段。 |
 | `dialogue` | 仅导演 `night` 的 `plot` 幕。两轮各自在整轮结清后按当夜活狼队序发一组 `[{"id":3,"text":"我提六号。"},{"id":7,"text":"过"}]`，每席恰好一条。保留首席 `quote` 与其余席 `detail` 兼容旧播放器。盲猜、共屏、私屏均不传此字段，活狼本席通过自己的 `seat` 继承已知信息。 |
 | `source/target`、`inspectResult`、`clash` | 行动来源、目标，真实查验为金水或查杀，同守同救时 `clash=true`。刀票平局时来源为裁决者。 |
@@ -251,11 +254,11 @@
 
 - 夜间取 `observer.source || observer.speaker`，枪决取 `shot[0]`，公开发言或对质取 `speaker`。身份按 `observer.identities[id] ?? observer.role ?? null` 查找。获得身份时 `reflectionSeat` 是该席号，`reflectionRole` 与 `view.observer.role` 为该身份。其他幕三者都为 `null`。不能从票向、目标或原话猜测。
 - 盲猜、真人共屏和真人私屏都强制三者为 `null`，不含 `identities/potions/thoughts/quote/detail/tags/dialogue`。仅授权私屏可保留 `view.seat`。即使终局翻牌也不恢复水下身份演出。倒影开关只控制绘制，不改变投影数据。
-- 仅在组与组之间完成交接。后端验证未透视、一人一席、在场及权限，继承权益、私讯和旧决定。当前网络协议没有独立接管请求，切换会话由服务端完成。按 G 只改变本地显示。
+- 仅在组与组之间完成交接。后端验证未透视、一人一席、在场及权限，继承权益、私讯和旧决定。接管请求见第 7 节，切换会话由服务端完成。按 G 只改变本地显示。
 
 ## 5. Ming-3.0-tts-0.5B-bf16 语音
 
-常驻服务按 `config.seats[id-1].voice` 选玩家声线。以下为 `preset()` 使用的 12 条多情绪声线与单独的法官声线。模型名是席位显示名，不能据此确定模型服务地址。
+每局独立洗牌参与者和身份，座号按洗牌后顺序重新编号，模型路由与声线随参与者移动。常驻服务按 `config.seats[id-1].voice` 选玩家声线。以下为 `preset()` 使用的 12 条多情绪声线与单独的法官声线。模型名是席位显示名，不能据此确定模型服务地址。
 
 | 席号 | 声线 | 席号 | 声线 | 席号 | 声线 |
 | --- | --- | --- | --- | --- | --- |
@@ -264,7 +267,7 @@
 | 3 | 灵渊霆 | 7 | 灵旭扬 | 11 | 灵思齐 |
 | 4 | 灵妩月 | 8 | 灵语烟 | 12 | 灵慈萱 |
 
-法官 `judgeVoice` 为 **灵决冥**。播放器按公开事件选用[本地语音清单](../web/assets/audio/judge-manifest.json)中的 13 条 WAV，文件位于 `web/assets/audio/`。无需后端发送法官音频地址。玩家语音只在 `speech/duel` 投影 `audio/cues/still/links`，情绪由服务端合成。
+法官 `judgeVoice` 为 **灵决冥**。开启语音时，每条公开公告按实际人选、票型和结果合成，发言或过用本席声线。导演夜行录音位于 `observer.audio`，不得复制到顶层。仅在语音关闭或服务降级时使用[本地语音清单](../web/assets/audio/judge-manifest.json)的 13 条 WAV。已定案的连序发言或夜行可在播放期间预演下一幕，未发布的录音禁止读取。真人待决和可接管边界不得提前越过。
 
 | 公开幕与条件 | 文件 |
 | --- | --- |
@@ -275,9 +278,9 @@
 | `exile` 有放逐者或平安日 | `judge-exile.wav` 或 `judge-peace-day.wav` |
 | `finale` 好人胜、狼人胜、和局 | `judge-win-good.wav`、`judge-win-wolf.wav`、`judge-draw.wav` |
 
-选举无徽静音。盲猜每夜只播公开入口，任何私密动作、后续折叠帧和私屏定案均不得触发入夜播报。人声关闭、拖动时间轴或已有玩家录音时禁播法官。两者共用一个媒体元素及倍速，重播本幕按钮或 R 可从头重听。离线自动演播等到媒体自然结束并满足本幕阅读保护时长才推进。线上仍由下一份快照推进，播报不会阻塞裁判。
+无徽也由模型播报，降级时无对应静态片段。盲猜每夜只播公开入口，任何私密动作、后续折叠帧和私屏定案均不得触发入夜播报。人声关闭、拖动时间轴或已有玩家录音时禁播法官。两者共用一个媒体元素及倍速，重播本幕按钮或 R 可从头重听。离线自动演播等到媒体自然结束并满足本幕阅读保护时长才推进。线上仍由下一份快照推进，播报不会阻塞裁判。
 
-四路 CLI 接入时，常规公开发言建议 80～260 字，篇幅不参与合法性判断。每次发言的 `line` 和对应 `history[].line` 保存同一份完整原文。导演流的 `observer.quote` 保留本席自愿提供的完整心声，两轮狼队密谋的 `observer.dialogue[].text` 分别保留每席完整意见。三者均不截断，不为分页拆分裁判回合。密谋整轮结清后才发送，盲猜、共屏和私屏都不得附带导演字段。
+四路 CLI 接入时，常规公开发言建议 80～150 字，篇幅不参与合法性判断。每次发言的 `line` 和对应 `history[].line` 保存同一份完整原文。导演流的 `observer.quote` 保留本席自愿提供的完整心声，两轮狼队密谋的 `observer.dialogue[].text` 分别保留每席完整意见。三者均不截断，不为分页拆分裁判回合。密谋整轮结清后才发送，盲猜、共屏和私屏都不得附带导演字段。
 
 - 单段短句保留电影大字。超过 36 字或有多个分句时，前端滚动提词，可点句回听，按 E 或点击「全文」通读。立场微签仅摘录本次公开原话中的口头声明，不读取心声、底牌或票箱，不写入裁判事实。
 - 心声超过 28 字或补充信息较长时，导演可滚动密思折卷或点击「全思」。狼队长篇密谋独立滚动。展开任一卷暂停本地自动切幕，最后一卷收起后恢复原播放状态。线上仍以新快照为准，撤销权限时立即清除旧视角正文及标签。
@@ -356,9 +359,9 @@
 
 ### 7.1 入口与授权
 
-第 1～6 节的快照与定案协议保持冻结。本节为本机干净根路径补充管理能力。用 Node.js 启动裁判，默认访问 `http://127.0.0.1:3900/`。本机直接 GET 无查询串的根页面时，服务器下发 `arena_admin`，属性为 `Path=/api; HttpOnly; SameSite=Strict`。导演入口同源探测 `GET /api/session`，仅在返回 200 且 `admin: true` 时启用管理能力。静态服务、探测失败或离线调试入口保留离线演练。
+本机使用终端打印的 `http://127.0.0.1:3900/?boot=<一次性引导码>`。页面立即用 `history.replaceState` 移除查询串，向 `POST /api/auth/bootstrap` 发送 `{bootstrapToken}`。裁判核销后返回 `{csrfToken}`，另签发独立随机会话 Cookie `arena_admin`，属性为 `Path=/api; HttpOnly; SameSite=Strict`。会话头仅在导演页内存中保存，关闭或刷新页面须重新授权。未带引导码或观演参数的根路径返回 403。
 
-带 `?stream=` 或 `?s=` 的页面不探测或请求控制面，仅使用第 1～6 节的观演和本席定案通道。管理接口核验令牌、同源请求头及来源页。受限来源页（包括带 `stream`、`s`、`seat`、`public`、`view` 的 Referer）即使附带管理 Cookie 也返回 403。浏览器写操作携带同源 Origin，POST 使用 `application/json`。本机启动脚本可使用本次运行的 `ADMIN_TOKEN` 作为 `X-Admin-Token`，不得写入投屏地址或页面源码。
+所有其他管理接口均要求本机同源、会话 Cookie 和匹配的 `X-Admin-Session`，拒绝地址栏导航及受限来源。仅回环启动器可凭 `X-Admin-Token` 读取 `GET /api/health`。写操作须携带同源 Origin，POST 使用 JSON，最大 256 KB，超限返回 413。开局、控制、接管均携带 `expectedGame`（空闲为 null），在执行前核对，不符返回 409。正式开局拒绝 `seed` 或 `preview`。带观演凭证的页面不请求管理接口。
 
 ### 7.2 管理接口
 
@@ -366,7 +369,7 @@
 | --- | --- |
 | GET `/api/session` | 返回 `{admin:true,status}`。 |
 | GET `/api/state` | 返回对局状态。空闲时 `status=idle`，`links={}`。有对局时包括 `game/status/day/phase/alive/human/blindStart/directorPeeked/canTakeover/links/pace`，可选 `fault` 和 `recordingError`。 |
-| GET `/api/health` | 返回 `cli`、`tts`、`active`。常规检查可执行文件、登录标记及 Codex 的 `pool.available/slots/busy`。追加 `?active=1` 实际调用可用的命令行工具，返回各自的 `probe`。语音使用 `ok/ready/device/queueLength`，不可用时降级为字幕。 |
+| GET `/api/health` | 返回 `cli`、`tts`、`active`。常规检查可执行文件、登录标记及 Codex 的 `pool.available/slots/busy`。主动探活改用 `POST /api/health/probe`，提交 `{}` 后返回各自的 `probe`。语音使用 `ok/ready/device/queueLength`，不可用时降级为字幕。 |
 | POST `/api/games` | 提交 `{config,human,blindStart,pace,speed,voice}`，成功返回 201 和新局状态。板子沿用第 2 节，`human` 为席号或 0，`blindStart` 仅用于未选真人时的盲猜开局。默认 `pace="manual"`、`speed=1`、`voice=true`。前局运行中会先停局归档。 |
 | POST `/api/director/control` | 提交 `{action}`。支持 `step/manual/auto/pause/resume/retry/stop`。调速用 `{action:"speed",speed:0.5}`，可选 0.5、1、2。成功返回更新后的状态。 |
 | POST `/api/takeover` | 提交 `{seat:席号}`。只在未透视、无真人且已结清的可接管边界允许接管在场席。成功返回更新状态、`seat` 和 `links.seat`，原导演凭证立即失效。不可接管返回 409。 |
@@ -374,16 +377,16 @@
 | GET `/api/replays/:id?view=public` | 返回单轨 `{meta,frames}`。默认公开轨。终局或停止后可取 `view=director`，运行中请求全知轨返回 403。两轨均不含私屏对象。 |
 | DELETE `/api/replays/:id` | 删除两轨及其原声，成功返回 204。当前局仍在运行时返回 409。 |
 
-`status` 还可为 `running/ended/stopped/failed`。运行中出现 `fault.retryable=true` 时在原回合等待 `retry`，未透视时只返回脱敏提示。节奏状态 `pace` 包含 `mode/speed/paused/waiting/buffered/stopped`。步进与倍速只控制已结清画面的展示，真人与模型行动均无倒计时。
+`status` 还可为 `running/ended/stopped/failed/interrupted`。运行中出现 `fault.retryable=true` 时在原回合等待 `retry`，未透视时只返回脱敏提示。节奏状态 `pace` 包含 `mode/speed/paused/waiting/buffered/stopped`。步进与倍速只控制已结清画面的展示，真人与模型行动均无倒计时。
 
 ### 7.3 页内直播、分享与回放
 
-导演台读取 `/api/state`，对运行中局在页内调用 `connect`。纯 AI 透视局连接 `links.director` 并默认透视。盲猜或真人局仅连接 `links.public`。一旦订阅导演流即视为已透视，本机切换显示不会恢复接管资格。导演页始终保留干净地址，不导航到状态中的 `entry`。真实切幕只消费 SSE，媒体结束和本幕分句不发步进指令。离开直播时调用返回函数的 `.close()` 释放连接。切到演示或录像不隐式终止后台对局。
+导演台读取 `/api/state`，对运行中局在页内调用 `connect`。纯 AI 透视局连接 `links.director` 并默认透视。盲猜或真人局仅连接 `links.public`。计划透视（`directorExpected`）时在首个隐藏幕等待导演连接（`directorConnected`），实际发送透视快照后锁定 `directorPeeked`，本机切换显示不会恢复接管资格。导演页始终保留干净地址，不导航到状态中的 `entry`。真实切幕只消费 SSE，媒体结束和本幕分句不发步进指令。离开直播时调用返回函数的 `.close()` 释放连接。切到演示或录像不隐式终止后台对局。
 
 共屏地址由 `origin + '/?stream=' + encodeURIComponent(links.public)` 生成。私屏用 `links.seat`，仅交给本人在独立设备打开。换局后旧凭证失效，应分发新链接。只有监听 `0.0.0.0` 时，状态和体检接口才提供非内部 IPv4 的 `lanOrigins` 候选列表，回环监听时为空。选择可达的局域网地址替换分享链接的 `origin`，导演继续访问回环地址。
 
-真实录像保存在 `replays/<局号>/`。播放器只加载所选轨道，时间轴沿原始快照索引，继续使用第 3～4 节的投影规则。已发布的席位 WAV 通过 `/voice/<局号>/<文件名>.wav` 读取，支持 Range。当前页预载席位原声与所需的法官录音后即可断网播放，缺失片段按字幕演出。
+真实录像保存在 `replays/<局号>/`。双轨增量日志使用 NDJSON，结束写入完整 JSON，启动时将遗留运行局标记为 interrupted。播放器只加载所选轨道，时间轴沿原始快照索引，继续使用第 3～4 节的投影规则。已发布的席位 WAV 通过 `/voice/<局号>/<文件名>.wav` 读取，支持 Range。导演专属 `d-<序号>-0.wav` 在直播时须附 `?s=<本局导演流凭证>`，结束后须携带全知回放接口返回的 `X-Replay-Session` 响应头作为请求头。公开与私屏链接均无权读取。当前页预载席位原声与所需的法官录音后即可断网播放，缺失片段按字幕演出。
 
 ### 7.4 启动与退出
 
-双击根目录的 `start-arena.command`，或在终端使用 `HOST=0.0.0.0 PORT=3900 ./start-arena.command` 开放教室局域网。脚本检查 Node.js 和端口，生成临时管理令牌，启动 `server/index.js` 并轮询体检。裁判监听后异步预热 Ming-3.0，`WEREWOLF_TTS_DISABLED=1` 时跳过。就绪后脚本打开本机根页。Ctrl+C 或关闭终端时脚本向本次启动的裁判发送 SIGTERM 并等待退出，由裁判归档、回收模型进程以及本地语音子进程。
+双击根目录的 `start-arena.command`，或在终端使用 `HOST=0.0.0.0 PORT=3900 ./start-arena.command` 开放教室局域网。脚本检查 Node.js 和端口，生成临时管理令牌，启动 `server/index.js` 并轮询体检。裁判监听后异步预热 Ming-3.0，`WEREWOLF_TTS_DISABLED=1` 时跳过。就绪后脚本打开本机一次性导演入口。Ctrl+C 或关闭终端时脚本向本次启动的裁判发送 SIGTERM 并等待退出，由裁判归档、回收模型进程以及本地语音子进程。

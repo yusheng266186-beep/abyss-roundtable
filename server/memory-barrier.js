@@ -5,23 +5,12 @@ const nightRoles = { plot: '狼人', knife: '狼人', guard: '守卫', check: '�
 const polls = ['elect', 'vote', 'revote']
 
 // history 是与前端同源的已公告流水。按当时的票重恢复警长，绝不用今天的徽主重算旧票。
-function publicRecord(history, day) {
+function publicRecord(history) {
   const ballots = [], first = new Map()
   const entries = history.map(entry => {
     const { day: date, title, speaker, line, gone, shot, ballot } = entry
     const item = { day: date, title, line }
-    if (speaker) {
-      item.speaker = speaker
-      if (date < day) {
-        const sentences = line.match(/[^。！？；]*[。！？；]+|[^。！？；]+$/g) || []
-        const kept = sentences.filter((s, i) => i === 0 || i === sentences.length - 1 ||
-          /[0-9零一二三四五六七八九十]|跳|认|狼|民|神|猎|巫|守|验|预言|金水|查杀|投|票|站边|警徽/.test(s))
-        if (kept.length < sentences.length) {
-          item.line = kept.join('…')
-          item.excerpt = true
-        }
-      }
-    }
+    if (speaker) item.speaker = speaker
     if (gone) item.gone = [...gone]
     if (shot) item.shot = [...shot]
     if (ballot && polls.includes(ballot.kind) && ballot.votes.length) {
@@ -49,7 +38,7 @@ function publicView(s, kind) {
     config: { n, wolves, gods: [...gods], villagers, goal, self, sheriff, focus }, day, phase,
     order: [...order], badge, quiet,
     seats: ids(n).map(id => ({ id, alive: alive.includes(id) })),
-    ...publicRecord(history, day)
+    ...publicRecord(history)
   }
   if (order.length) view.direction = direction
   if (['campaign', 'stay'].includes(kind)) view.candidates = [...s.candidates]

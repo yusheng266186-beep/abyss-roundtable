@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { ids, match, preset, SELF, project } from '../../web/js/protocol.js'
+import { ids, match, preset, SELF, project, validate, GODS } from '../../web/js/protocol.js'
 import { GameEngine, dealCards, normalizeConfig } from '../game-engine.js'
 import { DirectorPace, displayMs } from '../director-pace.js'
 import { createApp, createServer } from '../index.js'
@@ -530,34 +530,52 @@ function wav() {
 }
 const ttsClient = {
   health: async () => ({ ok: true, ready: true }),
-  async synthesize({ text, outputPath }) {
+  async synthesize({ text, segments }, { outputPath }) {
+    text ??= segments.map(part => part.text).join('')
     await writeFile(outputPath, wav())
     return { ok: true, duration: 0.01, sampleRate: 44100, cues: [[0, text]] }
   }
 }
 async function harness(t, options = {}) {
   const replayRoot = await temp(t, () => app.close())
-  const app = createApp({ adminToken: admin['x-admin-token'], replayRoot, ttsClient, measure: () => 0,
+  const app = createApp({ bootstrapToken: 'boot', createEngine: opts => new GameEngine({ ...opts, seed }),
+    adminToken: admin['x-admin-token'], replayRoot, ttsClient, measure: () => 0,
     invoke: fake(), healthCheck: async ({ activeProbe }) => Object.fromEntries(
       ['codex', 'agy', 'codebuddy', 'doubao'].map(name => [name, { probe: activeProbe }])), ...options })
-  const api = (path, data, method) => request(app, '/api/' + path, { data, method, headers: admin })
+  const entry = await request(app, '/?boot=boot')
+  assert.equal(entry.status, 200)
+  assert.match(entry.data.toString(), /盐湖之下/)
+  const exchange = await request(app, '/api/auth/bootstrap', { data: { bootstrapToken: 'boot' } })
+  assert.equal(exchange.status, 200)
+  assert.match(exchange.headers['set-cookie'], /Path=\/api; HttpOnly; SameSite=Strict/)
+  const auth = { cookie: exchange.headers['set-cookie'].split(';')[0], 'x-admin-session': exchange.json.csrfToken }
+  const api = (path, data, method) => request(app, '/api/' + path, { data, method, headers: auth })
   const control = (action, speed) => api('director/control', { action, speed })
-  return { app, api, control, replayRoot }
+  return { app, api, control, replayRoot, auth }
 }
 function ballot(frame, choice, note) {
   return { v: 2, version: 2, game: frame.game, seat: frame.seat.id, turn: frame.seat.turn.id, choice, note }
 }
 
 test('静态入口、同源和管理权限，多标签查询凭证优先，重连最新帧，透视立即禁接管', async t => {
-  const { app, api, control } = await harness(t)
+  const { app, api, control, auth } = await harness(t)
   const entry = await request(app, '/')
-  assert.equal(entry.status, 200)
-  assert.match(entry.data.toString(), /盐湖之下/)
-  assert.match(entry.headers['set-cookie'], /HttpOnly/)
-  const cookie = entry.headers['set-cookie'].split(';')[0]
-  assert.equal((await request(app, '/api/session', { headers: { cookie } })).json.admin, true)
-  assert.equal((await request(app, '/api/session', { headers: { cookie, referer: origin + '/?stream=受限' } })).status, 403)
-  assert.equal((await request(app, '/api/state?s=学生', { headers: { cookie } })).status, 403)
+  assert.equal(entry.status, 403)
+  assert.ok(!entry.headers['set-cookie'])
+  assert.equal((await request(app, '/?boot=boot')).status, 403)
+  assert.equal((await request(app, '/api/auth/bootstrap', { data: { bootstrapToken: 'boot' } })).status, 403)
+  const { cookie } = auth
+  assert.equal((await api('session')).json.admin, true)
+  for (const headers of [{cookie}, admin, {'x-admin-session':auth['x-admin-session']},
+    {...auth,'sec-fetch-mode':'navigate'}, {...auth,cookie:'arena_admin=fake'},
+    {...auth,referer: origin+'/?stream=受限'}]) {
+    assert.equal((await request(app, '/api/state', { headers })).status, 403)
+  }
+  assert.equal((await request(app, '/api/health', { headers: admin })).status, 200)
+  assert.equal((await request(app, '/api/health', { headers: admin, remoteAddress:'192.168.1.3' })).status, 403)
+  assert.equal((await request(app, '/api/state?s=学生', { headers: auth })).status, 403)
+  for (const data of [{seed},{preview:false}]) assert.equal((await api('games', data)).status, 400)
+  assert.equal((await api('games', {extra:'测'.repeat(90000)})).status, 413)
   for (const path of ['/api/state','/api/session','/api/replays','/api/health','/api/games','/api/takeover','/api/director/control']) {
     assert.equal((await request(app, path)).status, 403)
   }
@@ -571,43 +589,48 @@ test('静态入口、同源和管理权限，多标签查询凭证优先，重�
   assert.equal((await request(app, '/missing.js')).status, 404)
   assert.match((await request(app, '/js/protocol.js')).headers['content-type'], /javascript/)
   assert.equal((await api('games', { config: { n: 99 } })).status, 400)
-  const health = (await api('health?active=1')).json
+  assert.equal((await api('health?active=1')).json.cli.codex.probe, false)
+  const health = (await api('health/probe', {})).json
   assert.equal(Object.keys(health.cli).length, 4)
   assert.equal(health.cli.codex.probe, true)
   assert.equal(health.tts.ready, true)
-  const { links, game, canTakeover } = (await api('games', { preview: true, pace: 'manual', seed })).json
-  assert.equal(canTakeover, true)
+  const { links, game, canTakeover } = (await api('games', { voice: false, pace: 'manual', expectedGame: null })).json
+  assert.equal(canTakeover, false)
+  for (const path of ['games','director/control','takeover']) {
+    assert.equal((await api(path,{action:'stop',seat:1,expectedGame:'旧局'})).status,409)
+  }
   assert.ok(!links.seat)
   assert.notEqual(links.director, links.public)
   assert.equal((await api('replays/' + game + '?view=director')).status, 403)
   const director = await request(app, links.director)
   assert.match(director.headers['content-type'], /event-stream/)
-  assert.equal(director.latest.phase, 'ready')
+  assert.equal(director.latest.phase, 'night')
   assert.ok(director.latest.observer)
   director.end()
   assert.equal((await api('state')).json.directorPeeked, true)
   assert.equal((await api('takeover', { seat: 1 })).status, 409)
-  const ticket = director.headers['set-cookie'].split(';')[0]
+  assert.equal(director.headers['set-cookie'], undefined)
+  const ticket = 'arena_stream=' + links.director.split('=')[1]
   const portal = await request(app, links.public, { headers: { cookie: ticket } })
   assert.ok(!portal.latest.observer)
   assert.equal((await request(app, '/game/events?s=假', { headers: { cookie: ticket } })).status, 403)
   assert.equal((await request(app, links.director, { headers: { origin: 'http://example.net' } })).status, 403)
-  await control('step')
-  await until(() => portal.latest.phase === 'night')
-  const resumed = await request(app, '/game/events', { headers: { cookie: ticket } })
+  assert.equal(portal.latest.phase, 'night')
+  assert.equal((await request(app, '/game/events', { headers: { cookie: ticket } })).status, 403)
+  const resumed = await request(app, links.director)
   assert.equal(resumed.frames.length, 1)
-  assert.equal(resumed.latest.seq, 2)
+  assert.equal(resumed.latest.seq, 1)
   await control('step')
   await until(() => resumed.latest.observer?.fx === 'plot' && app.state().pace.buffered)
-  assert.equal(resumed.latest.seq, 3)
-  assert.equal(portal.latest.seq, 2)
+  assert.equal(resumed.latest.seq, 2)
+  assert.equal(portal.latest.seq, 1)
   assert.equal((await control('pause')).json.pace.paused, true)
   assert.equal((await control('speed', 2)).json.pace.speed, 2)
   assert.equal((await control('speed', 3)).status, 400)
   assert.equal((await control('resume')).json.pace.paused, false)
-  const next = (await api('games', { human: 1, preview: true })).json
-  assert.ok(resumed.destroyed && !portal.destroyed)
-  assert.equal(portal.latest.game, next.game)
+  const next = (await api('games', { human: 1, voice:false, expectedGame: game })).json
+  assert.ok(resumed.destroyed && portal.destroyed)
+  assert.equal(portal.latest.game, game)
   assert.equal(portal.latest.seq, 1)
   assert.ok(!portal.latest.seat && !portal.latest.observer)
   assert.equal((await request(app, links.director)).status, 403)
@@ -628,12 +651,13 @@ test('真人狼同时收件、非法两退三兜底、锁定幂等、私记隔�
       return text('同伴唯一私密原话')
     }
   }) })
-  const init = (await api('games', { config, human, seed, preview: true, pace: 'manual' })).json
+  const init = (await api('games', { config, human, voice:false, pace: 'manual' })).json
   const links = init.links
   assert.ok(!links.director)
   const pub = await request(app, links.public)
   const seat = await request(app, links.seat)
-  const cookie = seat.headers['set-cookie'].split(';')[0]
+  assert.equal(seat.headers['set-cookie'], undefined)
+  const cookie = 'arena_stream=' + links.seat.split('=')[1]
   const post = async (data, url = links.seat, headers) => (await request(app, url, { data, headers })).status
   await control('auto')
   await until(() => opened && seat.latest.seat.turn)
@@ -651,8 +675,11 @@ test('真人狼同时收件、非法两退三兜底、锁定幂等、私记隔�
   assert.equal(await post({ ...invalid, v: 3 }), 409)
   assert.equal(await post({ ...invalid, turn: '过期' }), 409)
   assert.equal(seat.latest.seq, turn.seq)
+  assert.equal(await post(invalid, '/game/events', { cookie }), 403)
+  assert.equal(await post({...invalid,note:'字'.repeat(90000)}), 413)
+  assert.equal(seat.latest.seq, turn.seq)
   for (let i = 1; i <= 2; i++) {
-    assert.equal(await post(invalid, '/game/events', { cookie }), 204)
+    assert.equal(await post(invalid, links.seat), 204)
     assert.equal(seat.latest.seq, turn.seq + i)
     const updated = seat.latest.seat.turn
     assert.equal(updated.id, invalid.turn)
@@ -688,8 +715,9 @@ test('真人狼同时收件、非法两退三兜底、锁定幂等、私记隔�
   await app.getActive().done
   checkFrames(seat.frames, 'seat')
   checkFrames(pub.frames, 'public')
-  assert.equal(seat.frames.filter(f => f.day === 1 && f.phase === 'night').length, 1 + 3 * 2 + 2)
-  assert.equal(seat.frames.filter(f => f.day === 2 && f.phase === 'night').length, 1 + 3 * 2)
+  assert.equal(seat.frames.filter(f => f.day === 1 && f.phase === 'night').length, 1 + 3 * 2 + 2 + 1)
+  assert.equal(seat.frames.filter(f => f.day === 2 && f.phase === 'night').length, 1 + 3 * 2 + 1)
+  assert.match(seat.frames.filter(f=>f.phase==='night' && f.day===1).at(-1).seat.brief.join(''),/空刀.*弃票.*裁决顺序/)
   assert.doesNotMatch(JSON.stringify(pub.frames), /同伴唯一私密原话|只有本人的私记|attempts|turn|observer/)
   const full = (await api('replays/' + init.game + '?view=director')).json
   assert.doesNotMatch(JSON.stringify(full), /只有本人的私记/)
@@ -702,7 +730,7 @@ test('未透视边界接管继承旧决定、已知查验及心声，锁死旧�
   const { app, api, control } = await harness(t, { invoke: fake(c => {
     if (c.kind === 'check') return { choice: choose(c, wolf), monologue: '验狼记录' }
   }) })
-  const initial = (await api('games', { seed, config, blindStart: true, pace: 'manual' })).json
+  const initial = (await api('games', { voice:false, config, blindStart: true, pace: 'manual' })).json
   const screen = await request(app, initial.links.public)
   assert.equal(screen.latest.human, 0)
   await control('step')
@@ -743,7 +771,7 @@ test('私屏夜幕只送本人查验和确认，女巫有解药照见原始刀�
     if (c.kind === 'knife') return choose(c, target)
   }) })
   for (const human of [seer, witch]) {
-    const { links } = (await api('games', { config, seed, human, preview: true })).json
+    const { links } = (await api('games', { config, voice:false, human })).json
     const seat = await request(app, links.seat)
     await control('auto')
     const turn = await until(() => seat.latest.seat.turn)
@@ -783,12 +811,12 @@ function talk(c) {
 test('发言推送前录音可读，光弦、分句、心声归档和分段读取，回放删除和路径限制', async t => {
   const synth = []
   const { app, api, control, replayRoot } = await harness(t, {
-    invoke: fake(talk), ttsClient: { ...ttsClient, synthesize: async data => {
+    invoke: fake(talk), ttsClient: { ...ttsClient, synthesize: async (data, options) => {
       synth.push(data)
-      return ttsClient.synthesize(data)
+      return ttsClient.synthesize(data, options)
     } }
   })
-  const { links, game } = (await api('games', { config: { n: 5 }, seed, voice: true, preview: true })).json
+  const { links, game } = (await api('games', { config: { n: 5 }, voice: true })).json
   const pub = await request(app, links.public)
   const director = await request(app, links.director)
   const atDelivery = []
@@ -802,17 +830,19 @@ test('发言推送前录音可读，光弦、分句、心声归档和分段读�
   await control('auto')
   await app.getActive().done
   assert.equal(app.state().status, 'ended')
-  assert.equal(synth.length, 1)
-  assert.equal(synth[0].voice, preset(5).seats[0].voice)
-  assert.equal(synth[0].emotion, '惊讶')
-  assert.deepEqual(atDelivery, [wav()])
-  const frame = pub.frames.find(f => f.audio)
+  const speech = synth.find(p=>p.text===spoken)
+  assert.equal(speech.voice, pub.latest.config.seats[0].voice)
+  assert.equal(speech.emotion, '惊讶')
+  assert.ok(synth.some(p=>p.segments?.length))
+  assert.ok(synth.some(p=>p.text==='过。'))
+  assert.ok(atDelivery.length>1 && atDelivery.every(bytes=>bytes.equals(wav())))
+  const frame = pub.frames.find(f => f.line===spoken)
   assert.equal(frame.audio, '/voice/' + game + '/' + frame.seq + '-1.wav')
   assert.equal(frame.line, spoken)
   assert.equal(frame.history.at(-1).line, spoken)
   assert.deepEqual(frame.cues, [[0, spoken]])
   assert.deepEqual(frame.links, [{ from: 1, to: 2, tone: 'gold' }, { from: 1, to: 3, tone: 'red' }])
-  const thoughts = director.frames.find(f => f.audio).observer
+  const thoughts = director.frames.find(f => f.line===spoken).observer
   assert.deepEqual(thoughts.tags, speechAnswer.tags)
   assert.equal(thoughts.quote, speechAnswer.monologue)
   assert.equal(thoughts.thoughts[0].quote, speechAnswer.monologue)
@@ -833,7 +863,7 @@ test('发言推送前录音可读，光弦、分句、心声归档和分段读�
     assert.equal((await request(app, frame.audio, { headers: { range } })).status, 416)
   }
   const [meta] = (await api('replays')).json
-  assert.equal(meta.audioCount, 1)
+  assert.equal(meta.audioCount, pub.frames.filter(f=>f.audio).length)
   assert.equal(meta.status, 'ended')
   assert.equal(meta.result, '和局')
   assert.deepEqual(meta.frames, { public: pub.frames.length, director: director.frames.length })
@@ -864,8 +894,9 @@ test('语音关闭、合成异常和录音缺失均仅送完整字幕，服务�
     return { ok: true, duration: 1, cues: [[0, '文件缺失']] }
   } } })
   for (const voice of [true, true, false]) {
-    const init = (await api('games', { seed, voice, config: { n: 5, sheriff: true }, pace: 'auto' })).json
-    if (!count) {
+    const previous = count
+    const init = (await api('games', { blindStart:true, voice, config: { n: 5, sheriff: true }, pace: 'auto' })).json
+    if (!previous) {
       await until(() => app.state().fault)
       assert.equal((await api('state')).json.fault.retryable, true)
       assert.equal((await control('retry')).status, 200)
@@ -876,13 +907,13 @@ test('语音关闭、合成异常和录音缺失均仅送完整字幕，服务�
     assert.equal(meta.audioCount, 0)
     const f = frames.find(f => f.line === spoken)
     assert.ok(f && !('audio' in f) && !('cues' in f))
+    assert.equal(count>previous, voice)
   }
-  assert.equal(count, 2)
 })
 
 test('真实 TCP 服务、SSE 全局、真人定案和 WAV 分段读取', async t => {
   const replayRoot = await temp(t, () => server.shutdown())
-  const server = createServer({ replayRoot, ttsClient, invoke: fake(talk), measure: () => 0 })
+  const server = createServer({ bootstrapToken:'boot', replayRoot, ttsClient, invoke: fake(talk), measure: () => 0 })
   try {
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
@@ -892,13 +923,16 @@ test('真实 TCP 服务、SSE 全局、真人定案和 WAV 分段读取', async 
     return
   }
   const base = 'http://127.0.0.1:' + server.address().port
-  const html = await fetch(base)
+  const html = await fetch(base+'/?boot=boot')
   assert.equal(html.status, 200)
-  const cookie = html.headers.get('set-cookie').split(';')[0]
+  const login = await fetch(base+'/api/auth/bootstrap',{method:'POST',headers:{origin:base,'content-type':'application/json'},
+    body:JSON.stringify({bootstrapToken:'boot'})})
+  const cookie = login.headers.get('set-cookie').split(';')[0]
+  const { csrfToken } = await login.json()
   await html.text()
   const post = (path, data) => fetch(base + path, { method: 'POST',
-    headers: { cookie, origin: base, 'content-type': 'application/json' }, body: JSON.stringify(data) })
-  const launch = await post('/api/games', { seed, human: 2, config: { n: 5 }, preview: true })
+    headers: { cookie, 'x-admin-session':csrfToken, origin: base, 'content-type': 'application/json' }, body: JSON.stringify(data) })
+  const launch = await post('/api/games', { human: 2, config: { n: 5 } })
   assert.equal(launch.status, 201)
   const { links } = await launch.json()
   const sse = await fetch(base + links.seat)
@@ -939,12 +973,13 @@ test('入夜边界接管，换席不重复入夜，离场后不得再接管', as
   const config = { n: 7 }
   const { wolves: [wolf], villagers: [victim] } = setup(config)
   const { app, api, control } = await harness(t, { invoke: fake(c => c.kind === 'knife' && choose(c, victim)) })
-  const initial = (await api('games', { config, seed, blindStart: true })).json
+  const initial = (await api('games', { config, voice:false, blindStart: true })).json
   const screen = await request(app, initial.links.public)
   assert.equal(screen.latest.phase, 'night')
   const join = await api('takeover', { seat: wolf })
   assert.equal(join.status, 200)
-  assert.equal(screen.latest.human, wolf)
+  assert.equal(screen.latest.phase, 'night')
+  assert.equal((await request(app, initial.links.public)).latest.human, wolf)
   const seat = await request(app, join.json.links.seat)
   await control('step')
   await until(() => seat.latest.seat.turn)
@@ -954,11 +989,13 @@ test('入夜边界接管，换席不重复入夜，离场后不得再接管', as
   assert.equal(screen.frames.filter(f => f.phase === 'night').length, 1)
   checkFrames(screen.frames, 'public')
   checkFrames(seat.frames, 'seat')
-  const second = (await api('games', { config, seed, blindStart: true })).json
+  const second = (await api('games', { config, voice:false, blindStart: true })).json
+  assert.ok(screen.destroyed)
+  const updated = await request(app,second.links.public)
   await control('step')
-  await until(() => screen.latest.phase === 'dawn')
-  assert.equal(screen.latest.game, second.game)
-  assert.ok(!screen.latest.alive.includes(victim))
+  await until(() => updated.latest.phase === 'dawn')
+  assert.equal(updated.latest.game, second.game)
+  assert.ok(!updated.latest.alive.includes(victim))
   assert.equal((await api('takeover', { seat: victim })).status, 409)
   assert.equal((await api('takeover', { seat: wolf })).status, 200)
 })
@@ -967,13 +1004,13 @@ test('暂停中未发布的录音不能猜取，停局换场和重新打开归�
   const gate = Promise.withResolvers()
   let output
   const { app, api, control, replayRoot } = await harness(t, { invoke: fake(talk), ttsClient: {
-    async synthesize(payload) {
-      output = payload.outputPath
+    async synthesize(payload, options) {
+      output = options.outputPath
       await gate.promise
-      return ttsClient.synthesize(payload)
+      return ttsClient.synthesize(payload, options)
     }
   } })
-  const init = (await api('games', { config: { n: 5 }, seed, pace: 'auto' })).json
+  const init = (await api('games', { config: { n: 5 }, blindStart:true, pace: 'auto' })).json
   await until(() => output)
   await control('pause')
   gate.resolve()
@@ -982,7 +1019,7 @@ test('暂停中未发布的录音不能猜取，停局换场和重新打开归�
   const url = '/voice/' + init.game + '/' + file
   assert.equal((await request(app, url)).status, 404)
   assert.equal((await api('takeover', { seat: 1 })).status, 409)
-  await api('games', { preview: true })
+  await api('games', { voice:false })
   assert.equal((await request(app, url)).status, 404)
   const archive = await createReplayStore(replayRoot).loadReplay(init.game, 'public')
   assert.equal(archive.meta.status, 'stopped')
@@ -1000,7 +1037,7 @@ test('故障期间保留真人已锁定暗票，重试仅发给原故障席，�
       throw new Error('模拟并发通道故障')
     }
   }) })
-  const { links } = (await api('games', { config, seed, human, preview: true })).json
+  const { links } = (await api('games', { config, voice:false, human })).json
   const seat = await request(app, links.seat)
   const screen = await request(app, links.public)
   await control('auto')
@@ -1035,11 +1072,17 @@ test('五至十二席混合行动与协议纯核逐批对照，含轮序反转�
       const code = day * 37 + id * 13 + n * 17 + kind.charCodeAt(0)
       return options[code % options.length]
     }
-    const reference = [...match(config, { deal: { ...deal, game: '离线' }, annotate: () => ({}),
+    const seated = new GameEngine({config,seed}).config
+    const reference = [...match(seated, { deal: { ...deal, game: '离线' }, annotate: () => ({}),
       decide: (kind, id, s, options) => script(kind, id, s.day, options, s.round) })]
     const { director } = await play(config, c => script(c.kind, c.id, c.day, c.choices, c.round))
     const comparable = f => {
       const { game, seq, observer, ...fields } = f
+      if (fields.recap) fields.recap = fields.recap.map(line=>line.replace(/　[^　]*裁决顺序[^　]*/g,''))
+      if (fields.phase==='exile' && fields.gone.length) {
+        if (f.game!=='离线') assert.equal(f.quiet,0)
+        fields.quiet=0
+      }
       const { line, fx, source, target, role, inspectResult, guardian, dialogue } = observer
       const history = fields.history.map(h => Object.fromEntries(Object.entries(h).filter(([, v]) => v != null)))
       return JSON.parse(JSON.stringify({ ...fields, history,
@@ -1049,4 +1092,359 @@ test('五至十二席混合行动与协议纯核逐批对照，含轮序反转�
     assert.equal(actual.length, reference.length)
     for (const [i, frame] of reference.entries()) assert.deepEqual(comparable(actual[i]), comparable(frame))
   }
+})
+
+// 屠城保留一狼一好，屠边保留一狼一神一民。隔轮放逐一人，最后连空两轮。
+const boards = []
+for (let n=5; n<=12; n++) {
+  for (let mask=1; mask<16; mask++) {
+    const gods = GODS.filter((_, i) => mask & (1 << i))
+    const config = { ...preset(n), gods, villagers:n-Math.floor(n/3)-gods.length }
+    if (!validate(config).errors.length) boards.push(config)
+  }
+}
+assert.equal(boards.length,45)
+for (const config of boards) {
+  const { n, gods } = config
+  test(n+'席极限轮数 · '+gods.join('、'), async () => {
+    const { deal, wolves, villagers } = setup(config)
+    const keep = [wolves[0],villagers[0]]
+    if (validate(config).goal==='屠边') keep.push(ids(n).find(id=>deal.roles[id]===gods[0]))
+    const gone = ids(n).filter(id=>!keep.includes(id))
+    const pace = new DirectorPace()
+    const engine = new GameEngine({ config, seed, voice:false, pace,
+      onFrame(view,frame) {
+        if (view!=='public') return
+        if (frame.phase==='exile' && frame.gone.length) assert.equal(frame.quiet,0)
+        if (pace.state.waiting) queueMicrotask(()=>pace.step())
+      },
+      invoke:fake(c=>c.kind==='vote' && c.day%2===0 && choose(c,gone[c.day/2-1])) })
+    const end = await engine.run()
+    assert.equal(end.phase,'end')
+    assert.equal(end.day,2*gone.length+2)
+    assert.ok(end.day<=2*n-2)
+    assert.equal(end.result,'和局')
+    assert.deepEqual(end.alive,keep.sort((a,b)=>a-b))
+    assert.doesNotMatch(end.recap.join(''),/裁决顺序|裁决序/)
+  })
+}
+
+test('纯模型局首夜等到导演订阅，预演密谋不提前放音，直播和回放授权互不通用', async t => {
+  const { app, api, control } = await harness(t)
+  const { game, links } = (await api('games',{config:{n:7},voice:true})).json
+  const screen = await request(app,links.public)
+  await until(()=>screen.latest)
+  await control('step')
+  await until(()=>app.getActive().engine.s.nights[0]?.plots.length)
+  assert.equal(app.state().directorExpected,true)
+  assert.equal(app.state().directorConnected,false)
+  assert.equal(app.state().directorPeeked,false)
+  assert.equal(app.getActive().engine.hub.channels.director.seq,1)
+  const director = await request(app,links.director)
+  await until(()=>app.state().pace.buffered)
+  assert.ok(app.state().directorConnected && app.state().directorPeeked)
+  const { audio, cues, fx } = director.latest.observer
+  assert.equal(fx,'plot')
+  assert.equal(audio,'/voice/'+game+'/d-2-0.wav')
+  assert.ok(cues.length)
+  assert.equal(project(director.latest,true).audio,audio)
+  assert.equal(project(director.latest,false).audio,undefined)
+  assert.equal(project(director.latest,true,true).audio,undefined)
+  assert.equal(screen.frames.length,1)
+  const authorized = links.director.slice(links.director.indexOf('?'))
+  const audience = links.public.slice(links.public.indexOf('?'))
+  assert.equal((await request(app,audio)).status,403)
+  assert.equal((await request(app,audio+audience)).status,403)
+  assert.equal((await request(app,audio+authorized)).status,200)
+  const next = app.getActive().engine.pace.buffer.observer.audio
+  assert.equal((await request(app,next+authorized)).status,404)
+  const listing = (await api('replays')).json
+  assert.doesNotMatch(JSON.stringify(listing),/d-\d+-0\.wav/)
+  await control('step')
+  await until(()=>director.latest.observer.audio===next)
+  assert.equal((await request(app,next+authorized)).status,200)
+  await control('stop')
+  assert.equal((await request(app,audio+authorized)).status,403)
+  const publicReplay = await api('replays/'+game)
+  assert.doesNotMatch(JSON.stringify(publicReplay.json),/d-\d+-0\.wav/)
+  assert.ok(!publicReplay.headers['x-replay-session'])
+  const full = await api('replays/'+game+'?view=director')
+  const headers = {'x-replay-session':full.headers['x-replay-session']}
+  assert.ok(headers['x-replay-session'])
+  assert.equal((await request(app,audio,{headers})).status,200)
+  assert.equal((await request(app,audio+audience,{headers})).status,403)
+  assert.equal((await request(app,audio,{headers:{'x-replay-session':'旧凭据'}})).status,403)
+  const human = (await api('games',{config:{n:7},human:1,voice:false})).json
+  assert.equal((await request(app,audio+human.links.seat.slice(human.links.seat.indexOf('?')))).status,403)
+  assert.equal((await request(app,audio,{headers})).status,200)
+  await api('replays/'+game,undefined,'DELETE')
+  assert.equal((await request(app,audio,{headers})).status,403)
+})
+
+test('未到场导演可停局，已开口才启动后一席，单幕缓冲不越过第二席', async t => {
+  const seen = []
+  const { app, api, control } = await harness(t,{invoke:fake(c=>{
+    if (c.kind!=='speak') return
+    seen.push(c)
+    return text('我想听'+c.id+'号再解释一下。')
+  })})
+  await api('games',{voice:false,pace:'auto'})
+  await until(()=>app.getActive().engine.s.nights[0]?.plots.length)
+  assert.equal((await control('stop')).json.status,'stopped')
+  const {links} = (await api('games',{config:{n:5},voice:true})).json
+  const director = await request(app,links.director)
+  await until(()=>director.latest)
+  for (const fx of ['plot','plot','knife','pass','dawn','speech']) {
+    const seq = director.latest.seq
+    await control('step')
+    await until(()=>director.latest.seq>seq && !director.latest.thinking)
+    assert.equal(director.latest.observer.fx || director.latest.fx,fx)
+  }
+  await until(()=>app.state().pace.buffered)
+  const buffered = app.getActive().engine.pace.buffer
+  assert.equal(seen.length,2)
+  assert.equal(director.latest.speaker,seen[0].id)
+  assert.equal(buffered.speaker,seen[1].id)
+  assert.equal(seen[1].pub.history.at(-1).line,director.latest.line)
+  assert.equal((await request(app,buffered.audio)).status,404)
+  await control('step')
+  assert.equal(director.latest.audio,buffered.audio)
+  assert.equal((await request(app,buffered.audio)).status,200)
+  await control('stop')
+})
+
+test('全幕语音按实况配音，法官读票型、交撕徽与枪决，密谋分声线，公开历史无导演文件', async t => {
+  const config = {n:10,sheriff:true,focus:true}
+  const { hunter, villagers:[chief,next,other], wolves:[wolf,a] } = setup(config)
+  const clips = new Map()
+  const {app,api,control} = await harness(t,{
+    ttsClient:{...ttsClient,async synthesize(data,options) {
+      assert.ok(!('outputPath' in data))
+      clips.set(data.file,data)
+      return ttsClient.synthesize(data,options)
+    }},
+    invoke:fake(c=>{
+      if (c.kind==='plot') return {choice:text('密谋意见'+c.id+'号。'),voice_emotion:'生气'}
+      if (c.kind==='knife') return choose(c,c.day===1 ? other : c.day===3 ? next : 0)
+      if (c.kind==='check') return choose(c,wolf)
+      if (c.kind==='guard' && c.day===1) return choose(c,chief)
+      if (c.kind==='medicine' && c.day===1) return selected('救',other)
+      if (c.kind==='run' && [chief,a].includes(c.id)) return selected('参选')
+      if (c.kind==='stay') return selected('留选')
+      if (c.kind==='elect') return choose(c,chief)
+      if (c.kind==='invite' && [wolf,a].includes(c.id)) return choose(c,c.id===wolf?a:wolf)
+      if (c.kind==='vote' && c.day===1 && [hunter,wolf].includes(c.id)) return choose(c,c.id===wolf?hunter:wolf)
+      if (c.kind==='vote' && c.day===2) return choose(c,hunter)
+      if (c.kind==='shot') return choose(c,chief)
+      if (c.kind==='transfer' && c.id===chief) return choose(c,next)
+    })
+  })
+  const {links,game} = (await api('games',{voice:true,config})).json
+  const director = await request(app,links.director)
+  const screen = await request(app,links.public)
+  await control('auto')
+  await app.getActive().done
+  const frames = director.frames
+  checkFrames(frames,'director')
+  checkFrames(screen.frames,'public')
+  assert.equal(screen.latest.phase,'end')
+  assert.doesNotMatch(JSON.stringify(screen.frames),/密谋意见|裁决顺序|d-\d+-0\.wav/)
+  for (const phase of ['night','dawn','run','campaign','stay','waiting','reveal','badge','speak','focus',
+    'pk','last','exile','shot','transfer','end']) assert.ok(screen.frames.some(f=>f.phase===phase),phase)
+  for (const f of screen.frames.filter(f=>f.phase!=='ready')) {
+    assert.equal(f.audio,'/voice/'+game+'/'+f.seq+'-'+(f.speaker||0)+'.wav')
+    assert.ok(f.cues?.length && project(f).audio===f.audio)
+    const data = clips.get(f.audio.split('/').at(-1))
+    assert.equal(data.voice,f.speaker?f.config.seats[f.speaker-1].voice:'灵决冥')
+    if (f.speaker) assert.equal(data.text,'过。')
+    if (f.phase==='reveal') assert.match(data.text,/票.*合计/)
+    if (f.phase==='badge') assert.equal(data.text,chief+'号当选警长。')
+    if (['transfer','shot','run','stay','exile'].includes(f.phase)) assert.equal(data.text,f.line)
+  }
+  for (const f of frames.filter(f=>f.observer.fx)) {
+    const o = f.observer
+    assert.ok(!f.audio && !f.cues)
+    assert.equal(o.audio,'/voice/'+game+'/d-'+f.seq+'-0.wav')
+    const {cues,...incomplete} = o
+    assert.ok(cues.length && !conforms({...f,observer:incomplete}))
+    const data = clips.get(o.audio.split('/').at(-1))
+    if (o.fx==='plot') {
+      assert.deepEqual(data.segments,o.dialogue.map(({id,text})=>({text,voice:f.config.seats[id-1].voice,emotion:'生气'})))
+    } else assert.equal(data.voice,'灵决冥')
+  }
+  const lines = [...clips.values()].map(c=>c.text)
+  for (const sentence of ['狼队落刀'+other+'号。','预言家查验'+wolf+'号，查杀。','守卫守护'+chief+'号。',
+    '女巫使用解药救治'+other+'号。',chief+'号交徽给'+next+'号。',next+'号撕徽。']) assert.ok(lines.includes(sentence),sentence)
+})
+
+test('参与者、席号与身份分开抽签，实际调用通道、声线与本局席位一致', async () => {
+  const config = preset(12)
+  const seen = new Set()
+  const answer = fake()
+  const first = new GameEngine({config,seed,voice:false,pace:quick(),invoke:(id,request)=>{
+    const participant = config.seats[first.deal.seating[id-1]-1]
+    assert.equal(request.seatRoute,participant.model)
+    assert.deepEqual(first.config.seats[id-1],{...participant,id})
+    seen.add(id)
+    return answer(id,request)
+  }})
+  assert.notDeepEqual(first.config.seats,config.seats)
+  const other = new GameEngine({config,seed:'另一局'})
+  assert.notDeepEqual(first.deal.seating,other.deal.seating)
+  assert.notDeepEqual(first.deal.roles,other.deal.roles)
+  await first.run()
+  assert.equal(seen.size,12)
+  assert.deepEqual(config,preset(12))
+})
+
+test('首轮 PK 已上台的真人在对手推演幕也没有复票权', async () => {
+  const engine = new GameEngine({config:{n:7},seed,voice:false})
+  const s = engine.s
+  const [id,other] = setup({n:7}).villagers
+  s.stage = [id]
+  s.phase = 'pk'
+  assert.ok(engine.seatView(id,{phase:'ready'}).brief.includes('无投票权'))
+  assert.ok(engine.seatView(other,{phase:'ready'}).brief.includes('有投票权 · 1 票'))
+  s.phase = 'stay'
+  s.stage = []
+  s.candidates = [other]
+  assert.ok(engine.seatView(other,{phase:'ready'}).brief.includes('无投票权'))
+  s.phase = 'vote'
+  assert.ok(engine.seatView(other,{phase:'ready'}).brief.includes('有投票权 · 1 票'))
+})
+
+test('否定、假设和引述不画光弦，润色失败保留初稿且不进入故障等待', async () => {
+  const line = '我不相信2号。如果他说得对，我保3号。他说“我相信4号”。我怀疑5号。'
+  let rewrites = 0
+  const answer = fake(c=>{
+    if (c.kind==='speak' && c.id===1) return text(line)
+    if (c.kind==='speak' && c.id===2) return {choice:text('随便。'),monologue:'原稿私记'}
+  })
+  const {pub,game} = await play({n:5},null,{invoke:(id,request)=>{
+    if (request.polish) {
+      rewrites++
+      throw new Error('润色通道断开')
+    }
+    return answer(id,request)
+  }})
+  assert.equal(rewrites,2)
+  assert.equal(game.fault,undefined)
+  assert.equal(game.s.private_monologue[2][0].text,'原稿私记')
+  assert.equal(pub.find(f=>f.speaker===2).line,'随便。')
+  assert.deepEqual(pub.find(f=>f.line===line).links,[{from:1,to:5,tone:'red'}])
+})
+
+test('增量日志保留完整双轨，残缺末行、遗留运行局与坏元数据独立恢复', async t => {
+  let app
+  const root = await temp(t,()=>app?.close())
+  const store = createReplayStore(root)
+  const config = preset(5)
+  const game = 'previous'
+  const recorder = await store.start({game,config})
+  const engine = new GameEngine({config,game,seed,voice:false,pace:quick(),invoke:fake(talk),onFrame:recorder.record})
+  const end = await engine.run()
+  await recorder.flush()
+  const files = await readdir(join(root,game))
+  assert.ok(files.includes('public-frames.ndjson') && !files.includes('public-frames.json'))
+  const log = join(root,game,'public-frames.ndjson')
+  const data = await readFile(log,'utf8')
+  assert.equal(data.split(spoken).length,3)
+  await writeFile(log,data+'{"seq":')
+  const broken = await store.start({game:'bad',config})
+  await broken.flush()
+  await writeFile(join(root,'bad','meta.json'),'{')
+  app = createApp({replayRoot:root,ttsClient})
+  await app.ready
+  const rows = await app.store.listReplays()
+  assert.deepEqual(rows.map(row=>row.status),['interrupted'])
+  assert.deepEqual((await app.store.loadReplay(game)).frames.at(-1),JSON.parse(JSON.stringify(end)))
+  const full = (await app.store.loadReplay(game,'director')).frames
+  assert.equal(full.at(-1).observer.thoughts[0].quote,speechAnswer.monologue)
+  await app.store.deleteReplay(game)
+  assert.deepEqual(await app.store.listReplays(),[])
+})
+
+test('停局等待语音任务和在途写入退出，删除后不会复建旧目录', async t => {
+  const hold = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const actions = []
+  const {api,control,replayRoot} = await harness(t,{ttsClient:{
+    async synthesize(data,{signal,outputPath}) {
+      signal.addEventListener('abort',()=>actions.push('中止'))
+      started.resolve()
+      await hold.promise
+      await writeFile(outputPath,wav())
+      actions.push('写毕')
+      return {ok:false}
+    },
+    async cancel(game) {
+      actions.push(game)
+      hold.resolve()
+      await wait(5)
+      actions.push('回收')
+    }
+  }})
+  const {game} = (await api('games',{voice:true})).json
+  await started.promise
+  assert.equal((await control('stop')).json.status,'stopped')
+  assert.deepEqual(actions.slice(0,2),['中止',game])
+  assert.ok(actions.includes('回收') && actions.includes('写毕'))
+  assert.equal((await api('replays/'+game,undefined,'DELETE')).status,204)
+  assert.deepEqual(await readdir(replayRoot),[])
+})
+
+test('停局中止模型主备及同批未启动的席位，等待已启动的任务归还资源', async () => {
+  const started = Promise.withResolvers()
+  let count = 0, closed = 0
+  const engine = new GameEngine({config:{n:12},voice:false,pace:quick(),invoke:async (id,{signal})=>{
+    if (++count===4) started.resolve()
+    await once(signal,'abort')
+    await wait(3)
+    closed++
+    throw Error('请求已撤销')
+  }})
+  const done = engine.run()
+  await started.promise
+  await engine.stop()
+  assert.equal(count,4)
+  assert.equal(closed,4)
+  assert.equal(await done,undefined)
+  assert.ok(!engine.fault)
+})
+
+test('步进预存最多一次，暂停时放行一幕便重新停住',async()=>{
+  const pace = new DirectorPace()
+  const seen = []
+  const show = id => pace.show({phase:'speak',line:'过。'},()=>seen.push(id),{preload:true})
+  pace.step()
+  pace.step()
+  await show(1)
+  assert.equal(pace.state.waiting,false)
+  await show(2)
+  assert.equal(pace.state.waiting,true)
+  pace.pause()
+  pace.step()
+  await show(3)
+  const next=show(4)
+  assert.deepEqual(seen,[1,2,3])
+  assert.ok(pace.state.buffered)
+  pace.step()
+  await next
+  assert.deepEqual(seen,[1,2,3,4])
+  assert.ok(pace.state.waiting)
+  pace.stop()
+})
+
+test('慢共屏堵塞时断开该连接，其他连接和重连快照继续推进',async t=>{
+  const {app,api,control}=await harness(t)
+  const {links}=(await api('games',{voice:false,blindStart:true})).json
+  const slow=await request(app,links.public)
+  const normal=await request(app,links.public)
+  slow.writableNeedDrain=true
+  slow.destroy=()=>slow.end()
+  await control('step')
+  await until(()=>normal.latest.phase==='dawn')
+  assert.ok(slow.destroyed)
+  assert.ok(!normal.destroyed)
+  assert.deepEqual((await request(app,links.public)).latest,normal.latest)
 })

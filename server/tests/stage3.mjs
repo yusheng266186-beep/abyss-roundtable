@@ -13,7 +13,7 @@ import { createReplayStore } from '../recorder.js'
 import { connect, preset, project } from '../../web/js/protocol.js'
 import { ReplayDirector } from '../../web/js/mock-director.js'
 import { timeline, audit } from '../../web/js/debug-studio.js'
-import { entryMode, liveAddress, shareAddress, locks } from '../../web/js/controls.js'
+import { entryMode, liveAddress, shareAddress, locks, preloadRecording } from '../../web/js/controls.js'
 import { hall, setupPanel, healthLamps, sessionPanel, replayCards, profile, report, logPanel } from '../../web/js/panels.js'
 
 const origin = 'http://127.0.0.1:3900'
@@ -27,12 +27,17 @@ function browser(t) {
   t.after(() => { delete globalThis.location })
 }
 
-test('干净根路径静默识别导演，静态预览回退，受限页和离线调试零管理请求', async t => {
-  let response
-  const probe = t.mock.method(globalThis, 'fetch', async path => {
-    assert.equal(path, '/api/session')
-    if (!response) throw new Error('离线')
-    return response
+test('引导码仅兑换一次，干净入口、受限页和离线调试零管理请求', async t => {
+  browser(t)
+  let replaced
+  globalThis.history={replaceState(_,__,path){replaced=path}}
+  t.after(()=>{delete globalThis.history})
+  const probe = t.mock.method(globalThis, 'fetch', async (path,options) => {
+    assert.equal(path, '/api/auth/bootstrap')
+    assert.equal(replaced,'/')
+    assert.equal(options.method,'POST')
+    assert.deepEqual(JSON.parse(options.body),{bootstrapToken:'本机引导码'})
+    return Response.json({csrfToken:'仅此页'})
   })
   const inspect = text => entryMode(new URLSearchParams(text))
   const links = { public: '/game/events?s=教室', seat: '/game/events?s=私屏', director: '/game/events?s=导演' }
@@ -44,11 +49,10 @@ test('干净根路径静默识别导演，静态预览回退，受限页和离�
   assert.ok((await inspect('?stream=')).stream)
   assert.deepEqual(await inspect('?debug=1'), {})
   assert.equal(probe.mock.callCount(), 0)
-  for (response of [null, new Response('未找到', { status: 404 }), new Response('<html>'), Response.json({ admin: false })]) {
-    assert.deepEqual(await inspect(''), {})
-  }
-  response = Response.json({ admin: true })
-  assert.deepEqual(await inspect(''), { admin: true })
+  assert.deepEqual(await inspect(''), {})
+  assert.equal(probe.mock.callCount(),0)
+  assert.deepEqual(await inspect('?boot=本机引导码'), { admin:true, csrfToken:'仅此页' })
+  assert.equal(probe.mock.callCount(),1)
   assert.equal(liveAddress({ links }), links.director)
   assert.equal(liveAddress({ links, blindStart: true }), links.public)
   assert.equal(liveAddress({ links, human: 1 }), links.public)
@@ -126,10 +130,11 @@ async function invoke(id, { userPrompt }) {
 
 async function theatre(t, overrides = {}) {
   const replayRoot = await mkdtemp(join(tmpdir(), 'salt-stage3-'))
-  const app = createApp({ replayRoot, invoke, measure: () => 0,
+  const app = createApp({ bootstrapToken:'boot', replayRoot, invoke, measure: () => 0,
     ttsClient: {
       health: async () => ({ ok: true, ready: true, device: '测试设备', queueLength: 2 }),
-      async synthesize({ text, outputPath }) {
+      async synthesize({ text, segments }, { outputPath }) {
+        text ??= segments.map(part=>part.text).join('')
         await writeFile(outputPath, voice)
         return { ok: true, cues: [[0, text]], duration: 1 }
       }
@@ -141,21 +146,25 @@ async function theatre(t, overrides = {}) {
   t.after(async () => {
     try { await app.close() } finally { await rm(replayRoot, { recursive: true, force: true }) }
   })
-  let cookie
-  async function request(url, data, { method = data ? 'POST' : 'GET', referer = origin + '/', host = '127.0.0.1' } = {}) {
+  let cookie, csrfToken
+  async function request(url, data, { method = data ? 'POST' : 'GET', referer = origin + '/', host = '127.0.0.1', replayKey } = {}) {
     const req = Readable.from(data ? [JSON.stringify(data)] : [])
     const socket = { remoteAddress: '127.0.0.1', server: { address: () => ({ address: host, port: 3900 }) } }
-    const headers = { host: '127.0.0.1:3900', cookie, origin, referer, 'content-type': 'application/json' }
+    const headers = { host: '127.0.0.1:3900', cookie, 'x-admin-session':csrfToken, 'x-replay-session':replayKey, origin, referer, 'content-type': 'application/json' }
     const response = new Output()
     await app(Object.assign(req, { url, headers, method, socket }), response)
     return response
   }
   assert.equal((await request('/api/session')).status, 403)
-  const entry = await request('/')
+  assert.equal((await request('/')).status,403)
+  const entry = await request('/?boot=boot')
   assert.equal(entry.status, 200)
   assert.match(entry.bytes.toString(), /js\/main.js/)
-  assert.match(entry.headers['set-cookie'], /^arena_admin=.+; Path=\/api; HttpOnly; SameSite=Strict$/)
-  cookie = entry.headers['set-cookie'].split(';')[0]
+  const login = await request('/api/auth/bootstrap',{bootstrapToken:'boot'})
+  assert.match(login.headers['set-cookie'], /^arena_admin=.+; Path=\/api; HttpOnly; SameSite=Strict$/)
+  cookie = login.headers['set-cookie'].split(';')[0]
+  assert.equal((await request('/api/session')).status,403)
+  csrfToken = login.json.csrfToken
   assert.equal((await request('/api/session')).json.admin, true)
   const api = (path, data, options) => request('/api/' + path, data, options)
   const control = (action, speed) => api('director/control', { action, speed })
@@ -169,7 +178,7 @@ test('根路径管理全链路、主动体检、盲猜未透视接管、双屏�
   assert.equal(idle.status, 'idle')
   assert.deepEqual(idle.lanOrigins, [])
   const lan = { host: '0.0.0.0' }
-  const health = (await api('health?active=1', null, lan)).json
+  const health = (await api('health/probe', {}, lan)).json
   assert.deepEqual(health.lanOrigins, (await api('state', null, lan)).json.lanOrigins)
   for (const url of health.lanOrigins) assert.match(url, /^http:\/\/(?!127\.)(?:\d+\.){3}\d+:3900$/)
   assert.equal(Object.keys(health.cli).length, 4)
@@ -177,15 +186,13 @@ test('根路径管理全链路、主动体检、盲猜未透视接管、双屏�
   assert.equal(lamps.match(/探活通过/g).length, 4)
   assert.match(lamps, /2 \/ 3 · 锁占用/)
   assert.match(lamps, /测试设备 · 队列 2/)
-  const launch = await api('games', { config, human: 0, preview: true, blindStart: true, pace: 'manual', speed: 1, voice: false })
+  const launch = await api('games', { config, human: 0, blindStart: true, pace: 'manual', speed: 1, voice: false })
   assert.equal(launch.status, 201)
   const { links, game } = launch.json
   const screen = await request(liveAddress(launch.json))
-  assert.equal(screen.latest.phase, 'ready')
+  assert.equal(screen.latest.phase, 'night')
   assert.ok(!screen.latest.observer)
   assert.equal((await control('speed', 2)).json.pace.speed, 2)
-  assert.equal((await control('step')).status, 200)
-  assert.equal(screen.latest.phase, 'night')
   const state = (await api('state')).json
   assert.ok(state.canTakeover && !state.directorPeeked)
   assert.match(profile(project(screen.latest), 1, state.canTakeover), /接管此席亲自玩/)
@@ -244,6 +251,7 @@ test('真实裁判双轨落盘后装入录像，断网逐幕定位、读取 WAV�
   const { app, api, request, replayRoot, control } = await theatre(t)
   const launch = (await api('games', { config, voice: true })).json
   const stream = await request(liveAddress(launch))
+  for (let i=0;i<100 && !stream.chunks.length;i++) await wait(2)
   assert.ok(stream.latest.observer)
   assert.equal((await api('state')).json.directorPeeked, true)
   assert.equal((await api('takeover', { seat: 1 })).status, 409)
@@ -254,16 +262,18 @@ test('真实裁判双轨落盘后装入录像，断网逐幕定位、读取 WAV�
   assert.match(replayCards(rows), /全知回放/)
   const store = createReplayStore(replayRoot)
   let offline = false
-  const fetcher = t.mock.method(globalThis, 'fetch', async path => {
+  const fetcher = t.mock.method(globalThis, 'fetch', async (path,options) => {
     assert.ok(!offline, '断网后不应再请求语音')
-    const res = await request(new URL(path, origin).pathname)
+    const replayKey=options.headers?.['X-Replay-Session']
+    const res = await request(new URL(path, origin).pathname,null,{replayKey})
     assert.equal(res.status, 200)
     return new Response(res.bytes)
   })
   for (const track of ['director', 'public']) {
     const full = track === 'director'
     const recording = await store.loadReplay(launch.game, track)
-    assert.deepEqual((await api('replays/' + launch.game + '?view=' + track)).json, recording)
+    const response = await api('replays/' + launch.game + '?view=' + track)
+    assert.deepEqual(response.json, recording)
     const replay = new ReplayDirector(recording)
     assert.equal(replay.mode, 'replay')
     assert.equal(replay.seek(-1), replay.frames[0])
@@ -275,7 +285,7 @@ test('真实裁判双轨落盘后装入录像，断网逐幕定位、读取 WAV�
       assert.ok(timeline(replay, false).length < steps.length)
     } else assert.doesNotMatch(JSON.stringify(replay.frames), new RegExp(secret))
     offline = false
-    assert.equal(await replay.preload(new AbortController().signal), 0)
+    assert.equal(await preloadRecording(replay,new AbortController().signal,response.headers['x-replay-session']),0)
     offline = true
     const requests = fetcher.mock.callCount()
     const nights = new Set()
@@ -284,11 +294,17 @@ test('真实裁判双轨落盘后装入录像，断网逐幕定位、读取 WAV�
       const view = project(frame, true)
       assert.equal(replay.frame, frame)
       assert.ok(!frame.seat)
-      if (frame.audio) assert.deepEqual(Buffer.from(await replay.audio.get(frame.audio).arrayBuffer()), voice)
+      if (view.audio) assert.deepEqual(Buffer.from(await replay.audio.get(view.audio).arrayBuffer()), voice)
       if (!full) {
         assert.ok(!frame.observer && !frame.thoughts && !frame.identities)
         assert.ok(locks(frame, false).view)
-        assert.ok(audit(frame, view).isolated)
+        // 离线调试器沿用无夜间语音的旧契约，新增的公开入夜音轨逐字段单独核验。
+        if (view.phase==='night') {
+          const { audio, cues, ...dark } = view
+          assert.equal(audio, '/voice/'+frame.game+'/'+frame.seq+'-0.wav')
+          assert.deepEqual(cues, [[0,'天黑了。']])
+          assert.ok(audit(frame,dark).isolated)
+        } else assert.ok(audit(frame,view).isolated)
         if (!view.result) assert.ok(!view.roles && !view.finale && !view.recap)
         if (frame.phase === 'night') {
           assert.ok(!nights.has(frame.day))

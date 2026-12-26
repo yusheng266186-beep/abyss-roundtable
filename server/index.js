@@ -1,9 +1,8 @@
 import http from 'node:http'
 import { networkInterfaces } from 'node:os'
-import { AsyncLocalStorage } from 'node:async_hooks'
-import { channel } from 'node:diagnostics_channel'
+import { writeSync } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
-import { extname, join, sep } from 'node:path'
+import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as cli from './cli/router.js'
 import * as speech from './tts-client.js'
@@ -11,6 +10,11 @@ import { GameEngine } from './game-engine.js'
 import { DirectorPace } from './director-pace.js'
 import { token } from './session-hub.js'
 import { createReplayStore } from './recorder.js'
+
+const startupToken = process.env.ADMIN_TOKEN
+const startupBoot = process.env.ADMIN_BOOTSTRAP_TOKEN
+delete process.env.ADMIN_TOKEN
+delete process.env.ADMIN_BOOTSTRAP_TOKEN
 
 const web = fileURLToPath(new URL('../web/', import.meta.url))
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -30,7 +34,20 @@ function send(res, status, data) {
 async function body(req) {
   if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') error(415, '请提交 JSON')
   const chunks = []
-  for await (const chunk of req) chunks.push(Buffer.from(chunk))
+  let size = 0
+  const limit = 256 * 1024
+  if (Number(req.headers['content-length']) > limit) {
+    req.resume()
+    error(413, '请求正文过大')
+  }
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += Buffer.byteLength(chunk)
+    if (size > limit) {
+      req.resume()
+      error(413, '请求正文过大')
+    }
+    chunks.push(Buffer.from(chunk))
+  }
   let data
   try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { error(400, '请求正文格式无效') }
   if (!data || typeof data !== 'object' || Array.isArray(data)) error(400, '请求正文须为对象')
@@ -103,46 +120,18 @@ async function serveFile(req, res, path, range = false) {
   } finally { await file.close() }
 }
 
-// 只管理本局路由器启动的独立进程组。适配器仍负责在进程关闭后清理临时目录和原子锁。
-const scope = new AsyncLocalStorage()
-function managedCLI() {
-  const events = channel('child_process')
-  const running = new Set()
-  let stopped = false, closing
-  function kill(proc) {
-    try { process.kill(-proc.pid, 'SIGKILL') } catch { proc.kill('SIGKILL') }
-  }
-  function track({ process: proc }) {
-    if (scope.getStore() !== running) return
-    proc.once('spawn', () => {
-      running.add(proc)
-      if (stopped) kill(proc)
-    })
-    proc.once('close', () => running.delete(proc))
-  }
-  events.subscribe(track)
-  const tasks = new Set()
-  return {
-    invoke(...args) {
-      const task = scope.run(running, () => cli.invoke(...args))
-      tasks.add(task)
-      return task.finally(() => tasks.delete(task))
-    },
-    stop() {
-      if (closing) return closing
-      stopped = true
-      for (const proc of running) kill(proc)
-      return closing = Promise.allSettled(tasks).then(() => events.unsubscribe(track))
-    }
-  }
-}
-
 export function createApp(options = {}) {
-  const adminToken = options.adminToken || process.env.ADMIN_TOKEN || token()
+  const adminToken = options.adminToken || startupToken || token()
+  let bootstrapToken = options.bootstrapToken || startupBoot || token()
+  let session
+  const replaySessions = new Map()
   const store = createReplayStore(options.replayRoot)
-  const tts = options.ttsClient || speech
+  const tts = options.ttsClient || speech.createTTSClient(store.root)
   const probe = options.healthCheck || cli.healthCheck
-  let active, closed = false, queue = Promise.resolve()
+  const lifetime = new AbortController()
+  const probes = new Set()
+  const ready = store.recover()
+  let active, closed = false, queue = ready.catch(() => {})
   function serial(work) {
     const result = queue.then(work)
     queue = result.catch(() => {})
@@ -157,6 +146,7 @@ export function createApp(options = {}) {
     const links = hub.links
     const fault = engine.fault
     return { game, status, day: current?.day, phase: current?.phase, alive: current?.alive, human: hub.human,
+      directorExpected: hub.directorExpected, directorConnected: hub.directorConnected,
       pace: pace.state, canTakeover: hub.canTakeover, directorPeeked: hub.directorPeeked, blindStart,
       links, entry: '/?stream=' + encodeURIComponent((blindStart || hub.human ? links.public : links.director) || ''),
       ...(fault && { fault: hub.directorPeeked ? fault : { message: '模型通道故障，等待重试', retryable: true } }),
@@ -167,43 +157,47 @@ export function createApp(options = {}) {
   async function stop() {
     if (!active) return
     const session = active
-    session.engine.stop()
-    session.runner?.stop()
+    await session.engine.stop()
+    await session.done
     if (session.status === 'running') {
+      await session.recorder.finish('stopped')
       session.status = 'stopped'
-      await session.recorder.finish()
     } else await session.recorder.flush()
   }
 
   async function start(data) {
+    await ready
     if (closed) error(409, '服务正在关闭')
-    for (const key of ['voice', 'preview', 'blindStart']) {
+    if ('seed' in data || 'preview' in data) error(400, '正式对局不接受演练选项')
+    for (const key of ['voice', 'blindStart']) {
       if (data[key] !== undefined && typeof data[key] !== 'boolean') error(400, '开局选项须为布尔值')
     }
     if (data.config !== undefined && (!data.config || typeof data.config !== 'object' || Array.isArray(data.config))) {
       error(400, '板子格式无效')
     }
     const pace = new DirectorPace({ mode: data.pace, speed: data.speed, measure: options.measure })
-    let recorder, runner
-    const engine = new GameEngine({ config: data.config, seed: data.seed, human: data.human,
-      voice: data.voice, preview: data.preview, pace, ttsClient: tts,
-      invoke: options.invoke || ((...args) => runner.invoke(...args)),
+    let recorder
+    const createEngine = options.createEngine || (options => new GameEngine(options))
+    const engine = createEngine({ config: data.config, human: data.human, directorExpected: !data.blindStart,
+      voice: data.voice, pace, ttsClient: tts, invoke: options.invoke,
       audioPath: store.resolveAudioPath, onFrame: (view, frame) => recorder.record(view, frame) })
     recorder = await store.start({ game: engine.game, config: engine.config, human: engine.hub.human })
-    active?.engine.hub.carryPublic(engine.hub)
-    await stop()
-    if (!options.invoke) runner = managedCLI()
-    const session = active = { engine, recorder, runner, status: 'running', blindStart: !!data.blindStart }
+    try { await stop() } catch (error) {
+      await recorder.finish('failed')
+      throw error
+    }
+    const session = active = { engine, recorder, status: 'running', blindStart: !!data.blindStart }
     session.done = engine.run().then(async frame => {
-      if (!frame || session.status !== 'running') return
+      if (!frame) return
+      if (frame.phase !== 'end') throw new Error('对局未完成')
+      await recorder.finish('ended')
       session.status = 'ended'
-      await recorder.finish()
     }).catch(async () => {
       session.failure = '对局或录像服务发生异常'
-      session.status = 'failed'
-      engine.stop()
+      await engine.stop()
       await recorder.finish('failed').catch(() => {})
-    }).finally(() => runner?.stop())
+      session.status = 'failed'
+    })
     return state()
   }
 
@@ -228,7 +222,6 @@ export function createApp(options = {}) {
   async function handle(req, res) {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
-    res.setHeader('Referrer-Policy', 'same-origin')
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
     const { method, headers } = req
     const raw = req.url.split('?')[0]
@@ -246,13 +239,13 @@ export function createApp(options = {}) {
         headers['sec-fetch-site'] && !['same-origin','none'].includes(headers['sec-fetch-site']) ||
         referer && referer.origin !== url.origin) error(403, '仅接受同源请求')
 
+    res.setHeader('Referrer-Policy', query.has('boot') ? 'no-referrer' : 'same-origin')
     if (path === '/game/events') {
       const hub = active?.engine.hub
-      const key = query.has('s') ? query.get('s') : cookie.arena_stream
+      const key = query.get('s')
       const view = hub?.authorize(key)
       if (!view) error(403, '无效的观演凭证')
       if (get) {
-        if (query.has('s')) res.setHeader('Set-Cookie', 'arena_stream=' + key + '; Path=/game/events; HttpOnly; SameSite=Strict')
         hub.subscribe(key, res)
         return
       }
@@ -263,25 +256,42 @@ export function createApp(options = {}) {
     }
 
     if (path.startsWith('/api/')) {
-      const supplied = headers['x-admin-token'] ?? cookie.arena_admin
-      if (supplied !== adminToken || query.has('s') || query.has('stream') || referer && restricted(referer)) {
-        error(403, '需要管理权限')
+      if (!local(req, url) || headers['sec-fetch-mode'] === 'navigate' || query.has('s') || query.has('stream') ||
+          referer && restricted(referer)) error(403, '需要本机导演授权')
+      if (!get && headers.origin !== url.origin) error(403, '仅接受同源管理指令')
+      if (post && path === '/api/auth/bootstrap') {
+        const data = await body(req)
+        if (!bootstrapToken || data.bootstrapToken !== bootstrapToken) error(403, '引导码无效或已使用')
+        bootstrapToken = undefined
+        session = { id: token(), csrfToken: token() }
+        res.setHeader('Set-Cookie', 'arena_admin=' + session.id + '; Path=/api; HttpOnly; SameSite=Strict')
+        return send(res, 200, { csrfToken: session.csrfToken })
       }
-      if (!get && !headers['x-admin-token'] && headers.origin !== url.origin) error(403, '仅接受同源管理指令')
+      const launcher = get && path === '/api/health' && headers['x-admin-token'] === adminToken
+      if (!launcher && (!session || cookie.arena_admin !== session.id ||
+          headers['x-admin-session'] !== session.csrfToken)) error(403, '需要管理权限')
+      await ready
       if (path === '/api/session' && get) return send(res, 200, { admin: true, status: active?.status || 'idle' })
       if (path === '/api/state' && get) return send(res, 200, { ...state(), lanOrigins: lanOrigins(req, url) })
-      if (path === '/api/health' && get) {
-        const [providers, voice] = await Promise.all([probe({ activeProbe: query.get('active') === '1' }), tts.health()])
+      if (path === '/api/health' && get || path === '/api/health/probe' && post) {
+        if (post) await body(req)
+        const checking = probe({ activeProbe: post, signal: lifetime.signal })
+        probes.add(checking)
+        let providers, voice
+        try { [providers, voice] = await Promise.all([checking, tts.health()]) }
+        finally { probes.delete(checking) }
         return send(res, 200, { cli: providers, tts: { model: 'Ming-3.0', ...voice }, lanOrigins: lanOrigins(req, url),
           active: active ? { game: active.engine.game, status: active.status } : null })
       }
       if (post && ['/api/games','/api/director/control','/api/takeover'].includes(path)) {
         const data = await body(req)
         const result = await serial(() => {
+          if ('expectedGame' in data && data.expectedGame !== (active?.engine.game ?? null)) error(409, '对局已变更')
           if (path === '/api/games') return start(data)
           if (path === '/api/director/control') return control(data)
           const seat = active?.engine.hub.takeover(data.seat)
           if (!seat) error(409, '当前不可接管该席')
+          active.recorder.takeover(data.seat)
           return { ...state(), seat }
         })
         return send(res, path === '/api/games' ? 201 : 200, result)
@@ -303,6 +313,7 @@ export function createApp(options = {}) {
               await stop()
               active = undefined
             }
+            replaySessions.delete(id)
             await store.deleteReplay(id)
           })
           return send(res, 204)
@@ -317,6 +328,12 @@ export function createApp(options = {}) {
             if (view === 'director') error(403, '进行中的全知内容仅限导演流')
             delete replay.meta.frames.director
           }
+          if (view === 'director') {
+            const key = token()
+            const audio = new Set(replay.frames.map(f => f.observer?.audio).filter(Boolean))
+            replaySessions.set(id, { key, audio })
+            res.setHeader('X-Replay-Session', key)
+          }
           return send(res, 200, replay)
         }
       }
@@ -328,15 +345,28 @@ export function createApp(options = {}) {
       const match = /^\/voice\/([^/]+)\/([^/]+)$/.exec(path)
       if (!match) error(404, '录音不存在')
       const [, game, file] = match
-      const released = active?.engine.game === game ? active.recorder.audio : undefined
+      const current = active?.engine.game === game ? active : undefined
+      let released = current?.recorder.audio
+      if (file.startsWith('d-')) {
+        if (current?.status === 'running') {
+          const hub = current.engine.hub
+          if (hub.authorize(query.get('s')) !== 'director' || !hub.directorConnected || !hub.directorPeeked) error(403, '需要本局导演流')
+          released = current.recorder.directorAudio
+        } else {
+          const grant = replaySessions.get(game)
+          if (!grant || headers['x-replay-session'] !== grant.key || query.has('s') ||
+              !local(req, url) || referer && restricted(referer)) error(403, '需要全知回放授权')
+          released = grant.audio
+        }
+      }
       return serveFile(req, res, await store.audioFile(game, file, released), true)
     }
     const entry = path === '/' || path === '/index.html'
     const file = await realpath(join(web, entry ? 'index.html' : path))
     if (!file.startsWith((await realpath(web)) + sep)) error(403, '路径无效')
-    if (get && entry && !url.search && local(req, url) && !(referer && restricted(referer))) {
-      res.setHeader('Set-Cookie', 'arena_admin=' + adminToken + '; Path=/api; HttpOnly; SameSite=Strict')
-    }
+    if (entry && !url.search) error(403, '请用本机一次性导演入口或本局观演链接进入')
+    if (entry && query.has('boot') && (!local(req, url) || !bootstrapToken || query.size !== 1 ||
+        query.get('boot') !== bootstrapToken)) error(403, '导演入口无效或已使用')
     return serveFile(req, res, file)
   }
 
@@ -350,9 +380,12 @@ export function createApp(options = {}) {
   }
   async function close() {
     closed = true
-    try { await serial(stop) } finally { await Promise.all([active?.runner?.stop(), tts.stop?.()]) }
+    lifetime.abort()
+    try { await serial(stop) } finally { await Promise.allSettled([...probes, tts.stop?.()]) }
   }
-  return Object.assign(app, { handler: app, adminToken, store, state, close,
+  return Object.assign(app, { handler: app, store, state, close, ready,
+    login: port => 'http://127.0.0.1:' + port + '/?boot=' + encodeURIComponent(bootstrapToken),
+    warmup: () => tts.health(),
     getActive: () => active, start: data => serial(() => start(data)), control: data => serial(() => control(data)) })
 }
 
@@ -367,18 +400,21 @@ export function createServer(options = {}) {
   return Object.assign(server, { app, shutdown })
 }
 
-if (import.meta.main) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const server = createServer()
   const host = process.env.HOST || '127.0.0.1'
   const port = Number(process.env.PORT || 3900)
   server.listen(port, host, () => {
+    if (process.env.ARENA_NOTIFY_FD === '3') writeSync(3, 'ready')
     console.log('裁判已启动 http://' + host + ':' + server.address().port)
-    if (process.env.WEREWOLF_TTS_DISABLED !== '1') speech.health().catch(() => {})
+    console.log('本机一次性导演入口 ' + server.app.login(server.address().port))
+    if (process.env.WEREWOLF_TTS_DISABLED !== '1') server.app.warmup().catch(() => {})
   })
   let stopping = false
   async function shutdown() {
     if (stopping) return
     stopping = true
+    setTimeout(() => process.exit(1), 15000).unref()
     try { await server.shutdown() } catch { process.exitCode = 1 }
   }
   process.on('SIGINT', shutdown)

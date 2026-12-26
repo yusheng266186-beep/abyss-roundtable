@@ -7,15 +7,19 @@ from pathlib import Path
 import re
 import signal
 from concurrent.futures import ThreadPoolExecutor
-from tempfile import NamedTemporaryFile
+from collections import OrderedDict
+from secrets import compare_digest, token_hex
+from threading import Event, Lock
+from stat import S_ISLNK
 from time import perf_counter
 
-os.environ.update(
-    HF_HOME="/Volumes/TiPlus7100/Documents/antigravity-scratch/tts-voice-test/hf_cache",
-    HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
-)
+ROOT = Path(__file__).resolve().parents[1]
+CACHE = ROOT.parent / "tts-voice-test/hf_cache"
+if CACHE.exists():
+    os.environ.setdefault("HF_HOME", str(CACHE))
+os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
 
-MODEL = "mlx-community/Ming-3.0-tts-0.5B-bf16"
+MODEL = os.environ.get("WEREWOLF_TTS_MODEL", "mlx-community/Ming-3.0-tts-0.5B-bf16")
 RATE = 44100
 ROSTER = json.loads((Path(__file__).resolve().parents[1] / "config/roster.json").read_text("utf8"))
 VOICES = {s["voice"]: s["emotions"] for s in ROSTER["seats"]}
@@ -111,40 +115,107 @@ def render(model, text, voice):
     return samples[max(0, active[0] - margin):active[-1] + 1 + margin]
 
 
-def synthesize(model, *, text, voice, outputPath, emotion=None, pauseMs=140):
-    import numpy as np
+class Cancelled(Exception):
+    pass
+
+
+def check(active):
+    if active.is_set():
+        raise Cancelled()
+
+
+def valid_game(game):
+    return isinstance(game, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", game)
+
+
+def write_audio(game, file, audio, cancelled, publishing):
     import soundfile as sf
+    # 目录仅由裁判创建。逐层固定目录描述符，拒绝链接，录像删除后不能自行重建。
+    root = os.environ.get("WEREWOLF_REPLAY_ROOT", ROOT / "replays")
+    flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+    directory = os.open(root, flags)
+    try:
+        for part in (game, "audio"):
+            child = os.open(part, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        try:
+            if S_ISLNK(os.stat(file, dir_fd=directory, follow_symlinks=False).st_mode):
+                raise ValueError("禁止链接")
+        except FileNotFoundError:
+            pass
+        check(cancelled)
+        name = token_hex(16) + ".tmp"
+        fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as temp:
+                sf.write(temp, audio, RATE, format="WAV", subtype="PCM_16")
+            with publishing:
+                check(cancelled)
+                os.replace(name, file, src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            try:
+                os.unlink(name, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(directory)
+
+
+def synthesize(model, *, gameId, file, text=None, voice=None, emotion=None, segments=None,
+               pauseMs=140, cache=None, cancelled=None, publishing=None):
+    import numpy as np
     start = perf_counter()
-    path = Path(outputPath)
-    if path.suffix.lower() != ".wav" or not 0 <= pauseMs <= 5000:
-        raise ValueError("请提供 WAV 路径与有效停顿")
-    base = voice if voice in VOICES else ROSTER["judgeVoice"]
-    selected = f"{base}_{emotion}" if emotion in VOICES[base] else base
+    if not valid_game(gameId) or not re.fullmatch(r"(?:d-[1-9]\d*-0|[1-9]\d*-(?:[0-9]|1[0-2]))\.wav", file):
+        raise ValueError("录音位置无效")
+    if not 0 <= pauseMs <= 5000:
+        raise ValueError("停顿无效")
+    if segments is None:
+        segments = [dict(text=text, voice=voice, emotion=emotion)]
+    elif text is not None or not isinstance(segments, list) or not 1 <= len(segments) <= 12:
+        raise ValueError("声段格式无效")
+    cancelled = cancelled or Event()
+    check(cancelled)
     pause = np.zeros(round(RATE * pauseMs / 1000), dtype=np.float32)
     chunks, cues, count = [], [], 0
-    for sentence, caption in split_text(text):
-        try:
-            samples = render(model, sentence, selected)
-        except Exception:
-            if selected == base:
-                raise
-            selected = base
-            samples = render(model, sentence, base)
-        if chunks:
-            chunks.append(pause)
-            count += len(pause)
-        cues.append([count / RATE, caption])
-        chunks.append(samples)
-        count += len(samples)
+    for part in segments:
+        if not isinstance(part, dict) or not isinstance(part.get("text"), str):
+            raise ValueError("正文无效")
+        base = part.get("voice")
+        if base not in VOICES:
+            base = ROSTER["judgeVoice"]
+        mood = part.get("emotion")
+        selected = f"{base}_{mood}" if mood in VOICES[base] else base
+        for sentence, caption in split_text(part["text"]):
+            check(cancelled)
+            key = (base, mood, sentence)
+            samples = cache.get(key) if cache is not None else None
+            if samples is None:
+                try:
+                    samples = render(model, sentence, selected)
+                except Exception:
+                    if selected == base:
+                        raise
+                    selected = base
+                    samples = render(model, sentence, base)
+                # 逐句匹配均方根响度，整轨再限制峰值。缓存只保留短句采样。
+                samples = samples * (0.1 / np.sqrt(np.mean(samples ** 2)))
+                if cache is not None and len(sentence) <= 16 and len(samples) <= RATE * 10:
+                    cache[key] = samples
+                    if len(cache) > 96:
+                        cache.popitem(last=False)
+            else:
+                cache.move_to_end(key)
+            if chunks:
+                chunks.append(pause)
+                count += len(pause)
+            cues.append([count / RATE, caption])
+            chunks.append(samples)
+            count += len(samples)
+    check(cancelled)
     audio = np.concatenate(chunks)
     audio *= 10 ** (-1.5 / 20) / np.max(np.abs(audio))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, suffix=".wav", delete=False) as temp:
-        try:
-            sf.write(temp.name, audio, RATE, subtype="PCM_16")
-            os.replace(temp.name, path)
-        finally:
-            Path(temp.name).unlink(missing_ok=True)
+    write_audio(gameId, file, audio, cancelled, publishing or Lock())
     duration, elapsed = count / RATE, perf_counter() - start
     return dict(ok=True, cues=cues, duration=duration, sampleRate=RATE,
                 genSec=elapsed, rtf=elapsed / duration)
@@ -152,6 +223,8 @@ def synthesize(model, *, text, voice, outputPath, emotion=None, pauseMs=140):
 
 def offline_snapshot():
     # 只核对推理文件，外置盘的离线缓存不含仓库说明等附属文件。
+    if Path(MODEL).is_absolute() and Path(MODEL).is_dir():
+        return Path(MODEL)
     from huggingface_hub import snapshot_download
     return Path(snapshot_download(MODEL, local_files_only=True,
                                   allow_patterns=["*.safetensors", "*.json", "*.txt"]))
@@ -170,6 +243,19 @@ def create_app(worker):
     from aiohttp import web
     loop = asyncio.get_running_loop()
     model = None
+    secret = os.environ.pop("WEREWOLF_TTS_TOKEN", "")
+    if not secret:
+        raise RuntimeError("语音密钥未配置")
+    jobs, cache = {}, OrderedDict()
+    cancelled = OrderedDict()
+    publishing = Lock()
+
+    @web.middleware
+    async def authorize(request, handler):
+        if not compare_digest(request.headers.get("X-TTS-Token", "").encode(), secret.encode()):
+            raise web.HTTPForbidden()
+        return await handler(request)
+
     status = dict(ok=True, ready=False, model=MODEL, queueLength=0, device=None)
 
     async def warmup():
@@ -182,26 +268,54 @@ def create_app(worker):
         return web.json_response(status)
 
     async def generate(request):
-        if not status["ready"]:
-            raise web.HTTPServiceUnavailable()
         if request.content_type != "application/json":
             raise web.HTTPUnsupportedMediaType()
         try:
             data = await request.json()
+            game = data.get("gameId")
+            if not valid_game(game):
+                raise ValueError()
+            if request.path == "/cancel":
+                with publishing:
+                    cancelled[game] = True
+                    if len(cancelled) > 256:
+                        cancelled.popitem(last=False)
+                    for flag in jobs.get(game, {}).values():
+                        flag.set()
+                await asyncio.gather(*jobs.get(game, {}), return_exceptions=True)
+                return web.json_response(dict(ok=True))
+            if game in cancelled:
+                raise Cancelled()
+            if not status["ready"]:
+                raise web.HTTPServiceUnavailable()
+            flag = Event()
+            task = loop.run_in_executor(worker, lambda: synthesize(
+                model, **data, cancelled=flag, cache=cache, publishing=publishing))
+            jobs.setdefault(game, {})[task] = flag
             status["queueLength"] += 1
-            try:
-                result = await loop.run_in_executor(worker, lambda: synthesize(model, **data))
-            finally:
+
+            def finished(future):
                 status["queueLength"] -= 1
-        except (TypeError, ValueError, AttributeError):
-            return web.json_response(dict(ok=False, error="合成参数有误"), status=400)
+                del jobs[game][future]
+                if not jobs[game]:
+                    del jobs[game]
+                future.exception()
+
+            task.add_done_callback(finished)
+            result = await asyncio.shield(task)
+        except Cancelled:
+            return web.json_response(dict(ok=False, error="本局已取消"), status=409)
+        except (TypeError, ValueError, AttributeError, OSError):
+            return web.json_response(dict(ok=False, error="合成参数或录音位置有误"), status=400)
+        except web.HTTPException:
+            raise
         except Exception as error:
             print("语音生成失败", type(error).__name__, flush=True)
             return web.json_response(dict(ok=False, error="语音生成失败"), status=500)
         return web.json_response(result)
 
-    app = web.Application()
-    app.add_routes([web.get("/health", health), web.post("/synthesize", generate)])
+    app = web.Application(middlewares=[authorize], client_max_size=2 * 1024 * 1024)
+    app.add_routes([web.get("/health", health), web.post("/synthesize", generate), web.post("/cancel", generate)])
     return app, warmup
 
 

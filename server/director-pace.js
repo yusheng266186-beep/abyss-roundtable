@@ -11,7 +11,7 @@ export function displayMs(frame, duration = 0) {
   const reading = Math.max(text.length, quote?.length || 0) / 6 + 0.6
   const clip = judgeClip(frame, true)?.split('/').at(-1)
   return Math.max(minimum[frame.observer?.fx || frame.fx] || 1600,
-    1000 * Math.max(duration, reading, lengths.get(clip) || 0))
+    1000 * Math.max(duration ? duration + 0.25 : 0, reading, lengths.get(clip) || 0))
 }
 
 export class DirectorPace {
@@ -34,7 +34,7 @@ export class DirectorPace {
     const now = performance.now()
     if (this.clock) this.remaining -= (now - this.clock.start) * this.clock.speed
     this.clock = null
-    if (!this.paused && this.mode === 'auto') {
+    if (!this.paused && (this.mode === 'auto' || this.announcement)) {
       this.clock = { start: now, speed: this.speed }
       this.timer = setTimeout(() => this.advance(), Math.max(0, this.remaining) / this.speed)
     }
@@ -45,15 +45,23 @@ export class DirectorPace {
     this.clock = null
     this.gate?.resolve()
     this.gate = null
+    this.announcement = false
   }
 
   step() {
-    this.stepping = this.paused && !this.buffer
+    if (this.stopped) return
+    // 已有门闩时只放行一次，等待推理时反复按键最多预存一步。
+    if (!this.gate) {
+      this.credit = true
+      return
+    }
+    this.releaseNext = this.paused && !this.buffer
     this.advance()
   }
   pause() { this.paused = true; this.reschedule() }
   resume() {
     this.paused = false
+    this.releaseNext = this.credit = false
     if (this.held) this.advance()
     else this.reschedule()
   }
@@ -75,8 +83,16 @@ export class DirectorPace {
   // 普通幕由生产者等待放行。允许预演时仅提前计算一幕，发布仍须等前幕放行。
   async show(frame, publish, { duration, preload = false, silent = false } = {}) {
     if (this.stopped) return
-    if (frame.thinking || frame.seat?.turn || silent) return publish()
-    if (this.paused && !this.gate && !this.stepping) {
+    if (frame.thinking || frame.phase === 'waiting' || frame.seat?.turn || silent) {
+      if (frame.phase === 'waiting' && duration && !silent) {
+        this.remaining = this.measure(frame, duration)
+        this.announcement = true
+        this.gate = Promise.withResolvers()
+        this.reschedule()
+      }
+      return publish()
+    }
+    if (this.paused && !this.gate && !this.releaseNext && !this.credit) {
       this.held = true
       this.gate = Promise.withResolvers()
     }
@@ -87,13 +103,15 @@ export class DirectorPace {
       this.buffer = null
       if (this.stopped) return
     }
-    this.stepping = false
+    const prepaid = this.credit && !this.paused && this.mode === 'manual'
+    this.releaseNext = this.credit = false
     if (frame.phase === 'end') return publish()
     this.remaining = this.measure(frame, duration)
     this.gate = Promise.withResolvers()
     const wait = this.gate.promise
     publish()
-    this.reschedule()
+    if (prepaid) this.advance()
+    else this.reschedule()
     if (!preload) await wait
   }
 }

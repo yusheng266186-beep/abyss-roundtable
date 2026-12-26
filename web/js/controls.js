@@ -1,16 +1,43 @@
 import {icon,safe,corners} from './icons.js'
 
-// 先分离带凭证的观演入口，只有干净的本机入口才探测控制面。
+// 引导码只兑换一次，管理头仅保存在当前导演页的内存里。
 export async function entryMode(query) {
   if (query.has('stream')) return {stream:query.get('stream') || '/game/events?s='}
   if (query.has('s')) return {stream:'/game/events?s='+encodeURIComponent(query.get('s'))}
-  if (!query.size) {
+  if (query.size===1 && query.has('boot')) {
+    const bootstrapToken=query.get('boot')
+    history.replaceState(null,'',location.pathname)
+    query.delete('boot')
     try {
-      const session=await fetch('/api/session')
-      if (session.status===200 && (await session.json()).admin===true) return {admin:true}
-    } catch { /* 静态预览没有裁判 */ }
+      const response=await fetch('/api/auth/bootstrap',{method:'POST',credentials:'same-origin',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({bootstrapToken})})
+      if (response.ok) {
+        const {csrfToken}=await response.json()
+        if (csrfToken) return {admin:true,csrfToken}
+      }
+    } catch { /* 未授权时不请求管理接口 */ }
   }
   return {}
+}
+
+// 全知回放单独授权，只将密谋与夜行原声交给本页的回放播放器。
+export async function preloadRecording(replay,signal,replayKey) {
+  let missing=await replay.preload(signal)
+  if (!replayKey) return missing
+  const paths=new Set(replay.frames.map(f=>f.observer?.audio).filter(Boolean)).values()
+  const load=async()=>{
+    for (const path of paths) {
+      signal.throwIfAborted()
+      if (!/^\/voice\/[\w-]+\/d-\d+-0\.wav$/.test(path)) continue
+      const response=await fetch(path,{signal,headers:{'X-Replay-Session':replayKey}}).catch(()=>null)
+      const blob=response?.ok?await response.blob().catch(()=>null):null
+      if (!blob) missing++
+      replay.audio.set(path,blob)
+    }
+  }
+  await Promise.all(Array.from({length:4},load))
+  signal.throwIfAborted()
+  return missing
 }
 
 export const liveAddress=({links,blindStart,human})=>blindStart || human?links.public:links.director

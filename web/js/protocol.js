@@ -2,7 +2,7 @@
 // SSE 每条 message 为一个完整 JSON 快照（重连仅取递增的 seq）：
 // {v:2, game, seq, config, day, phase, alive, badge, order, direction,
 //  title, line, speaker?, thinking?, pair?, shot?, ballots, history, result?, roles?, recap?,
-//  observer?:{title?,line?,speaker?,quote?,detail?,dialogue?,role?,fx?,target?}, seat?:{id,role,rights,brief,records,turn?,potions?}}
+//  observer?:{title?,line?,audio?,cues?,speaker?,quote?,detail?,dialogue?,role?,fx?,target?}, seat?:{id,role,rights,brief,records,turn?,potions?}}
 // history 只含公开记录 {day,title,speaker?,line,links?,ballot?}。roles、recap 与 finale.nights 只随终局发送。
 // 夜间对外只有 night。服务器按会话分流，玩家流禁止附 observer 或他席私讯，
 // 未结清的共同行动不得广播。不广播其他人的提交、改错、锁定与顺序。
@@ -159,13 +159,17 @@ export function project(frame,god=false,privateSeat=false) {
   const fields=['v','version','game','seq','config','day','phase','alive','badge','order','direction',
     'ballots','history','quiet','human']
   const fx=phase==='transfer'?(frame.badge?'transfer':'tear'):publicEvents[phase]
+  // 公告只接受成对的公开录音和分句。导演夜行原声仅可从 observer 展开。
+  if ((fx || phase==='night') && frame.audio && frame.cues?.length && !/(?:^|\/)d-\d+-0\.wav/.test(frame.audio)) {
+    if (phase!=='night' || !observer?.fx && (!frame.fx || frame.fx==='night')) fields.push('audio','cues')
+  }
   if (phase==='night') {
     pub.fx='night'
     pub.line='天黑了。'
     pub.title='第 '+frame.day+' 夜 · 暗幕'
   } else {
     if (fx) pub.fx=fx
-    if (fx==='speech' || fx==='duel') fields.push('speaker','pair','audio','cues','still','links')
+    if (fx==='speech' || fx==='duel') fields.push('speaker','pair','still','links')
     if (phase==='waiting') fields.push('kind','voters')
     // 暗投始终展示整组选民，不能按模型返回顺序逐个熄灭。夜行与私有回合不投影推演者。
     if (frame.thinking && phase!=='turn' && phase!=='end') {
@@ -191,7 +195,8 @@ export function project(frame,god=false,privateSeat=false) {
     return {...pub,identities,thoughts,potions}
   }
   const id=actor(frame,observer)
-  const {role,dialogue,...details}=observer
+  const {role,dialogue,audio,cues,...details}=observer
+  if (phase==='night' && observer.fx && audio && cues?.length) Object.assign(details,{audio,cues})
   if (phase==='night' && observer.fx==='plot' && dialogue) details.dialogue=dialogue
   const reflectionRole=id ? observer.identities?.[id] ?? role ?? null : null
   return {...pub,...details,observer:{role:reflectionRole},reflectionRole,reflectionSeat:reflectionRole?id:null}

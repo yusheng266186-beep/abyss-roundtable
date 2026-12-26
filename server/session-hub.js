@@ -14,6 +14,16 @@ function packet(frame) {
   return 'id: ' + frame.game + '-' + frame.seq + '\ndata: ' + JSON.stringify(frame) + '\n\n'
 }
 
+// 一条完整快照即可重连。慢连接尚未排空又遇到新幕时关闭，禁止无限堆积。
+function write(res, message) {
+  if (res.writableNeedDrain) {
+    res.destroy()
+    return false
+  }
+  res.write(message)
+  return true
+}
+
 function disconnect(channel) {
   for (const client of channel.clients) client.end()
   channel.clients.clear()
@@ -21,17 +31,23 @@ function disconnect(channel) {
 }
 
 export class SessionHub {
-  constructor({ game, human = 0, getSeat, atBoundary, onFrame }) {
+  constructor({ game, human = 0, directorExpected = false, getSeat, atBoundary, onFrame }) {
     this.game = game
     this.human = human
     this.getSeat = getSeat
     this.atBoundary = atBoundary
     this.onFrame = onFrame
+    this.directorExpected = directorExpected && !human
     this.directorPeeked = false
+    this.firstDirector = Promise.withResolvers()
     this.locked = new Set()
     this.channels = { director: stream(!human), public: stream(true), seat: stream(human) }
   }
 
+  get directorConnected() { return this.channels.director.clients.size > 0 }
+  waitForDirector() {
+    if (this.directorExpected && !this.directorPeeked && !this.closed) return this.firstDirector.promise
+  }
   get directorToken() { return this.channels.director.token }
   get publicToken() { return this.channels.public.token }
   get seatToken() { return this.channels.seat.token }
@@ -48,21 +64,25 @@ export class SessionHub {
   subscribe(key, res) {
     const view = this.authorize(key)
     if (!view) return false
-    if (view === 'director') this.directorPeeked = true
     const channel = this.channels[view]
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' })
     res.flushHeaders?.()
     const clients = channel.clients
     clients.add(res)
-    const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15000)
+    const heartbeat = setInterval(() => write(res, ': keepalive\n\n'), 15000)
     heartbeat.unref()
     res.once('close', () => {
       clearInterval(heartbeat)
       clients.delete(res)
     })
-    if (channel.latest) res.write(packet(channel.latest))
+    if (channel.latest && write(res, packet(channel.latest)) && view === 'director') this.peek()
     return true
+  }
+
+  peek() {
+    this.directorPeeked = true
+    this.firstDirector.resolve()
   }
 
   send(view, data) {
@@ -72,7 +92,9 @@ export class SessionHub {
     if (view !== 'seat') this.onFrame?.(view, frame)
     if (!channel.clients.size) return
     const message = packet(frame)
-    for (const res of channel.clients) res.write(message)
+    for (const res of channel.clients) {
+      if (write(res, message) && view === 'director') this.peek()
+    }
   }
 
   publish(frame) {
@@ -84,6 +106,10 @@ export class SessionHub {
     if (frame.phase === 'night') this.nightDay = frame.day
     this.send('public', fields)
     if (this.human) this.sendSeat(fields)
+  }
+
+  refreshNight(frame) {
+    this.sendSeat(publicFrame(frame))
   }
 
   sendSeat(base, turn) {
@@ -121,14 +147,15 @@ export class SessionHub {
     const receipt = p.fields.phase === 'night' ? p.fields :
       latest.thinking || latest.phase === 'waiting' ? latest :
         { ...p.fields, phase: 'ready', line: '已定案。' }
-    this.sendSeat(receipt)
+    const { audio, cues, ...ack } = receipt
+    this.sendSeat(ack)
     p.resolve(result)
     return 204
   }
 
   get canTakeover() {
     const frame = this.channels.public.latest
-    return !!(frame && !this.closed && !this.human && !this.directorPeeked && !this.pending &&
+    return !!(frame && !this.closed && !this.human && !this.directorExpected && !this.directorPeeked && !this.pending &&
       frame.phase !== 'end' && this.atBoundary())
   }
 
@@ -137,24 +164,23 @@ export class SessionHub {
     disconnect(this.channels.director)
     this.human = id
     this.channels.seat.token = token()
-    const current = { ...this.channels.public.latest, human: id }
-    // 入夜边界换席只更新落座信息，不再发布第二个入夜事件。
+    const { audio, cues, ...current } = this.channels.public.latest
+    current.human = id
+    // 入夜不重发暗幕。后续重连和私屏沿用夜色，不重复播报前一幕。
     if (current.phase === 'night') {
-      const { fx, ...seating } = current
-      this.send('public', { ...seating, phase: 'ready', title: '真人入席', line: id + '号已接管。' })
-    } else this.send('public', current)
-    this.sendSeat(current)
+      this.channels.public.latest = current
+      this.sendSeat(current)
+    } else {
+      const seating = publicFrame({ ...current, phase: 'ready', title: '真人入席', line: id + '号已接管。' })
+      this.send('public', seating)
+      this.sendSeat(seating)
+    }
     return this.links.seat
-  }
-
-  // 连续放映时只交接已打开的共屏。旧凭证失效，透视与私屏须按新局重新授权。
-  carryPublic(next) {
-    next.channels.public.clients = this.channels.public.clients
-    this.channels.public.clients = new Set()
   }
 
   close() {
     this.closed = true
+    this.firstDirector.resolve()
     this.pending?.resolve()
     this.pending = null
     for (const channel of Object.values(this.channels)) disconnect(channel)

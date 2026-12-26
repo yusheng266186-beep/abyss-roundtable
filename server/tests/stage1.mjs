@@ -13,6 +13,7 @@ import { compilePrompts } from '../prompts.js'
 import { decide, qualityGate } from '../quality-gate.js'
 import { createRouter, roster, runBatch } from '../cli/router.js'
 import { invoke as codex, withCodexLock } from '../cli/codex-adapter.js'
+import { execute, invokeCLI } from '../cli/common.js'
 import { invoke as agy } from '../cli/agy-adapter.js'
 import { invoke as codebuddy } from '../cli/codebuddy-adapter.js'
 import { invoke as doubao } from '../cli/doubao-adapter.js'
@@ -98,7 +99,8 @@ test('六种身份物理隔离，只有本席私记，夜间全桌共用公开�
     assert.ok(!('knife' in ctx.private))
     assert.deepEqual(ctx.public.history.at(-1).line, s.history.at(-1).line)
     assert.match(ctx.public.history[0].line, /3号说自己是预言家.*七号/)
-    assert.ok(ctx.public.history[0].excerpt)
+    assert.equal(ctx.public.history[0].line, s.history[0].line)
+    assert.ok(!('excerpt' in ctx.public.history[0]))
     assert.deepEqual(ctx.public.history[1].gone, [10])
     assert.equal(ctx.public.config.goal, '屠边')
     assert.equal(ctx.public.seats.at(-1).alive, false)
@@ -254,9 +256,9 @@ for (const kind of Object.keys(ACTIONS)) {
 
 test('解析带围栏的正文和转义括号，不代猜、不截断、不代选多个动作', async () => {
   const { turn } = forKind('medicine')
-  const raw = '日志\n~~~json\n{"choice":{"action":" 毒 ","target":" 3 "}}\n~~~'
+  const raw = '~~~json\n{"choice":{"action":"毒","target":3}}\n~~~'
   assert.deepEqual(qualityGate(turn, raw).choice, {action:'毒', target:3})
-  for (const value of ['3号','3.0','三','',null,[3],true,{},99]) {
+  for (const value of ['3',' 3 ','3号','3.0','三','',null,[3],true,{},99]) {
     assert.equal(qualityGate(turn, { choice: {action:'毒',target:value} }).attempts, 1)
   }
   const two = '{"choice":{"action":"救","target":5}} {"choice":{"action":"毒","target":3}}'
@@ -268,7 +270,7 @@ test('解析带围栏的正文和转义括号，不代猜、不截断、不代�
   assert.match(qualityGate(guard.turn, {choice:{action:'守',target:8}}).error, /上夜已守 8 号/)
   const long = '他说"}"是个陷阱，{结果呢？' + '。'.repeat(300)
   const speech = forKind('speak').turn
-  assert.equal(qualityGate(speech, '提示\n' + JSON.stringify({choice:{action:'发言',text:long}})).choice.text, long)
+  assert.equal(qualityGate(speech, JSON.stringify({choice:{action:'发言',text:long}})).choice.text, long)
   await assert.rejects(decide(guard, async () => { throw Error('断线') }), /断线/)
 })
 
@@ -293,7 +295,8 @@ test('狼人公开自爆、出戏和水话仅润色一次，合法短辩及主�
     let calls = 0
     const result = await decide(ctx, async () => ({data: ++calls === 1 ? original : edit}))
     assert.equal(calls, 2)
-    assert.deepEqual(result.choice, (edit || original).choice)
+    assert.deepEqual(result.choice, edit?.choice.action === '发言' ? edit.choice : original.choice)
+    assert.equal(result.monologue, original.monologue)
   }
   let count = 0
   const final = await decide(ctx, async () => {
@@ -313,7 +316,7 @@ test('路由超时重试一次再切热备，主备全断不生成任何选择',
       assert.equal(options.timeoutMs, 180000)
       throw Object.assign(Error('超时'), { code: 'ETIMEDOUT' })
     },
-    codebuddy: async ({ model }) => { seen.push(model); return { model } }
+    codebuddy: async ({ model }) => { seen.push(model); return { model, data: {} } }
   } })
   assert.equal((await router.invoke(4, {})).model, 'deepseek-v4.1-flash')
   assert.deepEqual(seen, ['person-deepseek-v4-pro-ga-260813','person-deepseek-v4-pro-ga-260813','deepseek-v4.1-flash'])
@@ -343,16 +346,16 @@ test('Codex 进程内排队，原子目录锁独占，外部持锁时热备且�
       assert.equal(await readFile(join(lockDir, 'pid'), 'utf8'), String(process.pid))
       await wait(10)
       active--
-      return 1
+      return { data: 1 }
     },
-    agy: async () => 2
+    agy: async () => ({ data: 2 })
   } })
-  assert.deepEqual(await runBatch(ids(5).map(() => () => router.invoke(1, {}))), [1,1,1,1,1])
+  assert.deepEqual(await runBatch(ids(5).map(() => async () => (await router.invoke(1, {})).data)), [1,1,1,1,1])
   assert.equal(peak, 1)
   await assert.rejects(access(lockDir))
   await mkdir(lockDir)
   await writeFile(join(lockDir, 'pid'), '外层持有')
-  assert.equal(await router.invoke(1, { timeoutMs: 12 }), 2)
+  assert.equal((await router.invoke(1, { timeoutMs: 12 })).data, 2)
   assert.equal(await readFile(join(lockDir, 'pid'), 'utf8'), '外层持有')
   await rm(lockDir, { recursive: true })
   await assert.rejects(withCodexLock(async () => { throw Error('执行失败') }, {lockDir}), /执行失败/)
@@ -370,6 +373,7 @@ test('四路适配器实际创建子进程，核对参数、长标准输入、�
   env(t, 'CODEX_POOL_SCRIPT', pool)
   env(t, 'CODEX_POOL_PYTHON', 'python3')
   for (const name of ['CODEX','AGY','CODEBUDDY','DOUBAO']) env(t, name + '_BIN', cli)
+  for (const key of ['ADMIN_TOKEN','ADMIN_BOOTSTRAP_TOKEN','WEREWOLF_TTS_TOKEN','HF_TOKEN','OTHER_API_KEY']) env(t,key,'不可传递')
   await writeFile(pool, `
 import sys,os,json
 assert os.path.exists(os.path.join(os.path.dirname(__file__),'lock','pid'))
@@ -386,6 +390,9 @@ const fs = require('node:fs')
 const args = process.argv.slice(2)
 const get = key => args[args.indexOf(key) + 1]
 const input = fs.readFileSync(0,'utf8')
+for (const key of ['ADMIN_TOKEN','ADMIN_BOOTSTRAP_TOKEN','WEREWOLF_TTS_TOKEN','HF_TOKEN','OTHER_API_KEY']) {
+  if (process.env[key]) throw Error('越权环境变量')
+}
 const data = { args, input, home:process.env.CODEX_HOME, noUpdate:process.env.DOUBAO_CLI_NO_UPDATE_CHECK }
 const model = get('--model')
 if (args.includes('exec')) {
@@ -409,7 +416,8 @@ else {
   const options = { systemPrompt:'系统', userPrompt:'本席', jsonSchema, timeoutMs:3000 }
   const a = await agy({...options, model:'agy'})
   assert.equal(a.provider, 'agy')
-  assert.deepEqual(a.data.args.slice(0,6), ['-p','系统\n\n本席','--model','agy','--effort','high'])
+  assert.deepEqual(a.data.args.slice(0,6), ['-p','-','--model','agy','--effort','high'])
+  assert.equal(a.data.input,'系统\n\n本席')
   assert.deepEqual(a.data.schema, jsonSchema)
   assert.ok(a.data.args.includes('3s'))
   await assert.rejects(access(a.data.args[a.data.args.indexOf('--json-schema')+1]))
@@ -464,10 +472,13 @@ assert parts == [('[Sigh]'+spoken(a),a),('[Uhm]'+spoken(b),b)], parts
 })
 
 test('用已知采样验证情绪回退、静音裁切、拼接时钟、归一化和 PCM_16 实际读写', async t => {
-  const path = join(await temp(t), 'test.wav')
+  const dir = await temp(t)
+  const path = join(dir, 'game', 'audio', '1-1.wav')
+  await mkdir(join(dir, 'game', 'audio'), {recursive:true})
   const python = process.env.WEREWOLF_TTS_PYTHON || process.env.TTS_PYTHON || '../tts-voice-test/.venv/bin/python'
   execFileSync(python, ['-B','-c',`
-import sys,numpy as np,soundfile as sf
+import sys,os,numpy as np,soundfile as sf
+os.environ['WEREWOLF_REPLAY_ROOT']=sys.argv[2]
 from types import SimpleNamespace
 from server.tts_daemon import synthesize, RATE
 voices=[]
@@ -478,7 +489,7 @@ class TestModel:
         signal=np.pad(np.tile([.2,-.2],4410),(5000,6000))+.005
         yield SimpleNamespace(audio=signal, sample_rate=RATE)
 def run(voice,emotion,pause=140):
-    return synthesize(TestModel(),text='测'*65,voice=voice,emotion=emotion,outputPath=sys.argv[1],pauseMs=pause)
+    return synthesize(TestModel(),text='测'*65,voice=voice,emotion=emotion,gameId='game',file='1-1.wav',pauseMs=pause)
 r=run('灵阅川','生气')
 assert voices==['灵阅川_生气','灵阅川','灵阅川'],voices
 x,sr=sf.read(sys.argv[1])
@@ -493,7 +504,15 @@ assert run('灵阅川','惊讶',0)['cues'][1][0]==length/RATE
 assert voices[-2:]==['灵阅川','灵阅川']
 run('无效音色','自造情绪')
 assert voices[-2:]==['灵决冥','灵决冥']
-`,path])
+from collections import OrderedDict
+cache=OrderedDict()
+parts=[dict(text='过。',voice=v) for v in ('灵阅川','灵妙音')]
+for n in (1,2):
+    r=synthesize(TestModel(),segments=parts,gameId='game',file=f'd-{n}-0.wav',cache=cache)
+    assert r['cues']==[[0,'过。'],[(length+gap)/RATE,'过。']]
+assert voices[-2:]==['灵阅川','灵妙音'] and len(cache)==2
+assert len(voices)==9,voices
+`,path,dir])
 })
 
 test('语音禁用、复用实例、服务异常和子进程不可用时返回字幕降级', async t => {
@@ -502,6 +521,7 @@ test('语音禁用、复用实例、服务异常和子进程不可用时返回�
   env(t, 'WEREWOLF_TTS_DISABLED', '1')
   assert.deepEqual(await synthesize({}), fallback)
   env(t, 'WEREWOLF_TTS_DISABLED', '0')
+  env(t, 'WEREWOLF_TTS_TOKEN', '外部实例密钥')
   env(t, 'WEREWOLF_TTS_URL', 'http://127.0.0.1:12345/')
   const fetcher = t.mock.method(globalThis, 'fetch', async url => {
     if (url.endsWith('/health')) return Response.json({ok:true, ready:true})
@@ -509,6 +529,7 @@ test('语音禁用、复用实例、服务异常和子进程不可用时返回�
   })
   assert.equal((await health()).ready, true)
   assert.deepEqual(await synthesize({text:'测试'}), fallback)
+  assert.equal(fetcher.mock.calls[0].arguments[1].headers['X-TTS-Token'], '外部实例密钥')
   assert.equal(fetcher.mock.calls[1].arguments[0], 'http://127.0.0.1:12345/synthesize')
   env(t, 'WEREWOLF_TTS_URL', null)
   env(t, 'WEREWOLF_TTS_PYTHON', join(await temp(t), 'missing'))
@@ -536,30 +557,52 @@ def load():
     threads.append(threading.get_ident())
     return Model(),'测试设备'
 daemon.load=load
+os.environ["WEREWOLF_TTS_TOKEN"]="secret"
+os.environ["WEREWOLF_REPLAY_ROOT"]=sys.argv[1]
+for game in ("game", "other"):
+    os.makedirs(os.path.join(sys.argv[1],game,"audio"))
 async def main():
     assert os.environ['HF_HUB_OFFLINE']==os.environ['TRANSFORMERS_OFFLINE']=='1'
     with daemon.ThreadPoolExecutor(max_workers=1) as worker:
         app,warmup=daemon.create_app(worker)
         app.freeze()
-        async def request(method,path,body=None):
-            req=make_mocked_request(method,path,headers={'Content-Type':'application/json'},app=app)
+        async def request(method,path,body=None,key='secret',status=200):
+            req=make_mocked_request(method,path,headers={'Content-Type':'application/json','X-TTS-Token':key},app=app)
             req._read_bytes=json.dumps(body).encode()
-            res=await app._handle(req)
-            assert res.status==200,res.text
-            return json.loads(res.text)
+            try:
+                res=await app._handle(req)
+            except web.HTTPException as error:
+                res=error
+            assert res.status==status,(res.status,res.text)
+            if status == 200: return json.loads(res.text)
         async def health():
             return await request('GET','/health')
+        for method,path in [('GET','/health'),('POST','/synthesize'),('POST','/cancel')]:
+            await request(method,path,key='bad',status=403)
         assert not (await health())['ready']
         await warmup()
         assert (await health())['ready']
+        for fields in (dict(outputPath='/tmp/unsafe.wav'),dict(gameId='../game',file='1-0.wav'),
+                       dict(gameId='game',file='../1-0.wav')):
+            await request('POST','/synthesize',dict(text='一',voice='灵阅川',**fields),status=400)
         pending=[asyncio.create_task(request('POST','/synthesize',dict(
-            text='第一句。',voice='灵阅川',outputPath=os.path.join(sys.argv[1],str(i)+'.wav')))) for i in range(3)]
+            text='第一句。',voice='灵阅川',gameId='game',file=str(i+1)+'-1.wav'))) for i in range(3)]
         await asyncio.sleep(0)
         assert (await health())['queueLength']==3
         for r in await asyncio.gather(*pending):
             assert r['ok'] and r['cues']==[[0,'第一句。']]
         assert (await health())['queueLength']==0
-        assert len(threads)==4 and len(set(threads))==1
+        assert len(threads)==2 and len(set(threads))==1
+        jobs=[asyncio.create_task(request('POST','/synthesize',
+            dict(gameId='game',file=f'{i}-0.wav',text='取消'+str(i),voice='灵阅川'),status=409)) for i in (5,6)]
+        await asyncio.sleep(.005)
+        await request('POST','/cancel',dict(gameId='game'))
+        await asyncio.gather(*jobs)
+        assert not any(os.path.exists(os.path.join(sys.argv[1],'game','audio',f'{i}-0.wav')) for i in (5,6))
+        assert (await health())['queueLength']==0
+        os.symlink(os.path.join(sys.argv[1],'other'),os.path.join(sys.argv[1],'alias'))
+        await request('POST','/synthesize',dict(gameId='alias',file='1-1.wav',text='第一句。',voice='灵阅川'),status=400)
+        assert not os.path.exists(os.path.join(sys.argv[1],'other','audio','1-1.wav'))
 asyncio.run(main())
 `,dir])
 })
@@ -605,7 +648,8 @@ test('语音客户端并发调用只拉起一个实例，异常时钟回退，�
   const log = join(dir, 'log')
   await writeFile(exe, `#!/usr/bin/env node
 const fs=require('node:fs')
-const log=process.env.TTS_TEST_LOG
+const log=process.env.WEREWOLF_TTS_TEST_LOG
+if (process.env.ADMIN_TOKEN || process.env.CODEX_HOME || !/^[a-f0-9]{64}$/.test(process.env.WEREWOLF_TTS_TOKEN)) process.exit(1)
 fs.appendFileSync(log,'启动')
 process.on('SIGTERM',()=>{fs.appendFileSync(log,'关闭');process.exit()})
 console.log('{"ready":true}')
@@ -614,7 +658,7 @@ setTimeout(()=>process.exit(1),10000)
   env(t, 'WEREWOLF_TTS_DISABLED', '0')
   env(t, 'WEREWOLF_TTS_URL', null)
   env(t, 'WEREWOLF_TTS_PYTHON', exe)
-  env(t, 'TTS_TEST_LOG', log)
+  env(t, 'WEREWOLF_TTS_TEST_LOG', log)
   t.mock.method(console, 'warn', () => {})
   t.mock.method(globalThis, 'fetch', async url => url.endsWith('/health') ?
     Response.json({ok:true, ready:true}) :
@@ -625,4 +669,78 @@ setTimeout(()=>process.exit(1),10000)
     assert.deepEqual(await synthesize({text:'你好'}), {ok:false,fallback:true})
   } finally { await stop() }
   assert.equal(await readFile(log, 'utf8'), '启动关闭')
+})
+
+test('明确的非法终稿只消耗私下纠错，无卷、崩溃和限额才容灾', async () => {
+  const ctx = forKind('medicine')
+  const valid = {choice:{action:'毒',target:3}}
+  const envelope = JSON.stringify({result:JSON.stringify(valid)})
+  const request = {model:'测试',jsonSchema:{}}
+  const send = raw => invokeCLI('agy',request,async()=>raw)
+  for (const raw of ['', 'null', '坏终稿', '{"result":null}', '{"result":""}', '{"result":"{坏正文"}',
+    envelope+'\n'+envelope, envelope+' '+envelope, JSON.stringify({result:JSON.stringify(valid)+' '+JSON.stringify(valid)}),
+    JSON.stringify({...valid,extra:3}), JSON.stringify({choice:{action:'毒',target:'3'}})]) {
+    let calls = 0
+    const router = createRouter({executors:{agy:()=>{calls++;return send(raw)}}})
+    const prompts = []
+    const result = await decide(ctx,async (_,prompt)=>{
+      prompts.push(prompt.userPrompt)
+      return router.invoke(2,prompt)
+    })
+    assert.equal(calls,3)
+    assert.match(prompts[1],/第1次提交非法/)
+    assert.match(prompts[2],/第2次提交非法/)
+    assert.deepEqual(result,{choice:ctx.turn.choices[0],fallback:true})
+  }
+  assert.deepEqual((await send(envelope)).data,valid)
+  await assert.rejects(send('{"type":"turn.completed"}'),/未交卷/)
+  await assert.rejects(send('{"is_error":true,"result":"quota exceeded"}'),{code:'LIMIT'})
+  await assert.rejects(send('{"type":"turn.failed"}'),{code:'EXIT'})
+  await assert.rejects(send('429 too many requests'),{code:'LIMIT'})
+  const both = await invokeCLI('codebuddy',request,async()=>JSON.stringify({result:valid,structured_output:valid}))
+  assert.equal(both.data,null)
+})
+
+test('路由按本局参与者选模型，润色只用主通道，保留初稿其他字段', async () => {
+  const models=[]
+  const router=createRouter({executors:{agy:async ({model})=>{
+    models.push(model)
+    throw Error('失败')
+  }}})
+  await assert.rejects(router.invoke(1,{seatRoute:roster.seats[2].model,polish:true}))
+  assert.deepEqual(models,[roster.seats[2].primary.model])
+  const original={choice:{action:'发言',text:'随便。'},monologue:'私记',tags:['试探'],voice_emotion:'生气'}
+  const edited={choice:{action:'发言',text:'我听到的证词前后不一。'},monologue:'改写',tags:['改写'],voice_emotion:'惊讶'}
+  let locked=false
+  const result=await decide(forKind('speak'),async()=>({data:original}),{
+    lock:()=>{locked=true},
+    polish:async()=>{assert.ok(locked);return {data:edited}}
+  })
+  assert.deepEqual(result,{...original,choice:edited.choice})
+})
+
+test('中止锁排队、持锁进程和外部锁等待，归还目录后才完成', async t => {
+  const dir=await temp(t)
+  const lockDir=join(dir,'owned')
+  const entered=Promise.withResolvers()
+  const owner=new AbortController()
+  const held=withCodexLock(async()=>{
+    entered.resolve()
+    await execute(process.execPath,['-e','setTimeout(()=>{},10000)'],{signal:owner.signal})
+  },{lockDir,signal:owner.signal})
+  await entered.promise
+  const waiting=new AbortController()
+  const queued=withCodexLock(()=>assert.fail('已取消的排队任务不应取得锁'),{lockDir,signal:waiting.signal})
+  waiting.abort()
+  await assert.rejects(queued,{name:'AbortError'})
+  owner.abort()
+  await assert.rejects(held,{name:'AbortError'})
+  await assert.rejects(access(lockDir))
+  await mkdir(lockDir)
+  const external=new AbortController()
+  const pending=withCodexLock(()=>assert.fail('不可占用外部锁'),{lockDir,signal:external.signal})
+  await wait(5)
+  external.abort()
+  await assert.rejects(pending,{name:'AbortError'})
+  await access(lockDir)
 })

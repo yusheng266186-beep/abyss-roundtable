@@ -2,17 +2,6 @@ import { submit } from '../web/js/protocol.js'
 import { parsePayload } from './json.js'
 import { compilePrompts, emotions } from './prompts.js'
 
-function normalize(choice) {
-  if (!choice || typeof choice !== 'object' || Array.isArray(choice)) return null
-  // 保留多余键交给 submit 拒绝，不能靠删字段把多选修成单选。
-  const value = { ...choice }
-  for (const key of ['action', 'target', 'text']) {
-    if (typeof value[key] === 'string') value[key] = value[key].trim()
-  }
-  if (typeof value.target === 'string' && /^[0-9]+$/.test(value.target)) value.target = Number(value.target)
-  return value
-}
-
 function explain(turn, choice) {
   if (!choice?.action) return '缺少唯一的 choice.action，请只交一个动作。'
   const options = turn.choices.filter(c => c.action === choice.action)
@@ -47,10 +36,12 @@ export function qualityGate(turn, raw, { role, attempts = turn.attempts || 0, re
   if (raw === undefined) return { pending: true }
   let data
   try { data = parsePayload(raw) } catch { /* 明确提交了无法解析的答卷 */ }
-  const choice = normalize(data?.choice)
+  const fields = ['choice','monologue','tags','voice_emotion']
+  const choice = data && Object.keys(data).every(key => fields.includes(key)) ? data.choice : null
   const result = submit(turn, choice, attempts)
   if (result.fallback) return result
   if (result.error) return { ...result, error: explain(turn, choice) }
+  result.choice = { ...choice }
   result.monologue = typeof data.monologue === 'string' ? data.monologue.trim() : ''
   result.tags = Array.isArray(data.tags) ? data.tags.filter(t => typeof t === 'string' && t.trim())
     .slice(0, 2).map(t => t.trim().slice(0, 10)) : []
@@ -63,19 +54,23 @@ export function qualityGate(turn, raw, { role, attempts = turn.attempts || 0, re
 }
 
 // invoke 与路由器的 invoke(seatId, request) 同形。进程故障向上抛出，绝不折算为非法选择。
-export async function decide(context, invoke) {
+export async function decide(context, invoke, { polish = invoke, lock } = {}) {
   const { turn, private: { role } } = context
-  const ask = async feedback => {
-    const response = await invoke(turn.seat, compilePrompts(context, feedback))
-    return qualityGate(turn, response.data, { role, attempts: feedback.attempts, rewritten: !!feedback.rewrite })
-  }
-  let result = await ask({ attempts: turn.attempts || 0 })
-  while (result.error) result = await ask(result)
-  if (!result.rewrite) return result
-  // 合法初稿始终可用。润色失败、未交或多交都不消耗规则纠错次数。
+  let result = { attempts: turn.attempts || 0 }
+  do {
+    const response = await invoke(turn.seat, compilePrompts(context, result))
+    if (response?.data === undefined) throw new Error('模型尚未交卷')
+    result = qualityGate(turn, response.data, { role, attempts: result.attempts })
+  } while (result.error)
   const { rewrite, ...original } = result
-  try {
-    const edited = await ask({ rewrite, draft: original.choice.text })
-    return edited.choice ? edited : original
-  } catch { return original }
+  lock?.(original)
+  if (rewrite) {
+    try {
+      const prompt = compilePrompts(context, { rewrite, draft: original.choice.text })
+      const response = await polish(turn.seat, { ...prompt, polish: true, timeoutMs: 15000 })
+      const edited = qualityGate(turn, response?.data, { role, rewritten: true })
+      if (edited.choice?.action === '发言') original.choice.text = edited.choice.text
+    } catch { /* 初稿已经锁定，润色失败不影响本回合 */ }
+  }
+  return original
 }

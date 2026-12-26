@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process'
+import { accessSync, constants } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import { parsePayload } from '../json.js'
+import { failure, finalPayload, transportError } from '../json.js'
 
 export const binaries = {
   codex: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
@@ -10,46 +11,72 @@ export const binaries = {
   codebuddy: '/Users/yusheng/.local/bin/codebuddy',
   doubao: '/Users/yusheng/.local/bin/doubao'
 }
-export const binary = name => process.env[name.toUpperCase() + '_BIN'] || binaries[name]
+export function binary(name) {
+  const configured = process.env[name.toUpperCase() + '_BIN']
+  if (configured) return configured
+  for (const dir of (process.env.PATH || '').split(delimiter).filter(Boolean)) {
+    const path = resolve(dir, name)
+    try { accessSync(path, constants.X_OK); return path } catch { /* 查找下一目录 */ }
+  }
+  return binaries[name]
+}
 
-const limited = /\b429\b|usage[ _-]*limit|rate[ _-]*limit exceeded|额度已用尽/i
+export function childEnv(service, extra = {}) {
+  const allowed = { codex: ['CODEX_HOME'], doubao: ['DOUBAO_CLI_NO_UPDATE_CHECK'] }
+  const env = {}
+  for (const key of new Set([...Object.keys(process.env), ...Object.keys(extra)])) {
+    if (/^(PATH|HOME|LANG|TMPDIR|USER|LC_\w+)$/.test(key) || allowed[service]?.includes(key) ||
+        service === 'tts' && /^(WEREWOLF_TTS_\w+|WEREWOLF_REPLAY_ROOT|HF_HOME|HF_HUB_CACHE|HF_HUB_OFFLINE)$/.test(key)) {
+      env[key] = extra[key] ?? process.env[key]
+    }
+  }
+  return env
+}
 
-// 不经过外壳。超时终止整组，等实际关闭才允许下一次调用。
-export function execute(bin, args, { cwd, env, input = '', timeoutMs = 180000 }) {
+const maxOutput = 2 * 1024 * 1024
+
+// 超时、停局和输出超限都终止整组，等管道与进程实际关闭后再清理锁。
+export function execute(bin, args, { cwd, provider, env, input = '', timeoutMs = 180000, signal }) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(bin, args, { cwd, env: { ...process.env, ...env }, detached: true })
-    let stdout = '', stderr = '', expired = false
-    proc.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
-    proc.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+    signal?.throwIfAborted()
+    const proc = spawn(bin, args, { cwd, env: childEnv(provider, env), detached: true })
+    let stdout = '', stderr = '', fault
     const killGroup = () => {
       if (!proc.pid) return
       try { process.kill(-proc.pid, 'SIGKILL') } catch { proc.kill('SIGKILL') }
     }
+    const fail = error => { fault ??= error; killGroup() }
+    const capture = (previous, chunk) => {
+      if (previous.length + chunk.length <= maxOutput) return previous + chunk
+      fail(new Error('命令行输出超限'))
+      return previous
+    }
+    proc.stdout.setEncoding('utf8').on('data', chunk => { stdout = capture(stdout, chunk) })
+    proc.stderr.setEncoding('utf8').on('data', chunk => { stderr = capture(stderr, chunk) })
     process.once('exit', killGroup)
-    proc.stdin.on('error', error => { if (error.code !== 'EPIPE') killGroup() })
+    signal?.addEventListener('abort', killGroup, { once: true })
+    proc.stdin.on('error', error => { if (error.code !== 'EPIPE') fail(error) })
     proc.stdin.end(input)
-    const timer = setTimeout(() => {
-      expired = true
-      killGroup()
-    }, timeoutMs)
-    proc.once('error', reject)
+    const timer = setTimeout(() => fail(Object.assign(new Error('命令行进程超时'), { code: 'ETIMEDOUT' })), timeoutMs)
+    proc.once('error', error => { fault ??= error })
     proc.once('close', code => {
       clearTimeout(timer)
       process.off('exit', killGroup)
-      if (expired) return reject(Object.assign(new Error('命令行进程超时'), { code: 'ETIMEDOUT' }))
-      if (code === 0) return resolve(stdout)
-      // 异常只对内区分限额与参数版本，避免把私有原文、账号或令牌传到日志。
+      signal?.removeEventListener('abort', killGroup)
+      if (signal?.aborted || fault) return reject(signal?.reason || fault)
+      if (code === 0 && !transportError(stderr)) return resolve(stdout)
       const detail = stderr + '\n' + stdout
-      const reason = limited.test(detail) ? 'LIMIT'
-        : /unrecognized arguments|invalid choice|unknown (?:option|command)/i.test(detail) ? 'ARGS' : 'EXIT'
-      reject(Object.assign(new Error('命令行进程退出 ' + code), { code: reason }))
+      const error = failure(detail)
+      if (/unrecognized arguments|invalid choice|unknown (?:option|command)/i.test(detail)) error.code = 'ARGS'
+      reject(error)
     })
   })
 }
 
 export async function invokeCLI(provider, request, run) {
   const { model, effort = 'high', systemPrompt = '', userPrompt = '', jsonSchema,
-    timeoutMs = 180000, cwd } = request
+    timeoutMs = 180000, cwd, signal } = request
+  signal?.throwIfAborted()
   const start = performance.now()
   const folder = await mkdtemp(join(tmpdir(), 'werewolf-'))
   try {
@@ -59,14 +86,9 @@ export async function invokeCLI(provider, request, run) {
     const raw = await run({
       model, effort, schema, schemaFile, output: join(folder, 'answer.json'),
       systemPrompt, userPrompt, prompt: systemPrompt + '\n\n' + userPrompt, timeoutMs,
-      exec: (args, input, env) => execute(binary(provider), args, { cwd: cwd || folder, timeoutMs, input, env })
+      exec: (args, input, env) => execute(binary(provider), args, { cwd: cwd || folder, timeoutMs, input, env, provider, signal })
     })
-    let data
-    try { data = parsePayload(raw) } catch (error) {
-      if (limited.test(raw)) error.code = 'LIMIT'
-      throw error
-    }
-    if (!data || typeof data !== 'object') throw new Error('模型未返回结构化结果')
+    const data = finalPayload(raw, provider)
     return { raw, data, durationMs: Math.round(performance.now() - start), provider, model }
   } finally {
     await rm(folder, { recursive: true, force: true })

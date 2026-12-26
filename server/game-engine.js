@@ -1,6 +1,6 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
-import { ACTIONS, GODS, SELF, around, choices, dawn, describeBallot, hasLastWords, ids, isSpeech,
+import { ACTIONS, GODS, JUDGE_VOICE, MODELS, SELF, around, choices, dawn, describeBallot, hasLastWords, ids, isSpeech,
   knifeResult, label, mutual, numbers, preset, project, tally, totals, validate, verdict } from '../web/js/protocol.js'
 import { invoke, runBatch } from './cli/router.js'
 import { buildSeatContext } from './memory-barrier.js'
@@ -30,7 +30,7 @@ export function normalizeConfig(input = {}) {
     seats: defaults.seats.map(seat => {
       const { id } = seat
       const { model = seat.model, voice = seat.voice } = assigned.get(id) || {}
-      if (typeof model !== 'string' || typeof voice !== 'string') throw new RangeError('模型或声线无效')
+      if (!MODELS.includes(model) || typeof voice !== 'string') throw new RangeError('模型或声线无效')
       return { id, model, voice }
     }) }
   const { errors } = validate(config)
@@ -63,17 +63,40 @@ export function dealCards(config, seed) {
   const deck = shuffle([...Array(wolves).fill('狼人'), ...gods, ...Array(villagers).fill('平民')])
   const roles = Object.fromEntries(ids(n).map(id => [id, deck[id - 1]]))
   return { roles, queue: shuffle(ids(n).filter(id => roles[id] === '狼人')),
-    direction: draw(2) ? 1 : -1, first: shuffle(ids(n)), last: shuffle(ids(n)) }
+    direction: draw(2) ? 1 : -1, first: shuffle(ids(n)), last: shuffle(ids(n)), seating: shuffle(ids(n)) }
 }
 
 function lightLinks(line, from, alive) {
   const links = []
-  for (const hit of line.matchAll(/(保|相信|金水|怀疑|质疑|踩|查杀|问|对|不信|归票)\s*(\d{1,2})\s*号|(\d{1,2})\s*号\s*(金水|查杀)/g)) {
-    const to = Number(hit[2] || hit[3])
-    if (to !== from && alive.includes(to)) links.push({ from, to,
-      tone: ['保','相信','金水'].includes(hit[1] || hit[4]) ? 'gold' : 'red' })
+  const direct = line.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/g, '…')
+  const pattern = /(保|相信|金水|怀疑|质疑|踩|查杀|问|对|不信|归票)\s*(\d{1,2})\s*号|(\d{1,2})\s*号\s*(金水|查杀)/g
+  for (const sentence of direct.split(/(?<=[。！？!?；;\n])/)) {
+    if (/[?？]|如果|假如|假设|要是|倘若|万一|据说|听说|说过|(?:他|她|有人|号)(?:说|认为|声称|喊|报)/.test(sentence)) continue
+    for (const hit of sentence.matchAll(pattern)) {
+      if (/(?:不|没|未|别|并非|不能|不要|不敢|不太|不再|不会|不是|无法|否认)\s*$/.test(sentence.slice(0, hit.index))) continue
+      const to = Number(hit[2] || hit[3])
+      if (to !== from && alive.includes(to)) links.push({ from, to,
+        tone: ['保','相信','金水'].includes(hit[1] || hit[4]) ? 'gold' : 'red' })
+    }
   }
   return links
+}
+
+function narration(frame) {
+  const { phase, day, line, result, observer: o } = frame
+  if (phase === 'night' && o.fx) {
+    if (o.fx === 'knife') return o.target ? '狼队落刀' + o.target + '号。' : '狼队空刀。'
+    if (o.fx === 'guard') return '守卫守护' + o.target + '号。'
+    if (o.fx === 'inspect') return '预言家查验' + o.target + '号，' + o.inspectResult + '。'
+    if (o.fx === 'poison') return '女巫使用毒药，毒杀' + o.target + '号。'
+    if (o.fx === 'save' || o.fx === 'clash') return '女巫使用解药救治' + o.target + '号。' + (o.clash ? '同守同救，奶穿。' : '')
+    return o.identities[o.source] + o.line
+  }
+  if (phase === 'dawn') return '第' + day + '天黎明，' + line
+  if (phase === 'badge' && frame.badge) return frame.badge + '号当选警长。'
+  if (phase === 'reveal') return describeBallot(frame.ballots.at(-1)) + '。' + line
+  if (phase === 'end') return result === '和局' ? '本局和局。' : result.slice(0, -1) + '阵营获得胜利。'
+  return line
 }
 
 const stopped = Symbol('已停局')
@@ -84,6 +107,8 @@ export class GameEngine {
     const { human = 0, seed, preview = false, voice = true, game = randomUUID() } = options
     const config = normalizeConfig(options.config)
     if (!Number.isInteger(human) || human < 0 || human > config.n) throw new RangeError('真人席号无效')
+    this.controller = new AbortController()
+    this.signal = this.controller.signal
     this.config = config
     this.goal = validate(config).goal
     this.game = game
@@ -93,7 +118,8 @@ export class GameEngine {
     this.tts = options.ttsClient || ttsClient
     this.audioPath = options.audioPath || resolveAudioPath
     this.deal = dealCards(config, seed)
-    const { roles, direction, queue } = this.deal
+    const { roles, direction, queue, seating } = this.deal
+    config.seats = seating.map((participant, i) => ({ ...config.seats[participant - 1], id: i + 1 }))
     const bottles = config.gods.includes('女巫')
     this.s = { config, roles, direction, queue, day: 1, alive: ids(config.n), badge: 0, order: [],
       heal: bottles, poison: bottles, stage: [], quiet: 0, history: [], ballots: [], checks: [],
@@ -104,7 +130,7 @@ export class GameEngine {
     this.recap = []
     this.failures = new Map()
     this.pace = options.pace || new DirectorPace()
-    this.hub = new SessionHub({ game, human, onFrame: options.onFrame,
+    this.hub = new SessionHub({ game, human, directorExpected: options.directorExpected, onFrame: options.onFrame,
       atBoundary: () => this.boundary && this.pace.state.waiting && !this.pace.state.buffered,
       getSeat: (id, frame, turn) => this.seatView(id, frame, turn) })
     for (const id of queue) this.remember(id, '狼队裁决顺序 ' + numbers(queue))
@@ -123,20 +149,29 @@ export class GameEngine {
     return true
   }
   stop() {
+    if (this.closing) return this.closing
     this.stopped = true
+    this.controller.abort(stopped)
     this.pace.stop()
     this.hub.close()
     this.retry()
+    return this.closing = Promise.allSettled([this.done, this.voice && this.tts.cancel?.(this.game)])
   }
   checkActive() {
     if (this.stopped) throw stopped
+  }
+
+  call(id, request) {
+    this.checkActive()
+    const signal = request.polish ? AbortSignal.any([this.signal, AbortSignal.timeout(request.timeoutMs)]) : this.signal
+    return this.invoke(id, { ...request, seatRoute: this.config.seats[id - 1].model, signal })
   }
 
   // 在单次请求处挂起，保留本席原提示、纠错次数和已经锁定的同组答卷。
   async requestAI(id, request) {
     while (!this.stopped) {
       try {
-        const reply = await this.invoke(id, request)
+        const reply = await this.call(id, request)
         if (reply?.data !== undefined) return reply
         throw new Error('模型尚未交卷')
       } catch (error) {
@@ -201,12 +236,13 @@ export class GameEngine {
       rights += ' · 上次' + (s.guard ? '守护 ' + s.guard + ' 号' : '未守护')
       brief = [previous ? '上夜守护：' + previous + '号（' + (this.night ? '本夜' : '下夜') + '禁守）' : '上夜未守']
     } else {
-      const kind = turn?.kind || frame.kind || frame.phase
-      const excluded = ['elect','revote','pk','stay'].includes(kind) && s.stage.includes(id)
-      brief = [rights, !alive || excluded ? '无投票权' : s.badge === id && kind !== 'elect' ? '放逐票 1.5 票' : '有投票权 · 1 票']
+      brief = [rights]
       if (role === '猎人') brief.push(this.gunner === id && !s.batch.shotResolved ? '本批可开枪' :
         alive ? '普通刀死或放逐后可开枪' : '无开枪权')
     }
+    const excluded = ['elect','revote','pk'].includes(s.phase) && s.stage.includes(id) ||
+      ['campaign','stay'].includes(s.phase) && s.candidates.includes(id)
+    brief.push(!alive || excluded ? '无投票权' : s.badge === id && s.phase !== 'elect' ? '放逐票 1.5 票' : '有投票权 · 1 票')
     const seat = { id, role, rights, brief, records: [...this.records[id]] }
     if (role === '女巫') seat.potions = this.potions
     if (turn) seat.turn = turn
@@ -229,35 +265,63 @@ export class GameEngine {
     return { ...frame, observer }
   }
 
-  async show(frame, duration) {
+  async voiceFrame(frame, hidden, options) {
+    const target = hidden ? frame.observer : frame
+    const channel = hidden ? this.hub.channels.director : this.hub.channels.public
+    const speaker = !hidden && frame.speaker || 0
+    const file = (hidden ? 'd-' : '') + (channel.seq + 1) + '-' + speaker + '.wav'
+    const pass = line => line === '过' ? '过。' : line
+    const seat = (id, text, emotion = '中性') => ({ text: pass(text), voice: this.config.seats[id - 1].voice, emotion })
+    const content = target.dialogue ? { segments: target.dialogue.map(({ id, text }) => seat(id, text, options.emotions[id])) }
+      : speaker ? seat(speaker, frame.line, options.emotion) : { text: narration(frame), voice: JUDGE_VOICE, emotion: '中性' }
+    try {
+      const outputPath = this.audioPath(this.game, file)
+      const audio = await this.tts.synthesize({ ...content, gameId: this.game, file }, { signal: this.signal, outputPath })
+      if (audio.ok && Number.isFinite(audio.duration) && audio.cues?.[0]?.[0] === 0 &&
+          audio.cues.every(([t, text], i) => Number.isFinite(t) && t < audio.duration &&
+            (!i || t > audio.cues[i - 1][0]) && typeof text === 'string' && text.trim()) &&
+          (await stat(outputPath)).size > 44) {
+        target.audio = '/voice/' + this.game + '/' + file
+        target.cues = audio.cues.map(([t, text]) => [t, text])
+        return audio.duration
+      }
+    } catch { /* 服务降级仍发布完整字幕 */ }
+  }
+
+  async show(frame, options = {}) {
     this.checkActive()
     const hidden = frame.phase === 'night' && !!frame.observer.fx
+    if (hidden) await this.hub.waitForDirector()
+    this.checkActive()
+    const duration = this.voice && frame.fx ? await this.voiceFrame(frame, hidden, options) : undefined
+    this.checkActive()
     const silent = hidden && !this.hub.directorPeeked
-    // 只在已透视的纯模型局预演夜行。未透视局停在可接手的公开边界。
-    const preload = hidden && this.hub.directorPeeked
+    // 仅预演已确定的下一幕。盲猜可接管的边界和真人回合都必须等待。
+    const preload = hidden && !silent || !!options.nextAI && (this.hub.directorPeeked || !!this.hub.human)
     await this.pace.show(frame, () => {
-      this.boundary = !silent && !frame.thinking
+      this.boundary = !silent && !frame.thinking && frame.phase !== 'waiting'
       this.hub.publish(frame)
     }, { duration, silent, preload })
     this.boundary = false
     this.checkActive()
+    return preload
   }
 
   nightFrame(details) { return this.frame('night', this.prefix + ' · 暗幕', '天黑了。', {}, details) }
   title(kind) { return kind === 'pk' ? '平票对决' : this.prefix + ' · ' + ACTIONS[kind][0] }
 
-  async ask(kind, actors) {
+  async ask(kind, actors, preparing = false) {
     this.checkActive()
     const s = this.s, human = this.hub.human
+    s.phase = kind
     const ai = actors.filter(id => id !== human)
     const voting = polls.includes(kind)
     // 枪权本身不公开。非票决的推演用无动效的中性幕，防止提前触发发言、报名或交徽。
-    if (!this.night && kind !== 'shot' && (ai.length || voting)) {
+    if (!preparing && !this.night && kind !== 'shot' && (ai.length || voting)) {
       const extra = voting ? { kind, voters: actors } : {}
       if (ai.length) extra.thinking = { seats: actors, label: '深度推演中' }
       const frame = this.frame(voting ? 'waiting' : 'ready', this.title(kind), voting ? '同时暗投。' : '等待定案。', extra)
-      if (!ai.length) this.hub.publish(frame)
-      else await this.show(frame)
+      await this.show(frame)
     }
     const contexts = new Map(ai.map(id => [id, buildSeatContext(s, id, { id: randomUUID(), kind })]))
     const results = {}
@@ -270,12 +334,20 @@ export class GameEngine {
       pending = this.hub.request(turn, base, (choice, note) => this.record(human, kind, choice, note))
     }
     const tasks = ai.map(id => async () => {
-      const result = await decide(contexts.get(id), (seat, request) => this.requestAI(seat, request))
-      this.checkActive()
-      results[id] = result
-      this.record(id, kind, result.choice, result.monologue)
+      const index = this.records[id].length
+      results[id] = await decide(contexts.get(id), (seat, request) => this.requestAI(seat, request), {
+        polish: (seat, request) => this.call(seat, request),
+        lock: ({ choice, monologue }) => {
+          this.checkActive()
+          this.record(id, kind, choice, monologue)
+        }
+      })
+      // 润色只替换已锁定答卷的正文，接管记录与最终原话保持一致。
+      if (results[id].choice.action === '发言') {
+        this.records[id][index] = '第 ' + s.day + ' 轮 · ' + ACTIONS[kind][0] + ' · ' + results[id].choice.text
+      }
     })
-    const [, input] = await Promise.all([runBatch(tasks, 4), pending])
+    const [, input] = await Promise.all([runBatch(tasks, 4, this.signal), pending])
     this.checkActive()
     if (input) results[human] = input
     const answers = Object.fromEntries(actors.map(id => [id, results[id].choice]))
@@ -283,39 +355,25 @@ export class GameEngine {
   }
 
   async speech(kind, actors) {
-    for (const id of actors) {
-      const { results } = await this.ask(kind, [id])
+    let preparing = false
+    for (const [index, id] of actors.entries()) {
+      const { results } = await this.ask(kind, [id], preparing)
       const { choice, monologue, tags, voice_emotion } = results[id]
       const line = label(choice)
       const extra = { speaker: id, links: lightLinks(line, id, this.s.alive) }
       if (kind === 'focus') extra.pair = actors
       const observer = {}
-      let duration
       if (choice.action === '发言') {
         if (monologue) {
           this.thoughts.push({ id, day: this.s.day, kind, quote: monologue })
           observer.quote = monologue
         }
         if (tags?.length) observer.tags = tags
-        if (this.voice) {
-          const file = (this.hub.channels.public.seq + 1) + '-' + id + '.wav'
-          try {
-            const outputPath = this.audioPath(this.game, file)
-            const audio = await this.tts.synthesize({ text: line, voice: this.config.seats[id - 1].voice,
-              emotion: voice_emotion || '中性', outputPath })
-            if (audio.ok && Number.isFinite(audio.duration) && audio.cues?.[0]?.[0] === 0 &&
-                audio.cues.every(([t, text], i) => Number.isFinite(t) && t < audio.duration &&
-                  (!i || t > audio.cues[i - 1][0]) && typeof text === 'string' && text.trim()) &&
-                (await stat(outputPath)).size > 44) {
-              duration = audio.duration
-              extra.audio = '/voice/' + this.game + '/' + file
-              extra.cues = audio.cues.map(([t, text]) => [t, text])
-            }
-          } catch { /* 语音服务或文件不可用时保留完整字幕 */ }
-        }
       }
       this.publish(ACTIONS[kind][0], line, { speaker: id, links: extra.links })
-      await this.show(this.frame(kind, this.title(kind), line, extra, observer), duration)
+      const next = actors[index + 1]
+      preparing = await this.show(this.frame(kind, this.title(kind), line, extra, observer),
+        { emotion: voice_emotion, nextAI: next && next !== this.hub.human })
     }
   }
 
@@ -330,6 +388,10 @@ export class GameEngine {
       this.recap.push(this.prefix + ' · 复票 ' + totals(ballot))
     }
     s.ballots.push(ballot)
+    if (kind === 'vote' && ballot.leaders.length > 1) {
+      s.phase = 'pk'
+      s.stage = ballot.leaders
+    }
     this.publish(ACTIONS[kind][0], describeBallot(ballot), { ballot })
     const { leaders } = ballot
     const line = !leaders.length ? '无人得票。' : leaders.length === 1 ? leaders[0] + '号领先。' : '票数相同。'
@@ -340,6 +402,7 @@ export class GameEngine {
   async election() {
     const s = this.s
     const { answers: run } = await this.ask('run', s.alive)
+    s.phase = 'campaign'
     const candidates = s.candidates = s.order.filter(id => run[id].action === '参选')
     const line = candidates.length ? numbers(candidates) + '参选。' : '无人参选。'
     this.publish('报名', line)
@@ -348,6 +411,7 @@ export class GameEngine {
     let noVoters = false
     if (candidates.length) {
       const { answers: stay } = await this.ask('stay', candidates)
+      s.phase = 'elect'
       const stage = s.stage = candidates.filter(id => stay[id].action === '留选')
       const list = stage.length ? numbers(stage) + '留选。' : '全部退水。'
       this.publish('退水', list)
@@ -357,6 +421,7 @@ export class GameEngine {
       s.badge = leaders.length === 1 ? leaders[0] : 0
       s.ballots = []
     }
+    s.phase = 'badge'
     const result = s.badge ? s.badge + '号当选。' : (noVoters ? '全员留选，无选民。' : '') + '本局无警徽。'
     this.publish('警长', result)
     await this.show(this.frame('badge', this.prefix + ' · 警徽', result, { target: s.badge }))
@@ -377,6 +442,7 @@ export class GameEngine {
     const gone = deaths.map(d => d.id)
     s.alive = s.alive.filter(id => !gone.includes(id))
     const phase = morning ? 'dawn' : 'exile'
+    s.phase = phase
     s.batch = { phase, deaths, shotResolved: false }
     const title = morning ? '黎明' : '放逐'
     const line = gone.length ? numbers(gone) + (morning ? '出局。' : '被放逐。')
@@ -384,8 +450,8 @@ export class GameEngine {
     this.gunner = s.alive.length && deaths.find(d => s.roles[d.id] === '猎人' && ['刀死','放逐'].includes(d.cause))?.id
     this.publish(title, line, { gone })
     if (gone.length) {
-      if (morning) s.quiet = 0
-      else this.recap.push(this.prefix + ' · ' + line)
+      s.quiet = 0
+      if (!morning) this.recap.push(this.prefix + ' · ' + line)
       await this.show(this.frame(phase, this.prefix + ' · ' + title, line, { gone }))
       if (hasLastWords(phase, s.day)) {
         const start = this.deal.last.find(id => gone.includes(id))
@@ -415,6 +481,7 @@ export class GameEngine {
       return false
     }
     if (s.quiet === 2) this.recap.push('连续两整轮无减员。')
+    s.phase = 'end'
     this.publish('终局', result)
     const finale = { order: ids(this.config.n), goal: this.goal, nights: this.finaleNights }
     await this.show(this.frame('end', '终局 · ' + this.goal, result + '。',
@@ -427,7 +494,7 @@ export class GameEngine {
     const record = { day: s.day, pack, plots: [] }
     s.nights.push(record)
     for (s.round = 1; s.round <= 2; s.round++) {
-      const { answers } = await this.ask('plot', pack)
+      const { answers, results } = await this.ask('plot', pack)
       record.plots.push(answers)
       const dialogue = pack.map(id => ({ id, text: label(answers[id]) }))
       const lines = dialogue.map(({ id, text }) => id + '号 · ' + text)
@@ -436,7 +503,8 @@ export class GameEngine {
       for (const id of pack) this.remember(id, summary)
       await this.show(this.nightFrame({ fx: 'plot', pack, pair: pack, dialogue, speaker: pack[0],
         title: this.prefix + ' · 密谋之' + (s.round === 1 ? '一' : '二'),
-        line: pack.length > 1 ? '狼队密谋。' : '孤狼密谋。', quote: dialogue[0].text, detail: lines.slice(1).join('　') }))
+        line: pack.length > 1 ? '狼队密谋。' : '孤狼密谋。', quote: dialogue[0].text, detail: lines.slice(1).join('　') }),
+        { emotions: Object.fromEntries(pack.map(id => [id, results[id].voice_emotion])) })
     }
     const { answers } = await this.ask('knife', pack)
     record.knives = answers
@@ -448,10 +516,11 @@ export class GameEngine {
       '。裁决顺序 ' + numbers(s.queue)
     this.packBrief.unshift(line + detail)
     for (const id of pack) this.remember(id, line + detail)
+    if (pack.includes(this.hub.human)) this.hub.refreshNight(this.nightFrame())
     const source = decision.judge || pack[0]
     await this.show(this.nightFrame({ fx: 'knife', source, ...(s.knife && { target: s.knife }), pack: s.queue,
       title: this.prefix + ' · 狼队', line, detail, quote: '刀票已定。', speaker: source }))
-    return [line, detail]
+    return [line]
   }
 
   async playNight() {
@@ -460,6 +529,7 @@ export class GameEngine {
     this.packBrief = []
     this.knifeNotice = undefined
     this.night = true
+    s.phase = 'night'
     s.order = []
     s.ballots = []
     s.stage = []
@@ -543,11 +613,16 @@ export class GameEngine {
       if (await this.batch(leaders.length === 1 ? [{ id: leaders[0], cause: '放逐' }] : [], false, noVoters)) return
       s.direction *= -1
     }
+    throw new Error('已超过规则允许的最大轮数')
   }
 
   run() {
-    return this.done ??= this.play().then(() => this.hub.channels.public.latest).catch(error => {
-      if (error !== stopped) throw error
+    return this.done ??= this.play().then(() => {
+      const frame = this.hub.channels.public.latest
+      if (frame?.phase !== 'end') throw new Error('对局未进入终局')
+      return frame
+    }).catch(error => {
+      if (!this.stopped && error !== stopped) throw error
     })
   }
 }
