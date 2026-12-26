@@ -1,7 +1,7 @@
 // 《盐湖之下》V2。座号从 1 起，所有列表按公告或轮序排列，回合没有截止时间。
 // SSE 每条 message 为一个完整 JSON 快照（重连仅取递增的 seq）：
 // {v:2, game, seq, config, day, phase, alive, badge, order, direction,
-//  title, line, speaker?, thinking?, pair?, shot?, ballots, history, result?, roles?, recap?,
+//  title, line, speaker?, thinking?, pair?, shot?, ballots, history, result?, roles?, recap?, postgame?,
 //  observer?:{title?,line?,audio?,cues?,speaker?,quote?,detail?,dialogue?,role?,fx?,target?}, seat?:{id,role,rights,brief,records,turn?,potions?}}
 // history 只含公开记录 {day,title,speaker?,line,links?,ballot?}。roles、recap 与 finale.nights 只随终局发送。
 // 夜间对外只有 night。服务器按会话分流，玩家流禁止附 observer 或他席私讯，
@@ -117,12 +117,18 @@ export function dawn(alive,{knife,guard,save,poison}) {
   return deaths
 }
 
-export function verdict(roles,alive,goal,quiet) {
+export function verdict(roles,alive,goal,quiet,{poison=false,recap}={}) {
   const live=alive.map(id=>roles[id])
   if (!live.length) return '和局'
-  if (!live.includes('狼人')) return '好人胜'
+  const wolves=live.filter(role=>role==='狼人').length
+  if (!wolves) return '好人胜'
   if (goal==='屠边' && (!live.includes('平民') || !live.some(x=>GODS.includes(x)))) return '狼人胜'
-  if (live.every(x=>x==='狼人')) return '狼人胜'
+  const good=live.length-wolves
+  if (!good) return '狼人胜'
+  if (wolves>good && !live.includes('猎人') && !(poison && live.includes('女巫'))) {
+    recap?.push('狼数超过好人且好人已无反杀手段，狼人胜')
+    return '狼人胜'
+  }
   return quiet>=2?'和局':null
 }
 
@@ -181,7 +187,7 @@ export function project(frame,god=false,privateSeat=false) {
     if (phase==='reveal') fields.push('kind')
     if (phase==='dawn' || phase==='exile' || phase==='shot') fields.push('gone','shot')
     if (phase==='badge' || phase==='transfer') fields.push('source','target')
-    if (phase==='end') fields.push('result','roles','recap','finale')
+    if (phase==='end') fields.push('result','roles','recap','finale','postgame')
     if (phase==='turn' && !privateSeat) {
       pub.title='第 '+frame.day+' 天'
       pub.line='等待定案。'
@@ -195,7 +201,7 @@ export function project(frame,god=false,privateSeat=false) {
     return {...pub,identities,thoughts,potions}
   }
   const id=actor(frame,observer)
-  const {role,dialogue,audio,cues,...details}=observer
+  const {role,dialogue,audio,cues,postgame,...details}=observer
   if (phase==='night' && observer.fx && audio && cues?.length) Object.assign(details,{audio,cues})
   if (phase==='night' && observer.fx==='plot' && dialogue) details.dialogue=dialogue
   const reflectionRole=id ? observer.identities?.[id] ?? role ?? null : null

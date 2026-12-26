@@ -189,9 +189,9 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
     // 平安批没有遗言或枪权，可在公告中直接显示结清后的空轮数。
     if (!morning) quiet=s.alive.length===s.start?quiet+1:0
     if (!gone.length) yield frame(phase,prefix()+' · '+title,line,{gone})
-    const result=verdict(roles,s.alive,goal,morning?0:quiet)
+    const result=verdict(roles,s.alive,goal,morning?0:quiet,{poison:s.poison,recap})
     if (result) {
-      if (quiet===2) recap.push('连续两整轮无减员。')
+      if (result==='和局' && quiet===2) recap.push('连续两整轮无减员。')
       publish('终局',result)
       yield frame('end','终局 · '+goal,result+'。',{result,roles,recap,finale:{order:ids(n),goal,nights}})
       return true

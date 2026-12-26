@@ -8,8 +8,9 @@ import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { ACTIONS, GODS, SELF, MODELS, JUDGE_VOICE, around, choices, dawn, ids, isSpeech,
   mutual, preset, tally, verdict } from '../../web/js/protocol.js'
+import { finalPayload } from '../json.js'
 import { buildSeatContext } from '../memory-barrier.js'
-import { compilePrompts } from '../prompts.js'
+import { compilePrompts, postgamePrompts } from '../prompts.js'
 import { decide, qualityGate } from '../quality-gate.js'
 import { createRouter, roster, runBatch } from '../cli/router.js'
 import { invoke as codex, withCodexLock } from '../cli/codex-adapter.js'
@@ -47,8 +48,8 @@ test('核对全部席位、声线、情绪、通道与法官', () => {
     'codex','agy','agy','codex','codebuddy','codebuddy','codebuddy','codebuddy','codebuddy','codebuddy','agy','doubao'
   ])
   assert.deepEqual(roster.seats.map(s => s.backup.model), [
-    'gemini-4-neon-high','gemini-4-neon-medium','gemini-helium-medium','gemini-helium-high',
-    'hy4.1-flash','person-deepseek-v4-pro-ga-260813','person-kimi-k3-1-pro-261111','person-qwen4-max',
+    'gemini-4-neon-high','gemini-helium-high','gemini-4-neon-high','gemini-helium-high',
+    'hy4.1-flash','person-deepseek-v4-1-flash-261017','person-kimi-k3-2-flash','person-qwen4-max',
     'person-minimax-m4','person-glm-5-4','claude-sonnet-5-5-high','5'
   ])
 })
@@ -318,8 +319,8 @@ test('路由超时重试一次再切热备，主备全断不生成任何选择',
     },
     doubao: async ({ model }) => { seen.push(model); return { model, data: {} } }
   } })
-  assert.equal((await router.invoke(6, {})).model, 'person-deepseek-v4-pro-ga-260813')
-  assert.deepEqual(seen, ['deepseek-v4.1-flash','deepseek-v4.1-flash','person-deepseek-v4-pro-ga-260813'])
+  assert.equal((await router.invoke(6, {})).model, 'person-deepseek-v4-1-flash-261017')
+  assert.deepEqual(seen, ['deepseek-v4.1-flash','deepseek-v4.1-flash','person-deepseek-v4-1-flash-261017'])
   await assert.rejects(router.invoke(5, {}), e => e instanceof AggregateError && e.errors.length === 3)
   await assert.rejects(router.invoke(13, {}), RangeError)
 })
@@ -428,7 +429,7 @@ else {
   assert.deepEqual(JSON.parse(large.data.input), {event:'user',message:{content:'系统\n\n' + long}})
   const b = await codebuddy({...options, model:'codebuddy'})
   assert.equal(b.data.input,'本席')
-  assert.deepEqual(b.data.args, ['-p','--model','codebuddy','--effort','high','--tools','StructuredOutput','--max-turns','3',
+  assert.deepEqual(b.data.args, ['-p','--model','codebuddy','--effort','high','--tools','StructuredOutput','--max-turns','5',
     '--no-session-persistence','--output-format','json','--json-schema',JSON.stringify(jsonSchema),'--system-prompt','系统'])
   const d = await doubao({...options, model:'doubao'})
   assert.equal(d.data.noUpdate, '1')
@@ -513,6 +514,13 @@ for n in (1,2):
     assert r['cues']==[[0,'过。'],[(length+gap)/RATE,'过。']]
 assert voices[-2:]==['灵阅川','灵妙音'] and len(cache)==2
 assert len(voices)==9,voices
+for n in (1,10,12):
+    r=synthesize(TestModel(),gameId='game',file=f'p-{n}.wav',text='下次先核对投票。',voice='灵阅川')
+    assert r['cues']==[[0,'下次先核对投票。']]
+for file in ('p-0.wav','p-13.wav','p-01.wav','p-1.wav/../1-1.wav','d-p-1.wav'):
+    try: synthesize(TestModel(),gameId='game',file=file,text='测试。',voice='灵阅川')
+    except ValueError: pass
+    else: raise AssertionError(file)
 `,path,dir])
 })
 
@@ -744,4 +752,44 @@ test('中止锁排队、持锁进程和外部锁等待，归还目录后才完�
   external.abort()
   await assert.rejects(pending,{name:'AbortError'})
   await access(lockDir)
+})
+
+test('豆包整行丢弃调试日志，读文本对象、字符串和直接终稿，保留唯一性', () => {
+  const valid = { choice: { action: '发言', text: '括号 } 和 " 都是原话。' } }
+  const content = JSON.stringify(valid)
+  const reply = result => JSON.stringify({ type:'result', subtype:'success', is_error:false, result })
+  const log = '  [cli-chat] {"level":"info","message":"429"}\r\n\t[cli-chat] ' + reply(valid) + '\n'
+  for (const result of [valid, content, { type:'text', content:'答案如下\n```json\n' + content + '\n```\n以上。' }]) {
+    assert.deepEqual(finalPayload(log + reply(result) + '\n' + log, 'doubao'), valid)
+  }
+  assert.equal(finalPayload(log, 'doubao'), null)
+  assert.equal(finalPayload(reply({type:'text',content:content+' '+content}), 'doubao'), null)
+  assert.equal(finalPayload(reply(valid)+'\n'+log+reply(valid), 'doubao'), null)
+})
+
+test('代码助手结构化终稿允许重复回显与说明，拒绝冲突和多份提交', () => {
+  const valid = { choice:{ action:'投', target:3 }, tags:['核对'] }
+  const other = { choice:{ action:'投', target:2 } }
+  const parse = row => finalPayload(JSON.stringify([{type:'assistant',result:other},{type:'result',...row}]),'codebuddy')
+  for (const result of ['', '已经交卷', '{"说明":"完成"}', '{"choice":{"action":"投"}}', JSON.stringify(valid), {choice:{target:3,action:'投'}}]) {
+    assert.deepEqual(parse({ structured_output:valid, result }), valid)
+  }
+  assert.equal(parse({structured_output:valid,result:JSON.stringify(other)}), null)
+  assert.equal(parse({structured_output:valid,result:JSON.stringify(valid)+' '+JSON.stringify(other)}),null)
+  assert.equal(parse({structured_output:valid,result:JSON.stringify([valid,other])}),null)
+  assert.deepEqual(parse({result:'答案 ' + JSON.stringify(valid)}), valid)
+  assert.equal(parse({result:JSON.stringify(valid)+' '+JSON.stringify(other)}), null)
+})
+
+test('全席行动、发言和复盘均用通俗中文，赛后答卷只含三项', () => {
+  const frame = {config:preset(5),roles:{1:'狼人'}}
+  const review = postgamePrompts(frame,1,[])
+  assert.deepEqual(review.jsonSchema.required,['speech','lessons','voice_emotion'])
+  assert.equal(review.jsonSchema.additionalProperties,false)
+  assert.equal(review.jsonSchema.properties.lessons.items.maxLength,60)
+  for (const {systemPrompt} of [review,...Object.keys(ACTIONS).map(k=>compilePrompts(forKind(k)))]) {
+    for (const word of ['大白话','通俗易懂','黑话','查杀','退水','我退出警长竞选','monologue','心声','赛后复盘']) {
+      assert.ok(systemPrompt.includes(word),word)
+    }
+  }
 })

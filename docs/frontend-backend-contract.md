@@ -56,6 +56,13 @@ data: {"speed":1,"paused":false}
     "source":{"$ref":"#/$defs/id"},"target":{"$ref":"#/$defs/id0"},
     "result":{"enum":["好人胜","狼人胜","和局"]},"roles":{"$ref":"#/$defs/roles"},
     "recap":{"$ref":"#/$defs/strings"},
+    "postgame":{"type":"array","maxItems":12,"items":{
+      "type":"object","additionalProperties":false,"required":["id","model","role","speech","lessons"],
+      "dependentRequired":{"audio":["cues"],"cues":["audio"]},
+      "properties":{"id":{"$ref":"#/$defs/id"},"model":{"type":"string","minLength":1},"role":{"$ref":"#/$defs/role"},
+        "speech":{"type":"string","minLength":1},
+        "lessons":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":60}},
+        "audio":{"type":"string","pattern":"^/voice/[A-Za-z0-9_-]{1,100}/p-(?:[1-9]|1[0-2])\\.wav$"},"cues":{"$ref":"#/properties/cues"}}}},
     "finale":{"type":"object","additionalProperties":false,"required":["order","goal"],
       "properties":{"order":{"$ref":"#/$defs/ids"},"goal":{"enum":["屠边","屠城"]},
         "nights":{"type":"array","items":{"$ref":"#/$defs/night"}}}},
@@ -66,7 +73,7 @@ data: {"speed":1,"paused":false}
     {"not":{"required":["observer","seat"]}},
     {"if":{"properties":{"phase":{"const":"end"}}},
      "then":{"required":["result","roles","recap","finale"]},
-     "else":{"not":{"anyOf":[{"required":["result"]},{"required":["roles"]},{"required":["recap"]},{"required":["finale"]}]}}},
+     "else":{"not":{"anyOf":[{"required":["result"]},{"required":["roles"]},{"required":["recap"]},{"required":["finale"]},{"required":["postgame"]}]}}},
     {"if":{"properties":{"phase":{"enum":["speak","campaign","last","focus","pk"]}}},"then":{"required":["speaker"]}},
     {"if":{"properties":{"phase":{"const":"focus"}}},"then":{"required":["pair"]}},
     {"if":{"properties":{"phase":{"enum":["run","stay"]}}},"then":{"required":["candidates"]}},
@@ -206,8 +213,11 @@ data: {"speed":1,"paused":false}
 | `source`、`target` | 交徽时为失主和新持徽席，撕毁时目标 0。加冕仅发目标，无人当选为 0。 |
 | `result`、`roles` | 仅终局。结果取好人胜、狼人胜、和局之一，身份表包含全部座号，JSON 对象键为十进制座号字符串。 |
 | `recap`、`finale` | 仅终局。前者为按发生次序排列的中文字符串数组，记录逐夜行动、实际死因、复票、放逐、枪决和空轮判和等，禁止夹带私记。后者含翻牌顺序 `order` 和开局目标 `goal`。顺序必须恰好覆盖全部座号。 |
+| `postgame` | 可选，仅终局。按座号列出成功复盘的模型身份、原话、1 至 3 条公开心得与可选原声和分句。每条心得不超过 60 字。 |
 
-`validate(config)` 要求 5 至 12 席，狼数为总数除以 3 向下取整。神数等于狼数或多一，至多 4，五席限一神。民数补足全桌，介于狼数和狼数加二之间。神和民开局都至少三席为屠边，其余屠城。目标全局固定。结算先清同批死亡、遗言和猎人枪，再依次查全灭、清狼、屠边或屠城、连续两整轮无减员。人数相等不会提前判胜。
+**赛后更新。** 原终局先行发布。播放器继续订阅，收到同局更高序号的终局时仅更新复盘区，保留翻牌和当前阅读位置。此时普通观众和导演均可听取 `/voice/<局号>/p-<座号>.wav`。先完成录音并加入公开白名单再推送。真人席不参加，个别失败的模型可缺席。补跑只更新已有终局，不重算旧局胜负。
+
+`validate(config)` 要求 5 至 12 席，狼数为总数除以 3 向下取整。神数等于狼数或多一，至多 4，五席限一神。民数补足全桌，介于狼数和狼数加二之间。神和民开局都至少三席为屠边，其余屠城。目标全局固定。结算先清同批死亡、遗言和猎人枪，再依次查全灭、清狼、屠边或屠城、狼数严格多于好人且无活猎人和持毒活女巫、连续两整轮无减员。人数相等不会提前判胜。判定使用整批结清后的存活名单和毒药余量，因人数优势判胜时将原因记入 `recap`。
 
 **夜间守护。** 每夜重置当夜守护目标，仅存活守卫本夜定案才能写入。上夜目标只用于禁连守，空守同时清除连守限制。守卫已出局时，后续夜不再有守护。奶穿、黎明判死和终局 `finale.nights[].guard` 都只认当夜目标，未守时省略该键。逐夜记录仅在终局可附，按夜次列出实际刀、守、验、救、毒和直接死者。
 
@@ -384,11 +394,14 @@ data: {"speed":1,"paused":false}
 | GET `/api/session` | 返回 `{admin:true,status}`。 |
 | GET `/api/state` | 返回对局状态。空闲时 `status=idle`，`links={}`。有对局时包括 `game/status/day/phase/alive/human/blindStart/directorPeeked/canTakeover/links/pace`，可选 `fault` 和 `recordingError`。 |
 | GET `/api/health` | 返回 `cli`、`tts`、`active`。常规检查可执行文件、登录标记及 Codex 的 `pool.available/slots/busy`。主动探活改用 `POST /api/health/probe`，提交 `{}` 后返回各自的 `probe`。语音使用 `ok/ready/device/queueLength`，不可用时降级为字幕。 |
-| POST `/api/games` | 提交 `{config,human,blindStart,pace,speed,voice}`，成功返回 201 和新局状态。板子沿用第 2 节，`human` 为 0（全模型）、具体席号或 `"random"`。随机时先用 `crypto.randomInt(1, n + 1)` 独立均匀选定真人席，再独立洗牌和排座。响应的 `human` 始终为数字，`blindStart` 仅用于未选真人时的盲猜开局。默认 `pace="manual"`、`speed=1`、`voice=true`。前局运行中会先停局归档。 |
+| POST `/api/games` | 提交 `{config,human,blindStart,pace,speed,voice,memory,postgame}`，成功返回 201 和新局状态。板子沿用第 2 节，`human` 为 0（全模型）、具体席号或 `"random"`。随机时先用 `crypto.randomInt(1, n + 1)` 独立均匀选定真人席，再独立洗牌和排座。响应的 `human` 始终为数字，`blindStart` 仅用于未选真人时的盲猜开局。默认 `pace="manual"`、`speed=1`、`voice=true`、`memory=true`、`postgame=true`。关闭记忆会同时跳过读写，仍可在本局展示赛后心得。关闭复盘只发布原终局。前局运行中会先停局归档。 |
 | POST `/api/director/control` | 提交 `{action}`。支持 `step/manual/auto/pause/resume/retry/stop`。调速用 `{action:"speed",speed:0.5}`，可选 0.5、1、2。成功返回更新后的状态。 |
 | POST `/api/takeover` | 提交 `{seat:席号}`。只在未透视、无真人且已结清的可接管边界允许接管在场席。成功返回更新状态、`seat` 和 `links.seat`，原导演凭证立即失效。不可接管返回 409。 |
-| GET `/api/replays` | 返回按开局时间倒序的录像元数据数组，含 `game/createdAt/config/status/hasHuman/frames/audioCount` 及已有的 `result`。运行中隐藏导演轨计数。 |
+| GET `/api/replays` | 返回按开局时间倒序的录像元数据数组，含 `game/createdAt/config/status/hasHuman/frames/audioCount/postgameCount/memory` 及已有的 `result`。运行中隐藏导演轨计数。 |
 | GET `/api/replays/:id?view=public` | 返回单轨 `{meta,frames}`。默认公开轨。终局或停止后可取 `view=director`，运行中请求全知轨返回 403。两轨均不含私屏对象。 |
+| POST `/api/replays/:id/postgame` | 提交 `{}`，仅允许完整结束且没有复盘的录像。返回 `{game,postgameCount,postgame}`，经验写入失败时附 `warning`。重复、并发补跑或尚未结束返回 409。全部模型失败返回 502，可重试。 |
+| GET `/api/memory` | 按模型正式名返回 `{games,lessons,lastSummary:{game,role,result,date,summary}}`。开局只将本模型最近 12 条通用经验加入其 `private.experience`。 |
+| DELETE `/api/memory` | 清空模型经验，带 `?model=正式名` 时只清空该模型。成功返回 204。保留录像与已开局的上下文。 |
 | DELETE `/api/replays/:id` | 删除两轨及其原声，成功返回 204。当前局仍在运行时返回 409。 |
 
 `status` 还可为 `running/ended/stopped/failed/interrupted`。运行中出现 `fault.retryable=true` 时在原回合等待 `retry`，未透视时只返回脱敏提示。节奏状态 `pace` 包含 `mode/speed/paused/waiting/buffered/stopped`。步进与倍速只控制已结清画面的展示，真人与模型行动均无倒计时。
@@ -399,7 +412,7 @@ data: {"speed":1,"paused":false}
 
 共屏地址由 `origin + '/?stream=' + encodeURIComponent(links.public)` 生成。私屏用 `links.seat`，仅交给本人在独立设备打开。换局后旧凭证失效，应分发新链接。只有监听 `0.0.0.0` 时，状态和体检接口才提供非内部 IPv4 的 `lanOrigins` 候选列表，回环监听时为空。选择可达的局域网地址替换分享链接的 `origin`，导演继续访问回环地址。
 
-真实录像保存在 `replays/<局号>/`。双轨增量日志使用 NDJSON，结束写入完整 JSON，启动时将遗留运行局标记为 interrupted。播放器只加载所选轨道，时间轴沿原始快照索引，继续使用第 3～4 节的投影规则。已发布的席位 WAV 通过 `/voice/<局号>/<文件名>.wav` 读取，支持 Range。导演专属 `d-<序号>-0.wav` 在直播时须附 `?s=<本局导演流凭证>`，结束后须携带全知回放接口返回的 `X-Replay-Session` 响应头作为请求头。公开与私屏链接均无权读取。[ReplayDirector](../web/js/replay-director.js) 按路径去重预载该轨的公开原声、获授权的导演夜间录音与所需的静态法官片段。预载可取消，缺失按路径计数并保留原文。[录像时间轴](../web/js/replay-transport.js) 只在当前页已有的快照与音频中定位，载入后可断网回放。
+真实录像保存在 `replays/<局号>/`。双轨增量日志使用 NDJSON，结束写入完整 JSON。新局判决后另存仅含座号、轮次、环节和最终选择的 `decisions.json`，只供服务端按席复盘，不随录像接口发送。旧录像仅从双轨已记录的内容恢复个人决定。启动时将遗留运行局标记为 interrupted，已写入判决和结束时间的保留为 ended。播放器只加载所选轨道，时间轴将同局连续两次终局公告合为最后一幕，继续使用第 3～4 节的投影规则。已发布的席位 WAV 通过 `/voice/<局号>/<文件名>.wav` 读取，支持 Range。导演专属 `d-<序号>-0.wav` 在直播时须附 `?s=<本局导演流凭证>`，结束后须携带全知回放接口返回的 `X-Replay-Session` 响应头作为请求头。公开与私屏链接均无权读取。[ReplayDirector](../web/js/replay-director.js) 按路径去重预载该轨的公开原声（含赛后复盘）、获授权的导演夜间录音与所需的静态法官片段。预载可取消，缺失按路径计数并保留原文。[录像时间轴](../web/js/replay-transport.js) 只在当前页已有的快照与音频中定位，载入后可断网回放。
 
 ### 7.4 启动与退出
 

@@ -10,6 +10,8 @@ import { GameEngine } from './game-engine.js'
 import { DirectorPace } from './director-pace.js'
 import { token } from './session-hub.js'
 import { createReplayStore } from './recorder.js'
+import { createModelMemory } from './model-memory.js'
+import { runPostgameForReplay } from './postgame-backfill.js'
 
 const startupToken = process.env.ADMIN_TOKEN
 const startupBoot = process.env.ADMIN_BOOTSTRAP_TOKEN
@@ -126,6 +128,8 @@ export function createApp(options = {}) {
   let session
   const replaySessions = new Map()
   const store = createReplayStore(options.replayRoot)
+  const modelMemory = options.modelMemory || createModelMemory(options)
+  const backfills = new Map()
   const tts = options.ttsClient || speech.createTTSClient(store.root)
   const probe = options.healthCheck || cli.healthCheck
   const lifetime = new AbortController()
@@ -151,7 +155,7 @@ export function createApp(options = {}) {
       links, entry: '/?stream=' + encodeURIComponent((blindStart || hub.human ? links.public : links.director) || ''),
       ...(fault && { fault: hub.directorPeeked ? fault : { message: '模型通道故障，等待重试', retryable: true } }),
       ...(failure && { fault: { message: failure, retryable: false } }),
-      ...(recorder.failure && { recordingError: '录像写入失败' }) }
+      recordingError: recorder.failure ? '录像写入失败' : engine.archiveError || engine.memoryError }
   }
 
   async function stop() {
@@ -169,7 +173,7 @@ export function createApp(options = {}) {
     await ready
     if (closed) error(409, '服务正在关闭')
     if ('seed' in data || 'preview' in data) error(400, '正式对局不接受演练选项')
-    for (const key of ['voice', 'blindStart']) {
+    for (const key of ['voice', 'blindStart', 'memory', 'postgame']) {
       if (data[key] !== undefined && typeof data[key] !== 'boolean') error(400, '开局选项须为布尔值')
     }
     if (data.config !== undefined && (!data.config || typeof data.config !== 'object' || Array.isArray(data.config))) {
@@ -180,8 +184,10 @@ export function createApp(options = {}) {
     const createEngine = options.createEngine || (options => new GameEngine(options))
     const engine = createEngine({ config: data.config, human: data.human, directorExpected: !data.blindStart,
       voice: data.voice, pace, ttsClient: tts, invoke: options.invoke,
+      memory: data.memory, postgame: data.postgame, modelMemory,
+      archiveDecisions: decisions => recorder.archiveDecisions(decisions),
       audioPath: store.resolveAudioPath, onFrame: (view, frame) => recorder.record(view, frame) })
-    recorder = await store.start({ game: engine.game, config: engine.config, human: engine.hub.human })
+    recorder = await store.start({ game: engine.game, config: engine.config, human: engine.hub.human, memory: engine.useMemory })
     try { await stop() } catch (error) {
       await recorder.finish('failed')
       throw error
@@ -273,6 +279,13 @@ export function createApp(options = {}) {
           headers['x-admin-session'] !== session.csrfToken)) error(403, '需要管理权限')
       await ready
       if (path === '/api/session' && get) return send(res, 200, { admin: true, status: active?.status || 'idle' })
+      if (path === '/api/memory') {
+        if (get) return send(res, 200, modelMemory.listAllMemory())
+        if (method === 'DELETE') {
+          modelMemory.clearMemory(query.get('model') ?? undefined)
+          return send(res, 204)
+        }
+      }
       if (path === '/api/state' && get) return send(res, 200, { ...state(), lanOrigins: lanOrigins(req, url) })
       if (path === '/api/health' && get || path === '/api/health/probe' && post) {
         if (post) await body(req)
@@ -303,12 +316,38 @@ export function createApp(options = {}) {
         for (const row of rows) if (row.status === 'running') delete row.frames.director
         return send(res, 200, rows)
       }
+      const backfill = /^\/api\/replays\/([^/]+)\/postgame$/.exec(path)
+      if (post && backfill) {
+        const id = backfill[1]
+        if (headers['transfer-encoding'] || Number(headers['content-length'])) await body(req)
+        let warning
+        const job = await serial(() => {
+          if (closed || backfills.has(id) || active?.engine.game === id && active.status === 'running') {
+            error(409, '这局仍在进行或正在复盘')
+          }
+          const task = runPostgameForReplay(id, { store, modelMemory, invoke: options.invoke,
+            ttsClient: tts, signal: lifetime.signal, onMemoryError: message => { warning = message } })
+          backfills.set(id, task)
+          return { task }
+        })
+        try {
+          const postgame = await job.task
+          if (active?.engine.game === id) {
+            for (const item of postgame) if (item.audio) active.recorder.audio.add(item.audio)
+            active.recorder.meta.audioCount = active.recorder.audio.size
+            active.recorder.meta.postgameCount = postgame.length
+            active.engine.hub.publishPostgame(postgame, false)
+          }
+          return send(res, 200, { game: id, postgameCount: postgame.length, postgame, warning })
+        } finally { backfills.delete(id) }
+      }
       const replay = /^\/api\/replays\/([^/]+)$/.exec(path)
       if (replay) {
         const id = replay[1]
         const view = query.get('view') ?? 'public'
         if (method === 'DELETE') {
           await serial(async () => {
+            if (backfills.has(id)) error(409, '这局正在补跑复盘')
             if (active?.engine.game === id) {
               if (active.status === 'running') error(409, '当前录像尚未结束')
               await stop()
@@ -384,7 +423,7 @@ export function createApp(options = {}) {
   async function close() {
     closed = true
     lifetime.abort()
-    try { await serial(stop) } finally { await Promise.allSettled([...probes, tts.stop?.()]) }
+    try { await serial(stop) } finally { await Promise.allSettled([...probes, ...backfills.values(), tts.stop?.()]) }
   }
   return Object.assign(app, { handler: app, store, state, close, ready,
     login: port => 'http://127.0.0.1:' + port + '/?boot=' + encodeURIComponent(bootstrapToken),

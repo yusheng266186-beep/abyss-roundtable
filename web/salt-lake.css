@@ -922,3 +922,28 @@ kbd {font:600 .2rem/1.73 var(--sans);color:var(--gold)}
   #idle .entrances {top:72%}
   .idle #connection {top:88%}
 }
+
+/* 赛后心得与导演私有经验沿用卷宗的深青玻璃、漆金和座号圆印。 */
+#postgame:not(:empty) {padding:.08rem 0 .15rem;animation:ink-in .46s both}
+#postgame h3 {gap:.12rem}
+#postgame h3 button {margin-left:.12rem}
+#postgame button {display:inline-flex;align-items:center;padding:.055rem .16rem;white-space:nowrap;
+  border-radius:.4rem;border:1px solid #ebc78280;background:linear-gradient(112deg,#edc37619,#81542217);
+  font:600 .22rem/1.4 var(--sans);transition:color .28s,background-color .28s}
+#postgame button[aria-pressed=true] {background-color:#9c492c80;color:#ffebc5}
+.review-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.16rem}
+.review-grid article {text-align:left;padding:.19rem .23rem;border-radius:.09rem;
+  background:radial-gradient(ellipse at top right,#dbac5920,transparent 66%),linear-gradient(124deg,#41828a33,#091f2970);
+  box-shadow:inset 0 1px #f0c77e52,inset 0 -1px #bfdcd820;transition:box-shadow .32s}
+.review-grid article.listening {box-shadow:inset .045rem 0 var(--gold),inset 0 0 .42rem #f0c77e24}
+.review-grid header>:last-child {margin-left:auto}
+.review-grid p {white-space:pre-wrap;margin:.12rem 0;font:500 .24rem/1.65 var(--sans)}
+.review-grid article>.chips {align-items:baseline;gap:.08rem}
+.review-grid article>.chips span {color:var(--jade);border-color:#95ccc738;border-radius:.08rem}
+.memory-library {margin-top:.2rem}
+.memory-library summary {font:700 .25rem/1.6 var(--song)}
+#model-memory {font:500 .215rem/1.55 var(--sans);padding:.02rem .17rem .12rem}
+#model-memory article {margin-top:.14rem;padding-top:.12rem;border-top:1px solid var(--line)}
+#model-memory button {margin-left:auto;font-size:.21rem}
+#model-memory ol {margin:.06rem 0;padding-left:.36rem}
+#model-memory li::marker {color:var(--gold)}

@@ -17,7 +17,7 @@ import { audit } from '../../tests/fixtures/projection-audit.js'
 import { readingMs, speechScript } from '../../web/js/stage.js'
 import { displayMs } from '../director-pace.js'
 import { entryMode, liveAddress, shareAddress, locks, clearAdmin } from '../../web/js/controls.js'
-import { hall, setupPanel, healthLamps, sessionPanel, replayCards, profile, report, logPanel } from '../../web/js/panels.js'
+import { hall, setupPanel, healthLamps, sessionPanel, replayCards, profile, report, logPanel, livePanel, memoryPanel } from '../../web/js/panels.js'
 
 const origin = 'http://127.0.0.1:3900'
 const config = preset(5)
@@ -165,7 +165,8 @@ class Output extends EventEmitter {
   }
 }
 
-async function invoke(id, { userPrompt }) {
+async function invoke(id, { userPrompt, jsonSchema }) {
+  if (jsonSchema.properties.lessons) return {data:null}
   const { kind, choices } = JSON.parse(userPrompt.split('本次可做\n')[1].split('\n\n')[0])
   const choice = kind === 'speak' ? { action: '发言', text: id + '号想听一听今天的投票理由。' } : choices[0]
   return { data: { choice, monologue: secret } }
@@ -173,7 +174,7 @@ async function invoke(id, { userPrompt }) {
 
 async function theatre(t, overrides = {}) {
   const replayRoot = await mkdtemp(join(tmpdir(), 'salt-stage3-'))
-  const app = createApp({ bootstrapToken:'boot', replayRoot, invoke, measure: () => 0,
+  const app = createApp({ bootstrapToken:'boot', replayRoot, memoryRoot:join(replayRoot,'memory'), invoke, measure: () => 0,
     ttsClient: {
       health: async () => ({ ok: true, ready: true, device: '测试设备', queueLength: 2 }),
       async synthesize({ text, segments }, { outputPath }) {
@@ -421,4 +422,89 @@ test('录像去重、只对导演语音发送回放授权，缺失独立统计�
   assert.deepEqual(calls,[[pub,undefined],[hidden,'本局授权']])
   await assert.rejects(replay.preload(AbortSignal.abort()),{name:'AbortError'})
   assert.equal(calls.length,2)
+})
+
+test('复盘专区仅终局可见，双轨按座号展示，赛后原声无导演令牌且可断网回听', async t => {
+  const { app, api, request } = await theatre(t, { invoke: async(id,prompt)=>{
+    if (!prompt.jsonSchema.properties.lessons) return invoke(id,prompt)
+    return {data:{speech:'下次投票前我会听完解释。<原声>',lessons:['先听解释','对照发言'],voice_emotion:'中性'}}
+  }})
+  const {game,links}=(await api('games',{config,blindStart:true,pace:'auto'})).json
+  const screen=await request(links.public)
+  await app.getActive().done
+  const end=screen.latest
+  assert.equal(end.postgame.length,5)
+  assert.doesNotMatch(JSON.stringify(end),new RegExp(secret))
+  assert.deepEqual(project(end).postgame,end.postgame)
+  for (const phase of ['ready','night','speak','waiting','reveal']) {
+    assert.ok(!('postgame' in project({...end,phase})))
+  }
+  const html=report(project({...end,postgame:end.postgame.toReversed()}))
+  for (const label of ['全员赛后复盘与心得','播放原声','按顺序连续播报全员赛后复盘','下局经验','对照发言','&lt;原声&gt;']) {
+    assert.ok(html.includes(label))
+  }
+  assert.deepEqual([...html.matchAll(/data-review-seat="(\d+)"/g)].map(m=>+m[1]),[1,2,3,4,5])
+  assert.doesNotMatch(html,/<原声>/)
+  assert.doesNotMatch(replayCards((await api('replays')).json),/补跑赛后复盘/)
+  let offline=false
+  const seen=[]
+  t.mock.method(globalThis,'fetch',async (url,{headers})=>{
+    assert.ok(!offline)
+    if (url.includes('/p-')) {
+      seen.push(url)
+      assert.deepEqual(headers,{})
+    }
+    const r=await request(url,null,{replayKey:headers['X-Replay-Session']})
+    assert.equal(r.status,200)
+    return new Response(r.bytes)
+  })
+  for (const view of ['director','public']) {
+    const response=await api('replays/'+game+'?view='+view)
+    const replay=new ReplayDirector({...response.json,replayKey:response.headers['x-replay-session']})
+    assert.equal(replay.frames.filter(frame=>frame.phase==='end').length,1)
+    offline=false
+    assert.equal(await replay.preload(new AbortController().signal),0)
+    offline=true
+    for (const item of replay.seek(Infinity).postgame) {
+      assert.deepEqual(Buffer.from(await replay.audio.get(item.audio).arrayBuffer()),voice)
+    }
+  }
+  assert.equal(seen.length,10)
+})
+
+test('导演经验库与一次性补跑受本机授权、同源和受限链接隔离，允许单个或全部清空', async t => {
+  const { app, api, request }=await theatre(t,{invoke:async (id,prompt)=>prompt.jsonSchema.properties.lessons?
+    {data:{speech:'我会把理由说得更清楚。',lessons:['先找证据再说话'],voice_emotion:'中性'}}:invoke(id,prompt)})
+  assert.match(setupPanel(config,0,'god',{voice:true}),/aria-checked="true" data-key="memory"/)
+  assert.match(setupPanel(config,0,'god',{memory:false}),/aria-checked="false" data-key="memory"/)
+  assert.match(livePanel(),/模型跨局经验库/)
+  assert.equal((await api('games',{memory:1})).status,400)
+  assert.equal((await api('games',{postgame:'关'})).status,400)
+  const {game}=(await api('games',{config,blindStart:true,pace:'auto',postgame:false})).json
+  await app.getActive().done
+  const row=(await api('replays')).json[0]
+  assert.match(replayCards([row]),/补跑赛后复盘/)
+  for (const status of ['running','failed','stopped','interrupted']) {
+    assert.doesNotMatch(replayCards([{...row,status}]),/补跑赛后复盘/)
+  }
+  for (const value of ['s=公开','stream=私屏','view=public']) {
+    const referer=origin+'/?'+value
+    assert.equal((await api('memory',null,{referer})).status,403)
+    assert.equal((await api('memory',null,{referer,method:'DELETE'})).status,403)
+    assert.equal((await api('replays/'+game+'/postgame',{},{referer})).status,403)
+  }
+  assert.equal((await request('/memory/models.json')).status,404)
+  assert.equal((await request('/api/memory?s=伪造')).status,403)
+  assert.deepEqual((await api('memory')).json,{})
+  assert.equal((await api('replays/'+game+'/postgame',{})).status,200)
+  const data=(await api('memory')).json
+  assert.equal(Object.keys(data).length,5)
+  assert.match(memoryPanel(data),/累计 1 局/)
+  assert.match(memoryPanel(data),/先找证据再说话/)
+  const model=Object.keys(data)[0]
+  assert.equal((await api('memory?model='+encodeURIComponent(model),null,{method:'DELETE'})).status,204)
+  assert.equal(Object.keys((await api('memory')).json).length,4)
+  assert.equal((await api('memory',null,{method:'DELETE'})).status,204)
+  assert.deepEqual((await api('memory')).json,{})
+  assert.equal((await api('replays/'+game)).json.frames.at(-1).postgame.length,5)
 })

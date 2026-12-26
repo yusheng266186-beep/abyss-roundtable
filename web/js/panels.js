@@ -91,7 +91,7 @@ function museum(f) {
   const rules=goal==='屠城'?'好人全部出局，狼人胜。':'有狼存活且神职或平民全灭，狼人胜。'
   return '<section class="museum">'+
     card(goal,goal+' · '+c.n+' 席',c.wolves+' 狼　'+c.gods.join('、')+'　'+c.villagers+' 民')+
-    card('天平','胜负裁决','遗言与枪决结清后，全灭优先判和。否则清狼先判好人胜。'+rules)+
+    card('天平','胜负裁决','遗言与枪决结清后，全灭判和，清狼判好人胜。'+rules+'活狼比好人多，且没有活猎人或带毒的活女巫，狼人也胜。人数相等不提前判胜。')+
     card('警徽',f.badge?f.badge+' 号持徽':'警长 · '+(c.sheriff?'开启':'关闭'),(c.sheriff?'警长放逐票计 1.5 票。':'关闭时所有有效选票等权。')+'竞选时全员留选无选民，本局无徽。')+
     card('亮票','亮票与复投','暗投齐备后同时揭票。最高正票并列时台下复投一次，仍并列则平安日。全员上台时无选民，对决后为平安日。')+
     card('空轮','和局','全员出局，或连续两整轮无减员。')+
@@ -146,7 +146,7 @@ export function setupPanel(d,assigned,perspective='god',online) {
   const options=online?`<div class="row broadcast">
     <strong>${icon('live')}节奏模式</strong><div class="segments">${opt('pace','manual',online.pace==='manual','手动步进')}${opt('pace','auto',online.pace==='auto','自动演播')}</div>
     <strong>${icon('voice')}本地配音</strong><div class="segments">${opt('voice','on',online.voice,'Ming-3.0 语音')}${opt('voice','off',!online.voice,'纯字幕')}</div>
-    <small>座次与身份独立抽签</small></div>`:''
+    ${toggle('memory','跨局经验记忆',online.memory!==false,true)}</div>`:''
   return `<div class="setup-body"><div class="ruleset">
       <div class="row"><strong>人数</strong><div class="segments">${ids(8).map(i=>opt('n',i+4,d.n===i+4)).join('')}</div>
       ${stepper('wolves','狼人',d.wolves,4)}${stepper('villagers','平民',d.villagers,6)}</div>
@@ -166,14 +166,31 @@ export function setupPanel(d,assigned,perspective='god',online) {
         '<small>请用启动器提供的一次性导演入口开局</small><button data-do="reconnect">重新连接</button>'}</div>`
 }
 
+export function reviewSection(f) {
+  if (f.phase!=='end' || !f.postgame?.length) return ''
+  const entries=f.postgame.toSorted((a,b)=>a.id-b.id)
+  const play=(id,label)=>`<button data-review="${id}" aria-pressed="false">${icon('auto')}${label}</button>`
+  return `<h3>${icon('voice')}全员赛后复盘与心得
+    ${entries.some(item=>item.audio)?play('all','按顺序连续播报全员赛后复盘'):''}</h3>
+    <div class="review-grid">${entries.map(({id,model,role,speech,lessons,audio})=>
+      `<article data-review-seat="${id}">
+        <header class="row"><b class="coin">${id}</b><strong>${safe(model)}</strong>
+          <span class="chips">${chip(role,role)}</span>
+          ${audio?play(id,'播放原声'):'<small>仅文字</small>'}</header>
+        <p>${safe(speech)}</p>
+        <div class="chips"><small>下局经验</small>${lessons.map(line=>`<span>${safe(line)}</span>`).join('')}</div>
+      </article>`).join('')}</div>`
+}
+
 export function report(f,stream,live=false) {
   if (!f.result) return f.phase==='reveal'?'<button data-do="matrix">'+icon('亮票')+'查看完整票型</button>':''
-  return corners+`<div class="scroll-title">${stamp('勋章')}<h2>盐湖真相复盘馆</h2><small>${icon('趋势')}逐轮存活与减员</small>
+  return corners+`<div class="scroll-title">${stamp('勋章')}<h2>盐湖真相复盘馆</h2><small id="review-status">${f.postgame?.length?f.postgame.length+' 席复盘可回看':icon('趋势')+'逐轮存活与减员'}</small>
     <button data-do="matrix">${icon('星盘')}关系星盘</button>
     ${stream?'':'<button data-do="restart">'+icon('replay')+(live?'本局录像':'重演本局')+'</button><button data-do="setup">开启新局 '+icon('next')+'</button>'}
     <button data-do="recap" aria-controls="recap" aria-expanded="false">${icon('fold')}<span>展开复盘</span></button></div>
     <div class="recap" id="recap" inert>
       <h3>${icon('卷宗')}全席身份与命运 <small>点选底牌查看角色档案</small></h3>${finaleRoster(f)}
+      <div id="postgame">${reviewSection(f)}</div>
       <section>${finaleTimeline(f)}${finaleAwards(f)}</section>
       <div class="columns"><div><h3>${icon('轮次')}逐夜行动与实际死因</h3>${finaleNights(f) || empty('暂无逐夜记录')}</div>
       <div><h3>${icon('亮票')}票型演变与关键转折</h3>${finaleTurns(f) || empty('暂无白天转折')}</div></div></div>`
@@ -192,7 +209,8 @@ export function livePanel() {
     <h3>${icon('审计')}系统体检</h3><small>常规检查读取本机状态，主动探活会实际调用模型</small>
     <button class="secondary" data-do="probe">${icon('live')}主动探活</button></div>
     <div id="lamps">正在读取本机状态…</div></section>
-    <div class="broadcast-desk"><section><h3>${icon('live')}联机演播台</h3><div id="session"></div></section>
+    <div class="broadcast-desk"><section><h3>${icon('live')}联机演播台</h3><div id="session"></div>
+      ${accordion(icon('密录')+'模型跨局经验库','<div id="model-memory">展开查看个人经验</div>','memory-library')}</section>
     <section><h3>${icon('recording')}历史真实录像馆<button data-do="reload">${icon('replay')}刷新</button></h3>
     <div id="archive">正在读取录像…</div></section></div>`
 }
@@ -232,7 +250,7 @@ export function sessionPanel(state,watching,origin) {
   const {status,fault,day,pace,human,blindStart,recordingError}=state
   const running=status==='running'
   const mode=pace?.paused?'已暂停':pace?.mode==='auto'?'自动演播':'手动步进'
-  const title=fault?.retryable?'故障待重试':gameStatus[status]
+  const title=fault?.retryable?'故障待重试':running && state.phase==='end'?'正在整理赛后复盘':gameStatus[status]
   const detail=day?`第 ${day} 轮 · ${human?'真人共屏':blindStart?'盲猜观战':'导演透视'} · ${mode} ${pace.speed}×`:'可在自由组局开启真实 AI 对局'
   return `<div class="row status-line"><strong>${title}</strong><small>${detail}</small></div>
     ${fault?`<p class="danger">${safe(fault.message)}</p>`:''}
@@ -244,15 +262,29 @@ export function sessionPanel(state,watching,origin) {
     </div>${sharePanel(state,origin)}`
 }
 
+export function memoryPanel(data) {
+  const entries=Object.entries(data)
+  if (!entries.length) return empty('尚无跨局经验')
+  return `<div class="row"><small>仅本模型开局时可用 · 最近 12 条</small>
+    <button class="danger" data-clear="">清空全部经验</button></div>`+
+    entries.map(([model,{games,lessons,lastSummary}])=>`<article>
+      <header class="row"><strong>${safe(model)}</strong><small>累计 ${games} 局</small>
+        <button class="danger" data-clear="${safe(model)}">清空</button></header>
+      ${lastSummary?`<small>上局 · ${safe(lastSummary.role)} · ${safe(lastSummary.result)} · ${safe(lastSummary.date.slice(0,10))}</small>`:''}
+      <ol>${lessons.toReversed().map(line=>`<li>${safe(line)}</li>`).join('')}</ol>
+    </article>`).join('')
+}
+
 export function replayCards(rows) {
-  return rows.map(({game,createdAt,config:c,result,status,frames,audioCount,hasHuman})=>{
+  return rows.map(({game,createdAt,config:c,result,status,frames,audioCount,hasHuman,postgameCount})=>{
     const id=safe(game),running=status==='running'
     const time=new Date(createdAt).toLocaleString('zh-CN',{hour12:false})
     return `<article class="recording">
       <div class="row"><strong>${time}</strong><small title="${id}">局号 ${id.slice(0,8)}</small>
         <b class="outcome ${result==='狼人胜'?'danger':''}">${safe(result || gameStatus[status])}</b></div>
       <p>${c.n} 人 · ${c.wolves} 狼 · ${safe(c.gods.join('、') || '无神职')} · ${c.villagers} 民${c.sheriff?' · 警长':''}${c.focus?' · 对质':''}${hasHuman?' · 含真人':''}</p>
-      <div class="row"><small>${frames.director??frames.public} 幕 · ${audioCount} 段原声</small>
+      <div class="row"><small>${frames.director??frames.public} 幕 · ${audioCount} 段原声${postgameCount?' · '+postgameCount+' 席复盘':''}</small>
+        ${status==='ended' && !postgameCount?`<button data-backfill="${id}">${icon('voice')}补跑赛后复盘</button>`:''}
         ${running?'':`<button data-watch="director" data-game="${id}">${icon('view')}全知回放</button>`}
         <button data-watch="public" data-game="${id}">${icon('auto')}公开回放</button>
         <button data-remove="${id}" class="danger" ${running?'disabled':''}>删除</button></div></article>`

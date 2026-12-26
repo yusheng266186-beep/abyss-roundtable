@@ -6,6 +6,11 @@ export class ReplayDirector {
     this.mode='replay'
     this.frames=Array.isArray(recording)?recording:recording.frames
     if (!this.frames.length) throw Error('这场录像还没有可播放的幕')
+    // 直播的两次终局公告在录像时间轴合成同一幕，避免重复翻牌和播报胜负。
+    const end=this.frames.at(-1)
+    if (end.phase==='end' && end.postgame && this.frames.at(-2)?.phase==='end') {
+      this.frames=[...this.frames.slice(0,-2),end]
+    }
     this.index=0
     this.audio=new Map()
     this.replayKey=recording.replayKey
@@ -20,6 +25,9 @@ export class ReplayDirector {
     for (const f of this.frames) {
       const path=f.audio || judgeClip(f,true)
       if (path) paths.set(path,false)
+      if (f.phase==='end') for (const item of f.postgame || []) {
+        if (item.audio && item.audio==='/voice/'+f.game+'/p-'+item.id+'.wav') paths.set(item.audio,false)
+      }
       if (f.observer?.audio) paths.set(f.observer.audio,true)
     }
     const files=paths.entries()

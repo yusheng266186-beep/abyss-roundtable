@@ -1,5 +1,4 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto'
-import { stat } from 'node:fs/promises'
 import { ACTIONS, GODS, JUDGE_VOICE, MODELS, SELF, around, choices, dawn, describeBallot, hasLastWords, ids, isSpeech,
   knifeResult, label, mutual, numbers, preset, project, tally, totals, validate, verdict } from '../web/js/protocol.js'
 import { invoke, runBatch } from './cli/router.js'
@@ -8,7 +7,9 @@ import { decide } from './quality-gate.js'
 import * as ttsClient from './tts-client.js'
 import { DirectorPace } from './director-pace.js'
 import { SessionHub } from './session-hub.js'
-import { resolveAudioPath } from './recorder.js'
+import { recordAudio, resolveAudioPath } from './recorder.js'
+import { createModelMemory, generalLessons } from './model-memory.js'
+import { collectPostgame, rememberPostgame } from './postgame-backfill.js'
 
 export function normalizeConfig(input = {}) {
   const { n = 7 } = input
@@ -115,6 +116,11 @@ export class GameEngine {
     this.game = game
     this.preview = preview
     this.voice = voice
+    this.postgame = options.postgame ?? options.config?.postgame ?? true
+    this.useMemory = options.useMemory ?? options.memory ?? options.config?.memory ?? true
+    if (typeof this.postgame !== 'boolean' || typeof this.useMemory !== 'boolean') throw new RangeError('复盘和记忆开关须为布尔值')
+    this.modelMemory = options.modelMemory || createModelMemory(options)
+    this.archiveDecisions = options.archiveDecisions
     this.invoke = options.invoke || invoke
     this.tts = options.ttsClient || ttsClient
     this.audioPath = options.audioPath || resolveAudioPath
@@ -156,7 +162,9 @@ export class GameEngine {
     this.pace.stop()
     this.hub.close()
     this.retry()
-    return this.closing = Promise.allSettled([this.done, this.voice && this.tts.cancel?.(this.game)])
+    // 服务端按局取消会永久封存局号。已判终局只中止本轮请求，留给旧录像补跑。
+    const cancel = this.voice && this.hub.channels.public.latest?.phase !== 'end'
+    return this.closing = Promise.allSettled([this.done, cancel && this.tts.cancel?.(this.game)])
   }
   checkActive() {
     if (this.stopped) throw stopped
@@ -275,18 +283,7 @@ export class GameEngine {
     const seat = (id, text, emotion = '中性') => ({ text: pass(text), voice: this.config.seats[id - 1].voice, emotion })
     const content = target.dialogue ? { segments: target.dialogue.map(({ id, text }) => seat(id, text, options.emotions[id])) }
       : speaker ? seat(speaker, frame.line, options.emotion) : { text: narration(frame), voice: JUDGE_VOICE, emotion: '中性' }
-    try {
-      const outputPath = this.audioPath(this.game, file)
-      const audio = await this.tts.synthesize({ ...content, gameId: this.game, file }, { signal: this.signal, outputPath })
-      if (audio.ok && Number.isFinite(audio.duration) && audio.cues?.[0]?.[0] === 0 &&
-          audio.cues.every(([t, text], i) => Number.isFinite(t) && t < audio.duration &&
-            (!i || t > audio.cues[i - 1][0]) && typeof text === 'string' && text.trim()) &&
-          (await stat(outputPath)).size > 44) {
-        target.audio = '/voice/' + this.game + '/' + file
-        target.cues = audio.cues.map(([t, text]) => [t, text])
-        return audio.duration
-      }
-    } catch { /* 服务降级仍发布完整字幕 */ }
+    return recordAudio(target, content, this.game, file, this)
   }
 
   async show(frame, options = {}) {
@@ -324,7 +321,12 @@ export class GameEngine {
       const frame = this.frame(voting ? 'waiting' : 'ready', this.title(kind), voting ? '同时暗投。' : '等待定案。', extra)
       await this.show(frame)
     }
-    const contexts = new Map(ai.map(id => [id, buildSeatContext(s, id, { id: randomUUID(), kind })]))
+    const contexts = new Map(ai.map(id => {
+      const context = buildSeatContext(s, id, { id: randomUUID(), kind })
+      const lessons = this.experience?.[this.config.seats[id - 1].model]
+      if (lessons?.length) context.private.experience = lessons
+      return [id, context]
+    }))
     const results = {}
     let pending
     if (actors.includes(human)) {
@@ -476,12 +478,12 @@ export class GameEngine {
     }
     if (!morning) s.quiet = s.alive.length === s.start ? s.quiet + 1 : 0
     if (!gone.length) await this.show(this.frame(phase, this.prefix + ' · ' + title, line, { gone }))
-    const result = verdict(s.roles, s.alive, this.goal, morning ? 0 : s.quiet)
+    const result = verdict(s.roles, s.alive, this.goal, morning ? 0 : s.quiet, { poison: s.poison, recap: this.recap })
     if (!result) {
       await this.transfer()
       return false
     }
-    if (s.quiet === 2) this.recap.push('连续两整轮无减员。')
+    if (result === '和局' && s.quiet === 2) this.recap.push('连续两整轮无减员。')
     s.phase = 'end'
     this.publish('终局', result)
     const finale = { order: ids(this.config.n), goal: this.goal, nights: this.finaleNights }
@@ -587,6 +589,14 @@ export class GameEngine {
 
   async play() {
     const s = this.s, { n, sheriff, focus } = this.config
+    // 开局只读一次。中途补跑旧局或清空经验都不会改变本局各席得到的材料。
+    if (this.useMemory) {
+      try {
+        const data = this.modelMemory.listAllMemory()
+        this.experience = Object.fromEntries(this.config.seats.map(({ model }) =>
+          [model, generalLessons(data[model]?.lessons || []).slice(-12)]))
+      } catch { this.memoryError = '经验库读取失败，本局不引用过往经验' }
+    }
     if (this.preview) await this.show(this.frame('ready', n + ' 席 · ' + this.goal, '全员落座。'))
     let first
     for (s.day = 1; s.day <= 2 * n - 2; s.day++) {
@@ -618,10 +628,27 @@ export class GameEngine {
   }
 
   run() {
-    return this.done ??= this.play().then(() => {
+    return this.done ??= this.play().then(async () => {
       const frame = this.hub.channels.public.latest
       if (frame?.phase !== 'end') throw new Error('对局未进入终局')
-      return frame
+      // 原终局已经送达。赛后任务不再改变判决，也不等待导演放行。
+      try { await this.archiveDecisions?.(this.s.decisions) }
+      catch { this.archiveError = '本局个人决定归档失败' }
+      if (this.postgame && !this.stopped) {
+        try {
+          const entries = await collectPostgame(frame, this.s.decisions, this)
+          if (entries.length) {
+            this.hub.publishPostgame(entries)
+            if (this.useMemory) {
+              try { rememberPostgame(this.modelMemory, frame, entries) }
+              catch { this.memoryError = '赛后经验写入失败' }
+            }
+          }
+        } catch {
+          if (!this.stopped) this.archiveError = '赛后复盘未完成'
+        }
+      }
+      return this.hub.channels.public.latest
     }).catch(error => {
       if (!this.stopped && error !== stopped) throw error
     })

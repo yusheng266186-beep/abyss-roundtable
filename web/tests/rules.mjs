@@ -318,7 +318,7 @@ for (const [i,[mode,title]] of simulations.entries()) test((i+5)+' 人 · '+titl
   assert.equal(frames.at(-1).phase,'end')
   assert.equal(frames.at(-1).finale.goal,goal)
   const end=frames.at(-1)
-  assert.equal(verdict(end.roles,end.alive,goal,end.quiet),end.result)
+  assert.equal(verdict(end.roles,end.alive,goal,end.quiet,end.observer.potions),end.result)
   assert.equal(end.result,['狼人胜','好人胜','好人胜','狼人胜','狼人胜','好人胜','和局','好人胜'][i])
   assert.deepEqual(frames.map(f=>f.seq),ids(frames.length))
   const event=key=>frames.filter(f=>project(f,true).fx===key)
@@ -414,7 +414,7 @@ test('自定义随机发牌遍历全部合法神职搭配、自救档与警长�
       }
       const end=d.frames.at(-1)
       assert.ok(end.result && end.day<=2*n-2)
-      assert.equal(end.result,verdict(end.roles,end.alive,validate(c).goal,end.quiet))
+      assert.equal(end.result,verdict(end.roles,end.alive,validate(c).goal,end.quiet,end.observer.potions))
     }
   }
 })
@@ -1362,4 +1362,18 @@ test('经典三段原声独立于长篇台词，七、九、十二人局双轨�
     for (const f of new Director('custom',{...preset(n),sheriff:true,focus:true}).frames)
       if (f.speaker) assert.ok(f.line.length>=60 && f.line.length<=130,f.line)
   }
+})
+
+test('整批结清才按严格人数优势裁决，活猎人或持毒活女巫保留反杀机会',()=>{
+  const roles={1:'狼人',2:'狼人',3:'狼人',4:'守卫',5:'猎人',6:'女巫',7:'平民',8:'预言家'}
+  const check=(alive,poison=false,quiet=0,goal='屠城')=>verdict(roles,alive,goal,quiet,{poison})
+  assert.equal(check([1,2,4]),'狼人胜')
+  assert.equal(check([1,2,4],true,2),'狼人胜')
+  assert.equal(check([1,2,5]),null)
+  assert.equal(check([1,2,5],false,0,'屠边'),'狼人胜')
+  assert.equal(check([1,2,3,6,7],true,0,'屠边'),null)
+  assert.equal(check([1,2,3,6,7],false,0,'屠边'),'狼人胜')
+  assert.equal(check([1,2,3,4,7,8]),null)
+  assert.equal(check([1,2,4,7]),null)
+  assert.equal(check([1,2,5],false,2),'和局')
 })

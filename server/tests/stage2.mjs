@@ -13,12 +13,14 @@ import { GameEngine, dealCards, normalizeConfig } from '../game-engine.js'
 import { DirectorPace, displayMs } from '../director-pace.js'
 import { createApp, createServer } from '../index.js'
 import { createReplayStore } from '../recorder.js'
+import { createModelMemory } from '../model-memory.js'
+import { runPostgameForReplay } from '../postgame-backfill.js'
 
 // 直接执行契约中用到的 JSON Schema 关键字，契约有增补时测试会报出未识别的关键字。
 const contract = await readFile(new URL('../../docs/frontend-backend-contract.md', import.meta.url), 'utf8')
 const schema = JSON.parse(contract.split('```json')[1].split('```')[0])
 const keywords = new Set(('$schema title $defs $ref type const enum anyOf allOf not if then else minimum maximum ' +
-  'multipleOf minLength pattern minItems maxItems uniqueItems items prefixItems required properties propertyNames ' +
+  'multipleOf minLength pattern maxLength minItems maxItems uniqueItems items prefixItems required properties propertyNames ' +
   'additionalProperties dependentRequired').split(' '))
 const visited = new Set()
 function conforms(v, rule = schema) {
@@ -38,7 +40,7 @@ function conforms(v, rule = schema) {
   const type = v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v
   if (rule.type && (rule.type === 'integer' ? !Number.isInteger(v) : type !== rule.type)) return false
   if (type === 'number' && (v < rule.minimum || v > rule.maximum || rule.multipleOf && v % rule.multipleOf)) return false
-  if (type === 'string' && (v.length < rule.minLength || rule.pattern && !new RegExp(rule.pattern).test(v))) return false
+  if (type === 'string' && (v.length < rule.minLength || [...v].length > rule.maxLength || rule.pattern && !new RegExp(rule.pattern).test(v))) return false
   if (type === 'array') {
     if (v.length < rule.minItems || v.length > rule.maxItems || rule.uniqueItems && v.length !== new Set(v).size) return false
     return v.every((item, i) => {
@@ -87,7 +89,8 @@ const text = value => ({ action: '发言', text: value })
 const choose = (turn, target) => turn.choices.find(c => c.target === target)
 const quick = () => new DirectorPace({ mode: 'auto', measure: () => 0 })
 function fake(script = () => {}) {
-  return async (id, { userPrompt }) => {
+  return async (id, { userPrompt, jsonSchema }) => {
+    if (jsonSchema.properties.lessons) return { data: null }
     const [pub, me, turn] = userPrompt.split('\n\n').slice(0, 3).map(s => JSON.parse(s.slice(s.indexOf('\n') + 1)))
     const ctx = { pub, me, ...turn, day: pub.day, id, turn, feedback: userPrompt.split('\n\n')[3] }
     const answer = await script(ctx) || turn.choices[0]
@@ -160,7 +163,7 @@ for (const n of [5, 7, 8, 9, 12]) {
   })
 }
 
-test('屠城不按人数比例提前获胜，屠边按开局神民数固定，清狼优先', async () => {
+test('屠城人数相等继续，屠边按开局神民数固定，清狼优先', async () => {
   for (const n of [5, 8, 12]) {
     const { villagers, seer } = setup({ n })
     const targets = n === 5 ? [...villagers, seer] : villagers
@@ -540,7 +543,7 @@ const ttsClient = {
 async function harness(t, options = {}) {
   const replayRoot = await temp(t, () => app.close())
   const app = createApp({ bootstrapToken: 'boot', createEngine: opts => new GameEngine({ ...opts, seed }),
-    adminToken: admin['x-admin-token'], replayRoot, ttsClient, measure: () => 0,
+    adminToken: admin['x-admin-token'], replayRoot, memoryRoot: join(replayRoot,'memory'), ttsClient, measure: () => 0,
     invoke: fake(), healthCheck: async ({ activeProbe }) => Object.fromEntries(
       ['codex', 'agy', 'codebuddy', 'doubao'].map(name => [name, { probe: activeProbe }])), ...options })
   const entry = await request(app, '/?boot=boot')
@@ -1118,7 +1121,8 @@ for (const config of boards) {
     const { deal, wolves, villagers } = setup(config)
     const keep = [wolves[0],villagers[0]]
     if (validate(config).goal==='屠边') keep.push(ids(n).find(id=>deal.roles[id]===gods[0]))
-    const gone = ids(n).filter(id=>!keep.includes(id))
+    // 先移出多余的狼，保持一狼在场，避免途中因狼多且无反杀手段提前获胜。
+    const gone = ids(n).filter(id=>!keep.includes(id)).sort((a,b)=>Number(wolves.includes(b))-Number(wolves.includes(a)))
     const pace = new DirectorPace()
     const engine = new GameEngine({ config, seed, voice:false, pace,
       onFrame(view,frame) {
@@ -1494,4 +1498,254 @@ test('公开、私屏只读倍速与暂停，重连先发当前节奏，快照�
     assert.equal(screen.chunks.at(-1).toString(),'event: closed\ndata: {}\n\n')
     assert.equal(screen.frames.length,1)
   }
+})
+
+test('实际结算在清狼、屠边后检查人数，存活猎人或仍有毒药的女巫保留机会', async () => {
+  const roles = { 1:'狼人',2:'狼人',3:'狼人',4:'平民',5:'守卫',6:'猎人',7:'女巫',8:'预言家' }
+  for (const [alive, poison, expected, goal = '屠城'] of [
+    [[1,2,5],false,true], [[1,2,6],false,false], [[1,2,5],true,true],
+    [[1,2,3,4,7],true,false,'屠边'], [[1,2,3,4,7],false,true,'屠边'],
+    [[1,2,3,4,5,8],false,false,'屠边'], [[1,2,4,5],false,false]
+  ]) {
+    const engine = new GameEngine({ config:preset(8), voice:false, pace:quick() })
+    Object.assign(engine.s,{roles,alive,poison})
+    engine.goal=goal
+    assert.equal(await engine.batch([],true),expected)
+    const current=engine.hub.channels.public.latest
+    if (expected) {
+      assert.equal(current.result,'狼人胜')
+      assert.deepEqual(current.recap,['狼数超过好人且好人已无反杀手段，狼人胜'])
+    } else assert.equal(current.phase,'dawn')
+  }
+})
+
+test('经验按模型原子持久化、去重保留最近十二条，过滤座号与越界内容，支持单独清空', async t => {
+  const dir = await temp(t,async()=>{})
+  const options = {memoryFile:join(dir,'经验.json')}
+  const store = createModelMemory(options)
+  const [a,b] = preset(5).seats.map(s=>s.model)
+  for (let i=1; i<=14; i++) store.recordLessons(a,{game:'g'+i,role:'女巫',result:'和局',lessons:['复核理由'+i,'复核理由'+i]})
+  store.recordLessons(a,{game:'g15',role:'平民',result:'好人胜',lessons:['复核理由8','2号是狼人','字'.repeat(61)]})
+  store.recordLessons(b,{game:'g15',role:'狼人',result:'好人胜',lessons:['先发言再解释投票']})
+  const data = createModelMemory(options).getModelMemory(a)
+  assert.equal(data.games,15)
+  assert.deepEqual(data.lessons,[3,4,5,6,7,9,10,11,12,13,14,8].map(i=>'复核理由'+i))
+  assert.equal(data.lastSummary.game,'g15')
+  assert.ok(Date.parse(data.lastSummary.date))
+  assert.deepEqual(await readdir(dir),['经验.json'])
+  assert.throws(()=>store.clearMemory('1'),RangeError)
+  store.clearMemory(a)
+  assert.deepEqual(Object.keys(store.listAllMemory()),[b])
+  store.clearMemory()
+  assert.deepEqual(store.listAllMemory(),{})
+})
+
+function reviewAnswer(id) {
+  return { data:{speech:'我误信了最先说话的人。重来一次，我会让大家解释为什么改票。',lessons:[
+    '先听双方解释再判断，笔记'+id,'投票前对照昨天的理由，笔记'+id],voice_emotion:'惊讶'} }
+}
+
+test('十席终局先发布再四路并发复盘，双轨原声与下一局随机排座的私有经验完全对齐', async t => {
+  const reviews=[], synth=[]
+  let active=0, peak=0
+  const gate=Promise.withResolvers()
+  const normal=fake(talk)
+  const { app, api, replayRoot, control }=await harness(t,{
+    invoke:async(id,request)=>{
+      if (!request.jsonSchema.properties.lessons) return normal(id,request)
+      reviews.push({id,request,material:JSON.parse(request.userPrompt.split('\n')[1])})
+      peak=Math.max(peak,++active)
+      await gate.promise
+      active--
+      return reviewAnswer(id)
+    },
+    ttsClient:{...ttsClient,async synthesize(data,options) {
+      if (data.file.startsWith('p-')) synth.push(data)
+      return ttsClient.synthesize(data,options)
+    }}
+  })
+  const { game,links }=(await api('games',{config:{n:10}})).json
+  const pub=await request(app,links.public), director=await request(app,links.director)
+  await control('auto')
+  await until(()=>reviews.length===4)
+  const first=pub.latest
+  assert.equal(first.phase,'end')
+  assert.ok(!first.postgame && !director.latest.postgame)
+  assert.equal((await request(app,'/voice/'+game+'/p-1.wav')).status,404)
+  assert.deepEqual((await api('memory')).json,{})
+  gate.resolve()
+  await app.getActive().done
+  assert.equal(peak,4)
+  assert.equal(reviews.length,10)
+  assert.equal(synth.length,10)
+  const { postgame,seq,...rest }=pub.latest
+  assert.deepEqual({...rest,seq:seq-1},first)
+  assert.deepEqual(postgame.map(x=>x.id),ids(10))
+  assert.deepEqual(director.latest.postgame,postgame)
+  checkFrames(pub.frames,'public')
+  checkFrames(director.frames,'director')
+  const memory=(await api('memory')).json
+  const meta=(await api('replays')).json[0]
+  assert.equal(meta.postgameCount,10)
+  assert.equal(meta.audioCount,meta.audioFiles.length)
+  assert.equal(Object.keys(memory).length,10)
+  for (const {id,request:prompt,material} of reviews) {
+    const {model,voice}=first.config.seats[id-1]
+    assert.equal(prompt.seatRoute,model)
+    assert.deepEqual(material.roles,first.roles)
+    assert.deepEqual(material.finale,first.finale)
+    assert.deepEqual(material.history,first.history)
+    assert.equal(material.result,first.result)
+    assert.equal(material.self.id,id)
+    assert.deepEqual(material.self.decisions,app.getActive().engine.s.decisions.filter(d=>d.id===id)
+      .map(({day,kind,choice})=>({day,kind,choice})))
+    assert.doesNotMatch(prompt.userPrompt,/心声原文|private_monologue|observer/)
+    const entry=postgame[id-1], file='p-'+id+'.wav'
+    assert.equal(entry.model,model)
+    assert.equal(entry.role,first.roles[id])
+    assert.deepEqual(entry.cues,[[0,entry.speech]])
+    assert.equal(entry.audio,'/voice/'+game+'/'+file)
+    assert.ok(meta.audioFiles.includes(file))
+    assert.deepEqual(synth.find(d=>d.file===file),{gameId:game,file,text:entry.speech,voice,emotion:'惊讶'})
+    assert.deepEqual((await request(app,entry.audio)).data,wav())
+    assert.deepEqual(await readFile(join(replayRoot,game,'audio',file)),wav())
+    assert.equal(memory[model].games,1)
+    assert.equal(memory[model].lastSummary.role,first.roles[id])
+    assert.deepEqual(memory[model].lessons,entry.lessons)
+  }
+  for (const view of ['public','director']) {
+    const loaded=await app.store.loadReplay(game,view)
+    assert.deepEqual(loaded.frames.at(-1).postgame,postgame)
+  }
+  for (const file of ['p-0.wav','p-13.wav','p-01.wav','p-2.wav/../p-1.wav','p-1.wav.txt']) {
+    assert.throws(()=>app.store.resolveAudioPath(game,file),RangeError)
+  }
+  for (const enabled of [true,false]) {
+    const contexts=[]
+    const next=new GameEngine({config:{n:10},seed:'重新排座',memory:enabled,postgame:false,
+      memoryRoot:join(replayRoot,'memory'),voice:false,pace:quick(),
+      invoke:fake(ctx=>{contexts.push(ctx)})})
+    const end=await next.run()
+    assert.ok(!end.postgame)
+    assert.notDeepEqual(end.config.seats,first.config.seats)
+    assert.equal(new Set(contexts.map(c=>c.id)).size,10)
+    for (const {me,pub,id} of contexts) {
+      const name=end.config.seats[id-1].model
+      assert.deepEqual(me.experience,enabled?memory[name].lessons:undefined)
+      assert.doesNotMatch(JSON.stringify(pub),/笔记|experience|lastSummary/)
+    }
+    assert.doesNotMatch(JSON.stringify(end),/笔记|experience|lastSummary/)
+  }
+})
+
+test('赛后真人跳过，单席失败、非法经验和语音降级不影响终局，关闭经验禁止读写', async t => {
+  const seen=[]
+  const memoryRoot=await temp(t,async()=>{})
+  const normal=fake()
+  const engine=new GameEngine({config:{n:5},human:5,seed,pace:quick(),memoryRoot,memory:false,
+    ttsClient:{async synthesize(){throw Error('语音不可用')}},
+    invoke:async(id,prompt)=>{
+      if (!prompt.jsonSchema.properties.lessons) return normal(id,prompt)
+      seen.push(id)
+      if (id===1) throw Error('断线')
+      if (id===2) return {data:{...reviewAnswer(id).data,lessons:['字'.repeat(61)]}}
+      return reviewAnswer(id)
+    }})
+  const done=engine.run()
+  while (engine.hub.channels.seat.latest?.phase!=='end') {
+    const frame=await until(()=>{
+      const f=engine.hub.channels.seat.latest
+      if (f?.seat.turn || f?.phase==='end') return f
+    })
+    if (frame.seat.turn) engine.hub.submit(engine.hub.seatToken,ballot(frame,frame.seat.turn.choices[0]))
+  }
+  const end=await done
+  assert.deepEqual(seen.sort(),[1,2,3,4])
+  assert.deepEqual(end.postgame.map(row=>row.id),[3,4])
+  assert.ok(end.postgame.every(row=>!row.audio && !row.cues))
+  assert.deepEqual(engine.hub.channels.seat.latest.postgame,end.postgame)
+  assert.ok(!engine.fault)
+  assert.deepEqual(await readdir(memoryRoot),[])
+})
+
+test('无决定文件的旧录像补跑原声、更新两轨和经验一次，拒绝重复与未完局', async t => {
+  const prompts=[]
+  const normal=fake(talk)
+  const {app,api,replayRoot}=await harness(t,{invoke:async(id,prompt)=>{
+    if (!prompt.jsonSchema.properties.lessons) return normal(id,prompt)
+    prompts.push(JSON.parse(prompt.userPrompt.split('\n')[1]))
+    return reviewAnswer(id)
+  }})
+  const {game}=(await api('games',{config:{n:5},blindStart:true,postgame:false,pace:'auto',voice:false})).json
+  const path='replays/'+game+'/postgame'
+  assert.equal((await api(path,{})).status,409)
+  await app.getActive().done
+  assert.equal(prompts.length,0)
+  const before=(await app.store.loadReplay(game)).frames
+  await rm(join(replayRoot,game,'decisions.json'))
+  const result=await api(path,{})
+  assert.equal(result.status,200)
+  assert.equal(result.json.postgameCount,5)
+  assert.equal(prompts.length,5)
+  for (const pack of prompts) {
+    assert.deepEqual(pack.history,before.at(-1).history)
+    assert.ok(pack.self.decisions.some(d=>d.kind==='vote'))
+    assert.ok(pack.self.decisions.some(d=>d.kind==='speak'))
+  }
+  const store=createReplayStore(replayRoot)
+  for (const track of ['public','director']) {
+    const {frames,meta}=await store.loadReplay(game,track)
+    assert.equal(meta.postgameCount,5)
+    assert.equal(meta.audioCount,5)
+    assert.deepEqual(frames.at(-1).postgame,result.json.postgame)
+    assert.equal(frames.at(-1).result,before.at(-1).result)
+    if (track==='public') assert.deepEqual(frames.slice(0,-1),before.slice(0,-1))
+    await rm(join(replayRoot,game,track+'-frames.json'))
+    assert.deepEqual((await store.loadReplay(game,track)).frames,frames)
+  }
+  for (const entry of result.json.postgame) {
+    assert.equal((await request(app,entry.audio)).status,200)
+    assert.deepEqual(await readFile(await store.audioFile(game,'p-'+entry.id+'.wav')),wav())
+  }
+  assert.equal((await api(path,{})).status,409)
+  await assert.rejects(runPostgameForReplay(game,{store,invoke:normal,ttsClient}),{status:409})
+  assert.equal(prompts.length,5)
+  assert.ok(Object.values((await api('memory')).json).every(row=>row.games===1))
+})
+
+test('赛后停局仍保留已判终局，空复盘可重试，补跑时互斥且沿用关闭记忆的选择', async t => {
+  const normal=fake()
+  let mode='直播', started=0
+  const gate=Promise.withResolvers()
+  const {app,api,control}=await harness(t,{invoke:async(id,prompt)=>{
+    if (!prompt.jsonSchema.properties.lessons) return normal(id,prompt)
+    started++
+    if (mode==='直播') await once(prompt.signal,'abort')
+    if (mode==='断线') throw Error('未交卷')
+    if (mode==='补跑') await gate.promise
+    return reviewAnswer(id)
+  }})
+  const {game}=(await api('games',{config:{n:5},blindStart:true,pace:'auto',voice:false,memory:false})).json
+  const path='replays/'+game+'/postgame'
+  await until(()=>started===4)
+  const verdict=app.getActive().engine.hub.channels.public.latest
+  assert.equal(verdict.phase,'end')
+  await control('stop')
+  const saved=await app.store.loadReplay(game)
+  assert.equal(saved.meta.status,'ended')
+  assert.deepEqual(saved.frames.at(-1),JSON.parse(JSON.stringify(verdict)))
+  mode='断线'
+  assert.equal((await api(path,{})).status,502)
+  assert.equal((await app.store.loadReplay(game)).meta.postgameCount,0)
+  mode='补跑'
+  started=0
+  const task=api(path,{})
+  await until(()=>started===4)
+  assert.equal((await api(path,{})).status,409)
+  assert.equal((await api('replays/'+game,undefined,'DELETE')).status,409)
+  gate.resolve()
+  const response=await task
+  assert.equal(response.status,200)
+  assert.equal(response.json.postgameCount,5)
+  assert.deepEqual((await api('memory')).json,{})
 })

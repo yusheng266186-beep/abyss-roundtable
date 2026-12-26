@@ -16,12 +16,12 @@
     {
       "id": 2, "model": "Gemini Neon", "voice": "灵妙音", "emotions": ["悲伤","惊讶","厌恶","高兴","恐惧"],
       "primary": {"provider":"agy","model":"gemini-4-neon-high"},
-      "backup": {"provider":"agy","model":"gemini-4-neon-medium"}
+      "backup": {"provider":"agy","model":"gemini-helium-high"}
     },
     {
       "id": 3, "model": "Gemini Helium", "voice": "灵渊霆", "emotions": ["生气","厌恶","惊讶","恐惧","悲伤","高兴"],
       "primary": {"provider":"agy","model":"gemini-helium-high"},
-      "backup": {"provider":"agy","model":"gemini-helium-medium"}
+      "backup": {"provider":"agy","model":"gemini-4-neon-high"}
     },
     {
       "id": 4, "model": "OpenAI 6.2Sol", "voice": "灵妩月", "emotions": ["生气","厌恶","惊讶","恐惧","悲伤","高兴"],
@@ -36,12 +36,12 @@
     {
       "id": 6, "model": "深度 DeepSeek", "voice": "灵惜蕊", "emotions": ["生气","厌恶","惊讶","恐惧","悲伤","高兴"],
       "primary": {"provider":"codebuddy","model":"deepseek-v4.1-flash"},
-      "backup": {"provider":"doubao","model":"person-deepseek-v4-pro-ga-260813"}
+      "backup": {"provider":"doubao","model":"person-deepseek-v4-1-flash-261017"}
     },
     {
       "id": 7, "model": "月之暗面 Kimi3.2", "voice": "灵旭扬", "emotions": ["生气","厌恶","惊讶","恐惧","悲伤","高兴"],
       "primary": {"provider":"codebuddy","model":"kimi-k3.2-flash"},
-      "backup": {"provider":"doubao","model":"person-kimi-k3-1-pro-261111"}
+      "backup": {"provider":"doubao","model":"person-kimi-k3-2-flash"}
     },
     {
       "id": 8, "model": "通义 Qwen4Max", "voice": "灵语烟", "emotions": ["生气","恐惧","厌恶","高兴","悲伤"],

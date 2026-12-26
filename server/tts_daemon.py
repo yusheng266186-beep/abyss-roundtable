@@ -166,7 +166,7 @@ def synthesize(model, *, gameId, file, text=None, voice=None, emotion=None, segm
                pauseMs=140, cache=None, cancelled=None, publishing=None):
     import numpy as np
     start = perf_counter()
-    if not valid_game(gameId) or not re.fullmatch(r"(?:d-[1-9]\d*-0|[1-9]\d*-(?:[0-9]|1[0-2]))\.wav", file):
+    if not valid_game(gameId) or not re.fullmatch(r"(?:p-(?:[1-9]|1[0-2])|d-[1-9]\d*-0|[1-9]\d*-(?:[0-9]|1[0-2]))\.wav", file):
         raise ValueError("录音位置无效")
     if not 0 <= pauseMs <= 5000:
         raise ValueError("停顿无效")

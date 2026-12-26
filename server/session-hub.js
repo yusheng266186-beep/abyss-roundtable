@@ -98,15 +98,23 @@ export class SessionHub {
     this.firstDirector.resolve()
   }
 
-  send(view, data) {
+  send(view, data, archive = true) {
     const channel = this.channels[view]
     const frame = { ...data, seq: ++channel.seq }
     channel.latest = frame
-    if (view !== 'seat') this.onFrame?.(view, frame)
+    if (archive && view !== 'seat') this.onFrame?.(view, frame)
     if (!channel.clients.size) return
     const message = packet(frame)
     for (const res of channel.clients) {
       if (write(res, message) && view === 'director') this.peek()
+    }
+  }
+
+  // 在各自已授权的终局快照上追加同一份公开复盘，不把导演内容复制给其他轨。
+  publishPostgame(postgame, archive = true) {
+    if (this.closed) return
+    for (const [view, channel] of Object.entries(this.channels)) {
+      if (channel.latest?.phase === 'end') this.send(view, { ...channel.latest, postgame }, archive)
     }
   }
 

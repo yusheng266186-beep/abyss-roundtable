@@ -41,7 +41,7 @@ export const shareAddress=(origin,links,key)=>origin+'/?stream='+encodeURICompon
 const shortcuts={voice:'V',effects:'M',reflection:'I',bright:'B'}
 export function toggle(name,label,on=false,rule=false) {
   return `<button class="toggle" role="switch" aria-checked="${on}" ${rule?'data-key':'data-do'}="${name}">
-    ${icon(name)}${label}${shortcuts[name]?'<kbd>'+shortcuts[name]+'</kbd>':''}<i class="pill"></i></button>`
+    ${icon(name==='memory'?'密录':name)}${label}${shortcuts[name]?'<kbd>'+shortcuts[name]+'</kbd>':''}<i class="pill"></i></button>`
 }
 
 export function speeds() {
