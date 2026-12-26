@@ -6,8 +6,8 @@ import assert from 'node:assert/strict'
 import {simulations,story,annotate} from '../js/sim-scenarios.js'
 import {timeline,audit} from '../js/debug-studio.js'
 import {readFileSync,readdirSync} from 'node:fs'
-import {pages,poseFor,cameraGoal,layout,viewport,spriteBounds} from '../js/stage.js'
-import {minimum,beat,cadence,feedback} from '../js/cues.js'
+import {pages,poseFor,cameraGoal,layout,viewport,spriteBounds,publicTrail} from '../js/stage.js'
+import {minimum,beat,cadence,feedback,judgeClip} from '../js/cues.js'
 import {reflections,animateSpirit,cinematicLayers} from '../js/salt-lake-gl.js'
 import {paintLake} from '../js/lake-fx.js'
 import {soundStage,seatPan,flipTime} from '../js/sfx.js'
@@ -1085,4 +1085,208 @@ test('音效按席位和倍速调度，撤权后切断旧声道，三种非导�
   }
   sound.muteEffects(true)
   assert.deepEqual(play(project(highlight(6).frame,true)),{times:[],pan:[]})
+})
+
+// 固定发牌后直接驱动正式状态机。真人和模型都只能使用该席当时的合法选项。
+function playCase(mode,policy,human=0,config=examples[mode]) {
+  const {deal}=new Director(mode)
+  const decide=(kind,id,s,options)=>{
+    const choice=policy(kind,id,s.day,options)
+    const answer=typeof choice==='number'?options.find(c=>c.target===choice):choice || options[0]
+    assert.deepEqual(submit({choices:options},answer),{choice:answer},s.day+'轮 '+id+'号 '+kind)
+    return answer
+  }
+  const it=match(config,{deal,human,decide,annotate:()=>({})}),frames=[]
+  let input
+  for (let step=it.next();!step.done;step=it.next(input)) {
+    const f=step.value,turn=f.seat?.turn
+    frames.push(f)
+    if (turn) input={choice:decide(turn.kind,human,f,turn.choices)}
+  }
+  return frames
+}
+
+test('守卫首夜守4，日间被放逐，次夜4号普通刀死或被单救，绝无续守与假奶穿',()=>{
+  for (const heal of [false,true]) {
+    const frames=playCase('clash',(kind,id,day,options)=>{
+      if (kind==='guard' || kind==='knife' && day<=2) return 4
+      if (kind==='vote' && day===1 && id!==8) return 8
+      if (kind==='medicine' && day===2 && heal) return options.find(c=>c.action==='救')
+    },0,{...examples.clash,self:'全程'})
+    const [first,second]=frames.at(-1).finale.nights
+    assert.equal(first.guard,4)
+    assert.deepEqual(first.deaths,[])
+    assert.deepEqual(frames.find(f=>f.phase==='exile').gone,[8])
+    assert.equal(second.knife,4)
+    assert.equal(second.guard,undefined)
+    assert.equal(second.save,heal?4:undefined)
+    assert.deepEqual(second.deaths,heal?[]:[{id:4,cause:'刀死'}])
+    assert.ok(!frames.some(f=>f.observer.clash || f.day>1 && f.observer.fx==='guard'))
+  }
+})
+
+test('晨间不查空轮和局，第二天放逐猎人并枪决后重新累计两整轮',()=>{
+  const frames=playCase('split',(kind,id,day)=>{
+    if (day!==2) return
+    if (kind==='vote' && id!==6) return 6
+    if (kind==='shot') return 2
+  })
+  const phase=name=>frames.filter(f=>f.phase===name)
+  assert.deepEqual(phase('dawn').map(f=>f.quiet),[0,1,0,1])
+  assert.deepEqual(phase('shot').map(f=>[f.day,f.shot,f.quiet]),[[2,[6,2],0]])
+  assert.deepEqual(phase('night').filter(f=>!f.observer.fx).map(f=>f.quiet),[0,1,0,1])
+  assert.deepEqual(frames.slice(-2).map(f=>[f.phase,f.day,f.quiet]),[['exile',4,2],['end',4,2]])
+  assert.equal(frames.at(-1).result,'和局')
+  const morning=playCase('split',(kind,id,day)=>day===2?({knife:6,shot:2})[kind]:undefined)
+  assert.deepEqual(morning.filter(f=>f.day===2 && ['dawn','shot','exile'].includes(f.phase)).map(f=>f.quiet),[0,0,0])
+  assert.equal(morning.at(-1).day,4)
+})
+
+test('全员留选、全员登台无选民，跳过暗投、揭票及票箱，仅发布无徽与平安日',()=>{
+  const frames=playCase('red',(kind,id,day,options)=>{
+    if (kind==='run' || kind==='stay') return options[1]
+    if (kind==='vote') return id%5+1
+  },2,{...examples.red,sheriff:true})
+  for (const f of frames.filter(f=>f.phase==='stay' || f.seat.turn?.kind==='pk'))
+    assert.ok(f.seat.brief.includes('无投票权'))
+  assert.match(frames.find(f=>f.phase==='badge').line,/全员留选.*无选民.*无警徽/)
+  assert.equal(frames.filter(f=>f.phase==='pk').length,10)
+  assert.equal(frames.filter(f=>f.phase==='exile' && /全员上台.*无选民.*平安日/.test(f.line)).length,2)
+  assert.deepEqual(frames.filter(f=>f.phase==='reveal' || f.phase==='waiting').map(f=>f.kind),Array(4).fill('vote'))
+  assert.deepEqual(frames.at(-1).history.filter(h=>h.ballot).map(h=>h.ballot.kind),['vote','vote'])
+  assert.ok(frames.every(f=>f.ballots.every(b=>b.votes.length===5)))
+})
+
+test('无选民时跳过票箱，有选民全弃则保留选民与零权重弃票',()=>{
+  const frames=playCase('red',(kind,id,day,options)=>{
+    if (kind==='run' && id<=2 || kind==='stay') return options[1]
+    if (kind==='vote' && id<=2) return 3-id
+  },0,{...examples.red,sheriff:true})
+  const ballots=frames.at(-1).history.flatMap(h=>h.ballot?[h.ballot]:[])
+  assert.deepEqual(ballots.map(b=>b.kind),['elect','vote','revote','vote','revote'])
+  for (const b of ballots.filter(b=>b.kind!=='vote')) {
+    assert.deepEqual(b.excluded,[1,2])
+    assert.deepEqual(b.votes,[3,4,5].map(id=>({id,target:0,weight:0})))
+    assert.deepEqual(b.leaders,[])
+  }
+})
+
+test('私屏按轮交付已结清的密谋、刀口、余药、验人和上夜禁守，共屏与盲猜无私讯',()=>{
+  function seat(id) {
+    const frames=playCase('clash',(kind,who,day,options)=>{
+      if (kind==='plot') return {action:'发言',text:'私密建议'+who}
+      if (kind==='knife') return [0,4,2,1][day]
+      if (kind==='guard') return day===1?4:undefined
+      if (kind==='check' && day<=2) return day===1?5:3
+      if (kind==='medicine' && day===2) return options.find(c=>c.action==='救')
+      if (kind==='vote' && day===1 && who!==7) return 7
+    },id,{...examples.clash,self:'禁止'})
+    for (const f of frames) {
+      assert.ok(Array.isArray(project(f,false,true).seat.brief))
+      for (const god of [false,true]) {
+        const pub=project(f,god)
+        for (const key of ['seat','brief','dialogue','detail','quote']) assert.ok(!(key in pub))
+        assert.doesNotMatch(JSON.stringify(pub),/私密建议|本夜刀口|当前裁决序|上夜守护/)
+      }
+    }
+    return (kind,day=1,index=0)=>frames.filter(f=>f.day===day && f.seat.turn?.kind===kind)[index].seat
+  }
+  const wolf=seat(3)
+  assert.deepEqual(wolf('plot').brief,['狼同伴：7号（在场）','当前裁决序：3号、7号'])
+  assert.match(wolf('plot',1,1).brief.join(''),/第1轮.*私密建议7/)
+  assert.doesNotMatch(wolf('plot',1,1).brief.join(''),/第2轮|刀落/)
+  assert.match(wolf('knife').brief.join(''),/第1轮.*第2轮/)
+  assert.match(wolf('speak').brief.join(''),/刀落4号.*3号刀4号.*7号刀4号/)
+  assert.deepEqual(wolf('plot',2).brief,['狼同伴：7号（出局）','当前裁决序：3号'])
+  const witch=seat(4)
+  assert.deepEqual(witch('medicine').brief,['本夜刀口：4号','解药一瓶 · 毒药一瓶'])
+  assert.ok(!witch('medicine').turn.choices.some(c=>c.action==='救'))
+  assert.equal(witch('medicine',2).brief[0],'本夜刀口：2号')
+  assert.deepEqual(witch('medicine',3).brief,['解药已用 · 毒药一瓶'])
+  const empty=playCase('clash',()=>{},4)
+  assert.ok(empty.find(f=>f.seat.turn?.kind==='medicine').seat.brief.includes('本夜空刀'))
+  assert.ok(!empty[0].seat.brief.join('').includes('刀'))
+  const seer=seat(1)
+  assert.deepEqual(seer('check',2).brief,['第1夜 5号 好人'])
+  assert.deepEqual(seer('speak',2).brief,['第1夜 5号 好人','第2夜 3号 狼人'])
+  const guard=seat(8)
+  assert.deepEqual(guard('guard',2).brief,['上夜守护：4号（本夜禁守）'])
+  assert.deepEqual(guard('guard',3).brief,['上夜未守'])
+  assert.ok(guard('guard',3).turn.choices.some(c=>c.target===4))
+  assert.match(seat(5)('vote').brief.join(''),/在场.*未持徽.*有投票权/)
+  const hunter=playCase('split',(kind,id,day)=>kind==='knife' && day===1?6:undefined,6)
+  assert.match(hunter.find(f=>f.seat.turn?.kind==='shot').seat.brief.join(''),/已出局.*无投票权.*本批可开枪/)
+})
+
+test('狼队分席按存活队序展示，暗投推演不缩减，夜幕禁止推演和分席字段',()=>{
+  for (const mode of ['classic','split','full']) {
+    for (const f of new Director(mode).frames) {
+      if (f.phase==='night') {
+        const blind=project({...f,thinking:{seats:[3],label:'私密'},dialogue:[{id:3,text:'私密'}]})
+        assert.ok(!('thinking' in blind || 'dialogue' in blind))
+        if (f.observer.fx!=='plot') continue
+        const view=project(f,true)
+        assert.deepEqual(view.dialogue.map(l=>l.id),view.pack)
+        assert.ok(view.dialogue.every(l=>f.alive.includes(l.id) && l.text))
+        assert.equal(view.dialogue[0].text,view.quote)
+        assert.equal(view.dialogue.slice(1).map(l=>l.id+'号 · '+l.text).join('　'),view.detail)
+      }
+      if (f.phase==='waiting') {
+        const thinking={seats:f.voters,label:'深度推演中'}
+        assert.deepEqual(f.thinking,thinking)
+        assert.deepEqual(project({...f,thinking:{...thinking,seats:[1],locked:[2]}}).thinking,thinking)
+      }
+    }
+  }
+  const thinking={seats:[1,3],label:'深度推演中'}
+  assert.deepEqual(project({...highlight(18).frame,thinking}).thinking,thinking)
+})
+
+test('灵决冥十三条 WAV 逐一匹配真实公告，私密夜行、重复暗幕、无徽和玩家录音不播报',()=>{
+  const files=JSON.parse(readFileSync('web/assets/audio/judge-manifest.json','utf8'))
+  const expected=new Map()
+  const check=(f,key,entry=false)=>{
+    const path='assets/audio/judge-'+key+'.wav'
+    assert.equal(judgeClip(f,entry),path)
+    assert.equal(judgeClip({...f,audio:'原声.wav'},entry),undefined)
+    expected.set(path.split('/').pop(),key)
+  }
+  for (const [i,key] of [[0,'night'],[9,'dawn-loss'],[13,'badge'],[14,'transfer'],[15,'tear'],[17,'reveal'],
+    [20,'exile'],[21,'shot'],[24,'win-good'],[25,'win-wolf'],[26,'draw']]) check(project(highlight(i).frame),key,i===0)
+  const {frames}=new Director('classic')
+  check(project(frames.find(f=>f.phase==='dawn' && !f.gone.length)),'dawn-peace')
+  check(project(frames.find(f=>f.phase==='exile' && !f.gone.length)),'peace-day')
+  assert.deepEqual([...expected.keys()].sort(),files.map(f=>f.file).sort())
+  for (const {file,voice,duration} of files) {
+    assert.equal(voice,'灵决冥')
+    assert.ok(duration>0)
+    assert.equal(readFileSync('web/assets/audio/'+file).toString('ascii',8,12),'WAVE')
+  }
+  assert.equal(judgeClip({fx:'badge',badge:0}),undefined)
+  assert.equal(judgeClip(project(highlight(22).frame,false,true),true),undefined)
+  for (const f of frames.filter(f=>f.phase==='night')) {
+    const entry=!f.observer.fx
+    for (const god of [false,true]) {
+      const view=project(f,god)
+      assert.equal(judgeClip(view,entry),entry?'assets/audio/judge-night.wav':undefined)
+      assert.equal(judgeClip(view,false),undefined)
+    }
+  }
+})
+
+test('公开脉络按公告标退场，不采信伪造发言，终局粒子无金雨火星',()=>{
+  const f=project(highlight(18).frame)
+  const {exits,text}=publicTrail([...f.history,{speaker:2,title:'放逐',gone:[1],line:'1号被毒死'}])
+  assert.deepEqual([...exits],[[6,'1夜亡']])
+  assert.match(text,/2天 3号\/5号平票/)
+  assert.equal(publicTrail(highlight(20).frame.history).exits.get(3),'2天放逐')
+  assert.equal(publicTrail(highlight(21).frame.history).exits.get(8),'1天枪决')
+  for (const i of [24,25,26]) for (const age of [1.6,3.2,7.3]) {
+    const {data}=filmAt(project(highlight(i).frame,true),age)
+    assert.ok(data.length/12<=40)
+    for (let j=0;j<data.length;j+=12) {
+      assert.ok([0,3].includes(data[j+6]))
+      if (data[j+6]===3) assert.ok(i!==25 && data[j+10]>=data[j+8])
+    }
+  }
 })

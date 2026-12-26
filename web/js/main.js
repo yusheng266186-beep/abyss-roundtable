@@ -4,11 +4,11 @@ import {Director,scenes,highlight,startCustom} from './mock-director.js'
 import {simulations} from './sim-scenarios.js'
 import {settings,lock,locks,bindRounds} from './controls.js'
 import {mountLake} from './salt-lake-gl.js'
-import {layout,captionBreaks,pages} from './stage.js'
+import {layout,captionBreaks,pages,publicTrail} from './stage.js'
 import {icon,bottles,astrolabe,corners} from './icons.js'
 import {constellationGraph,modelShort} from './charts.js'
 import {soundStage,flipTime} from './sfx.js'
-import {minimum} from './cues.js'
+import {minimum,judgeClip} from './cues.js'
 import {safe,changes,profile,journal,watermark,logPanel,hall,hallTabs,setupPanel,balance,validText,report,ceremony,finalDelay} from './panels.js'
 
 const $=selector=>document.querySelector(selector)
@@ -16,7 +16,7 @@ const stage=$('#stage'),sheet=$('#sheet'),voice=$('#voice'),human=$('#human'),ba
 const query=new URLSearchParams(location.search),stream=query.get('stream')
 const dock=$('#dock'),dots=$('#parts'),popover=$('#popover')
 let speed=1,pinned=false,steps=[],scrubbing=false
-let clip,playRequest=0
+let clip,playRequest=0,nightEntry=false
 const observing=()=>god && !!frame.observer && !frame.human && !frame.seat
 popover.innerHTML=settings(stream)
 const sound=soundStage(voice)
@@ -91,8 +91,10 @@ function caption(box,eyebrow,text,detail='') {
   if (!lower) {
     const head=part.querySelector('h2')
     head.append(dots)
-    const label=view.audio?'重听发言':'重放本幕大招'
+    const label=view.audio?'重听发言':'重播本幕'
     head.insertAdjacentHTML('beforeend',`<button data-do="replay" title="${label}（R）" aria-label="${label}">${icon('replay')}</button>`)
+    if (view.thinking?.seats.length)
+      head.insertAdjacentHTML('beforeend','<span class="thinking">'+safe(view.thinking.label)+'（不限时）</span>')
     if (old) old.inert=true
     const line=part.querySelector('p')
     line.tabIndex=0
@@ -144,8 +146,7 @@ function controls() {
   btn('auto').disabled=!!stream || !!frame.seat?.turn || !!view.result
   updateTransport()
 }
-function stop() {
-  clearTimeout(timer)
+function clearVoice() {
   playRequest++
   voice.pause()
   if (clip) {
@@ -155,6 +156,10 @@ function stop() {
     if (clip.url) URL.revokeObjectURL(clip.url)
     clip=null
   }
+}
+function stop() {
+  clearTimeout(timer)
+  clearVoice()
   sound.stop()
   due=remaining=0
   paused=false
@@ -184,7 +189,8 @@ function schedule(ms) {
   },ms)
 }
 function reading() {
-  return Math.max(minimum[view.phase==='pk'?'duel':view.fx] || 3250,(parts[part]?.length || 0)*205+810,Math.min(6500,(view.quote?.length || 0)*168))
+  const words=view.dialogue?.reduce((n,l)=>n+l.text.length,0) ?? view.quote?.length ?? 0
+  return Math.max(minimum[view.phase==='pk'?'duel':view.fx] || 3250,(parts[part]?.length || 0)*205+810,Math.min(14000,words*168))
 }
 // 翻牌、亮票和帷幕与本幕共用倍速，控制条及抽屉的动画始终按实时运行。
 function syncAnimations() {
@@ -206,8 +212,8 @@ function changeSpeed(value) {
   updateTransport()
 }
 // 静态服务器可能不支持范围请求。整段短录音在本地建立可寻址的媒体源。
-function prepareVoice(path) {
-  const next={controller:new AbortController(),position:0}
+function prepareVoice(path,judge=false) {
+  const next={controller:new AbortController(),position:0,judge}
   clip=next
   next.ready=fetch(path,{signal:next.controller.signal}).then(res=>res.ok?res.blob():null).then(blob=>{
     if (next!==clip || !blob) return
@@ -240,8 +246,8 @@ function toggleAuto() {
   const resume=paused
   paused=false
   if (resume && remaining) return schedule(remaining)
-  if (view.audio && !voice.ended) return playVoice()
-  if (view.audio && resume && voice.ended) return schedule(550)
+  if (clip && !voice.ended) return playVoice()
+  if (clip && resume && voice.ended) return schedule(550)
   if (!resume) render(frame,true)
   else schedule(reading())
 }
@@ -265,7 +271,10 @@ voice.addEventListener('playing',()=>{
   followVoice()
 })
 voice.addEventListener('ended',()=>{
-  if (auto) schedule(Math.max(760,(minimum[view.phase==='pk'?'duel':view.fx] || 0)-lake.age*1000))
+  if (!clip || !voice.ended || paused) return
+  if (clip.judge) {
+    if (auto || part+1<parts.length) schedule(Math.max(320,reading()-lake.age*1000))
+  } else if (auto) schedule(Math.max(760,(minimum[view.phase==='pk'?'duel':view.fx] || 0)-lake.age*1000))
 })
 $('#surface').onclick=e=>{if (!panel && !e.target.closest('button')) invoke('replay')}
 dots.onclick=e=>{
@@ -321,6 +330,10 @@ function standings(f) {
 const actionName={刀:'落刀',守:'守护',验:'查验',投:'投给',毒:'毒杀',救:'救治',交徽:'交徽给',邀请:'邀约',开枪:'射击'}
 function seats(f) {
   const xs=layout(f.config.n), n=xs.length
+  const {exits,text}=publicTrail(f.history)
+  const trail=$('#trail')
+  trail.hidden=!text
+  trail.innerHTML=text?icon('对话')+safe(text):''
   const holder=$('#seats'), options=f.seat?.turn?.choices || []
   const count=holder.childElementCount
   holder.classList.toggle('crowded',n>9)
@@ -335,7 +348,8 @@ function seats(f) {
       options.some(c=>c.target)?'不可选 · 点击查看原因':'查看 '+id+' 号档案'
     node.type='button'
     node.dataset.id=id
-    node.setAttribute('aria-label',tip+' · '+seat.model+(f.badge===id?' · 警长':'')+(alive?'':' · 出局'))
+    const exit=!alive && exits.get(id)
+    node.setAttribute('aria-label',tip+' · '+seat.model+(f.badge===id?' · 警长':'')+(alive?'':' · '+(exit || '出局')))
     node.className=['seat',!alive?'gone':'',speaking || f.shot?.[0]===id?'speaking':'',legal.length?'legal':'',
       f.gone?.includes(id)?'dying':'',f.badge===id?'sheriff':''].join(' ')
     node.style.opacity=''
@@ -353,6 +367,7 @@ function seats(f) {
     const model=n>=9?modelShort(seat.model):seat.model
     const crown=f.badge===id?'<i title="警长">'+icon('冠')+'</i>':''
     node.innerHTML='<b>'+mark+'</b><span class="plate">'+stamp+safe(model)+crown+(status?'<small>'+status+'</small>':'')+'</span>'+
+      (exit?'<span class="exit">'+safe(exit)+'</span>':'')+
       (role?'<span style="animation-delay:'+delay+'s" class="role '+(role==='狼人'?'wolf':role==='平民'?'':'god')+'">'+icon(role)+safe(role)+'</span>':
         f.phase==='reveal'?'<span class="state">'+state+'</span>':'')+'<span class="tip">'+safe(tip)+'</span>'
   })
@@ -394,6 +409,11 @@ function render(next,speak=false,reset=false) {
   stop()
   $('#notice').classList.remove('show')
   $('#notice').textContent=''
+  if (frame!==next) {
+    const previous=director?director.frames[director.index-1]:frame
+    nightEntry=next.phase==='night' && !next.observer?.fx && !next.seat?.turn &&
+      (previous?.phase!=='night' || previous.game!==next.game || previous.day!==next.day)
+  }
   frame=next
   if (director && god && next.observer) director.exposed=true
   view=project(next,god,privateSeat)
@@ -405,16 +425,26 @@ function render(next,speak=false,reset=false) {
   if (reset || f.phase==='night') $('#surface').replaceChildren()
   visual(f,reset)
   $('#below').classList.toggle('left',layout(f.config.n)[(f.reflectionSeat || f.speaker)-1]>970)
-  caption($('#below'),'心声',f.quote,f.detail)
+  const below=$('#below')
+  below.classList.toggle('pack',!!f.dialogue)
+  if (f.dialogue) {
+    below.classList.remove('detailed')
+    below.innerHTML='<div class="wolf-lines">'+f.dialogue.map(({id,text})=>
+      '<div><b>'+safe(id)+'</b>'+icon('狼人')+'<span>'+safe(text)+'</span></div>').join('')+'</div>'
+  } else {
+    if (below.querySelector('.wolf-lines')) below.replaceChildren()
+    caption(below,'心声',f.quote,f.detail)
+  }
   $('#surface').classList.toggle('audio',!!f.audio)
   $('#surface').title=f.audio?'重播语音':'重播本幕'
-  parts=f.cues?.length?f.cues.map(c=>c[1]):pages(f.line)
+  parts=f.cues?.length?f.cues.map(c=>c[1]):pages(f.line || (f.thinking?'等待定案。':''))
   part=f.still && f.audio?-1:0
   dots.innerHTML=parts.length>1?parts.map((_,i)=>'<button data-part="'+i+'" aria-label="回看第 '+(i+1)+' 句"></button>').join(''):''
-  publicLine(f.still || f.cues?.[0]?.[1] || parts[0],part)
+  publicLine(f.still || parts[0] || '',part)
   if (!scrubbing) sound.play(f,speed,lake.age)
-  if (f.audio) {
-    prepareVoice(f.audio)
+  const judge=speak && !scrubbing && !voice.muted && judgeClip(f,nightEntry)
+  if (f.audio || judge) {
+    prepareVoice(f.audio || judge,!!judge)
     if (speak) playVoice()
   } else {
     if (!scrubbing && (parts.length>1 || auto)) schedule(reading())
@@ -543,7 +573,7 @@ function openPanel(name,id=0) {
   }
   panel=name
   if (name==='profile') inspected=id
-  if (name==='log') tab=1
+  if (name==='log') tab=id==='thread'?0:1
   refreshPanel()
   updateTransport()
 }
@@ -691,7 +721,8 @@ function renderHuman() {
   human.innerHTML=corners+watermark(seat.role,seat.id)+'<header><i class="stamp">'+icon(seat.role)+'</i><h2>'+
     seat.id+'号 · '+safe(seat.role)+' · '+safe(turn.label)+'</h2><small>'+safe(turn.audience)+'</small>'+
     (seat.potions?bottles(seat.potions):'')+'<button data-do="own">'+icon('密录')+'查看本席记录</button></header>'+
-    '<p class="private-note">'+icon('卷宗')+safe(seat.records.at(-1) || '仅本席可见')+'</p>'+
+    (seat.brief?.length?'<div class="brief" aria-label="本席所知">'+seat.brief.map(text=>'<span>'+safe(text)+'</span>').join('')+'</div>':
+      '<p class="private-note">'+icon('卷宗')+safe(seat.records.at(-1) || '仅本席可见')+'</p>')+
     (speech?'<div class="speech-card"><textarea aria-label="发言正文" placeholder="输入本次正文，或选择过"></textarea><output>0 字</output></div>':'')+
     '<div class="choices">'+turn.choices.map((c,i)=>'<button data-option="'+i+'">'+
       icon(({救:'解药',毒:'毒药',验:'预言家',守:'结界',开枪:'枪决',交徽:'警徽',撕徽:'撕徽',弃票:'弃票',发言:'voice',投:'亮票'})[c.action] || (c.target?'目标':'卷宗'))+safe(label(c))+'</button>').join('')+'</div>'+
@@ -804,7 +835,15 @@ const actions={
   replay:()=>{if (!panel) {showSettings(false);render(frame,true)}},
   settings:()=>{if (panel) closeSheet();showSettings(popover.hidden)},
   hall:()=>{if (!stream && panel!=='setup') openPanel('setup')},
-  voice:()=>{sound.muteVoice(!voice.muted);controls();notice('人声语音 · '+(voice.muted?'关':'开'))},
+  voice:()=>{
+    sound.muteVoice(!voice.muted)
+    if (voice.muted && clip?.judge) {
+      clearVoice()
+      if (auto) schedule(Math.max(320,reading()-lake.age*1000))
+    }
+    controls()
+    notice('人声语音 · '+(voice.muted?'关':'开'))
+  },
   effects:()=>{sound.muteEffects(!sound.effectsMuted);controls();notice('环境音效 · '+(sound.effectsMuted?'关':'开'))},
   bright:()=>{
     const bright=stage.classList.toggle('bright-board')
@@ -844,7 +883,7 @@ const actions={
     notice(frame.seat?(privateSeat?'本席私屏 · 请勿共屏':'共屏 · 仅公开信息'):god?'上帝透视':'学生盲猜')
   },
   setup:()=>{if (!stream) openPanel('setup')},log:()=>openPanel('log'),matrix:()=>openPanel('log',1),close:()=>closeSheet(),
-  own:()=>openPanel('journal'),
+  own:()=>openPanel('journal'),thread:()=>openPanel('log','thread'),
   recap:()=>{
     const open=$('#report').classList.toggle('expanded')
     const button=$('#report [data-do=recap]')

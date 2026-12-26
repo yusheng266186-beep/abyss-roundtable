@@ -1,5 +1,29 @@
 import {hasLastWords} from './protocol.js'
 
+// 仅摘录已结清的裁判记录，永远不从发言提取出局、票型或身份。
+export function publicTrail(history=[]) {
+  const exits=new Map(),facts=[]
+  const numbers=ids=>ids.map(id=>id+'号').join('/')
+  for (const {day,title,speaker,ballot,gone,shot,line} of history) {
+    if (speaker) continue
+    if (shot) {
+      exits.set(shot[1],day+'天枪决')
+      facts.push(day+'天 '+shot[0]+'号枪决'+shot[1]+'号')
+    } else if (gone && /黎明$|放逐$/.test(title)) {
+      const dawn=title.endsWith('黎明')
+      for (const id of gone) exits.set(id,day+(dawn?'夜亡':'天放逐'))
+      facts.push(day+(dawn?'夜 ':'天 ')+(gone.length?numbers(gone)+(dawn?'出局':'被放逐'):dawn?'平安夜':'平安日'))
+    } else if (ballot?.leaders.length>1) {
+      const leaders=ballot.leaders
+      const who=leaders.length>3?leaders.length+'席':numbers(leaders)
+      facts.push(day+'天 '+who+({elect:'竞选',vote:'',revote:'复票'})[ballot.kind]+'平票')
+    } else if (/警长$|警徽$/.test(title)) facts.push(day+'天 '+line.replace(/。$/,''))
+  }
+  const recent=facts.slice(-3)
+  if (recent.join(' · ').length>31) recent.splice(0,recent.length-2)
+  return {exits,text:recent.join(' · ')}
+}
+
 const words=new Intl.Segmenter('zh-CN',{granularity:'word'})
 const trailing=/^[，。！？、；：…,.!?」”）】]$/
 // 通用中文词典会把“预言家”切成两词，先锁定席号和本局常用称谓。

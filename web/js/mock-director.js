@@ -75,10 +75,13 @@ function strategy(kind,id,s,options,role) {
   if (kind==='plot' || kind==='knife') {
     const aim=rank(other,x=>value(x)*20+(x*5+day*3)%13)
     if (kind==='knife') return pick(aim)
-    if (pack.length===1) return say(s.round===1?'我先切断'+aim+'号的票线。':'今晚就刀'+aim+'号，明早再看谁来带票。')
+    const threat=badge===aim?'多出的半票太危险。':trust.has(aim)?'再让他报一次验人就晚了。':'先留会互相怀疑的那几位。'
+    if (pack.length===1) return say(s.round===1?aim+'号得走。'+threat:'刀'+aim+'号。天亮我就追问谁在等平票。')
     const place=pack.indexOf(id)
-    return say(s.round===1?['今晚我提议刀'+aim+'号。天亮以后别一起跟票。','我也选'+aim+'号。明早我去追问前置位。','我来质疑归票，刀口先看'+aim+'号。','我倾向'+aim+'号，别把票分散了。'][place]:
-      ['锁定'+aim+'号。明天我先听验人。','跟刀'+aim+'号，白天我不主动保队友。','刀票一致，我会从票型上找突破。','按原计划，留意明早有没有人报银水。'][place])
+    return say(s.round===1?['我提'+aim+'号。'+threat,'刀'+aim+'号可以。我去踩你，别急着反驳。',
+      '谁被点了谁自己辩，别给人抓到两张同票。','我去问验人顺序。你们听谁急着改口。'][place]:
+      ['就定'+aim+'号。天亮我先把水搅浑。','白天我跟着查杀走，留个人能说上话。',
+        '要是平安夜，谁都别抢着报刀口。','我站得远些，留着复票再动。'][place])
   }
   if (kind==='check') {
     const fresh=targets.filter(x=>!checks.some(c=>c.target===x))
@@ -97,22 +100,38 @@ function strategy(kind,id,s,options,role) {
   if (kind==='transfer' || kind==='elect') return pick(rank(targets,x=>pack.includes(x)?30:value(x)-score(x)))
   if (kind==='revote') return pick(rank(targets.filter(x=>!pack.includes(x)),score))
   if (['shot','vote','invite'].includes(kind)) return pick(suspect)
-  if (kind==='campaign') return say('我愿意拿警徽。今天谁带票，谁又在最后关头改票，我都会逐一核对。')
-  if (kind==='last') return say(suspect?'请留意'+suspect+'号。把他今天的归票和实际投票对照一下。':'请大家回看今天的票型。')
-  if (kind==='pk') return say('我接受质疑。复票前请先核对我的原话，再看谁从这次平票里得利。')
-  if (kind==='focus') return say('我想听你解释，今天如果只能投出一票，你最不信任谁？依据是哪句话？')
   const check=checks.at(-1)
-  const report=check?'我是预言家，昨夜的结果是'+check.target+'号'+check.result+'。':''
-  if (check?.result==='查杀' && suspect===check.target) return say(report+'我直接归票'+suspect+'号。如果你们不信我，先让他解释自己的票。')
-  const why=reports.get(suspect)==='查杀'?'刚才有人报过他的查杀，我想先听他回应。':
-    changed.has(suspect)?'他在复票时改了主意，我想知道是哪句话改变了他的判断。':
-    ['他如果是好人，最想把票留给谁？','先听他的理由，揭票后再核对。','我想看谁会主动替他说话。'][id%3]
-  const introduction=id===badge?'我持有警徽，这一票更要说清理由。':report?'':[
-    '先把票型摆在前面。','我想换个角度看。','我先亮出自己的倾向。','这轮我还在犹豫。'
-  ][(id+day)%4]
-  const lead=['我怀疑','我想问','我对这张票有疑问，尤其是','我暂时不信'][id%4]
-  const finish=['我建议归票','如果听不到解释，我会归票','所以我暂时归票'][(day+id)%3]
-  return say(report+introduction+lead+suspect+'号。'+why+finish+suspect+'号。')
+  const report=check?'预言家，'+check.target+'号'+check.result+'。':''
+  const choose=list=>list[(id+day)%list.length]
+  if (kind==='campaign') return say(check?report+'给我警徽，明早再对一轮。':pack.length?
+    '我来拿徽。谁要报验人，先把今晚的打算说清楚。':
+    s.order[0]===id?'我先上警试试，听听有几个人敢跟我争。':'我想听一句，拿到徽以后，你最怕谁弃票？')
+  const box=history.findLast(h=>h.ballot && h.ballot.kind!=='elect')
+  const votes=box?.ballot.votes || []
+  const accuser=votes.find(v=>v.target===id)?.id
+  if (kind==='last') {
+    if (check) return say(report+'我没机会再验一次了，别记错这一条。')
+    if (accuser) return say('从'+accuser+'号那一票往回看，谁在帮他凑票？')
+    return say(role==='猎人'?'先听完遗言。真能开枪，我会自己选。':'别忙着猜我的身份。谁先认定我有身份，问他理由。')
+  }
+  if (kind==='pk') {
+    const mine=votes.find(v=>v.id===id).target
+    return say((mine?'我投的是'+mine+'号。':'我弃票了。')+choose([
+      '请问'+accuser+'号，你凭哪句话投我？','把我推走，谁能从这堆同票里藏起来？','复票前看清楚，谁一直没说自己信谁。']))
+  }
+  if (kind==='focus') return say(choose(['你敢把最信和最疑的两个人一起说出来吗？',
+    '咱俩互邀，至少有一件事想得一样。你先想问我什么？','你说服我还不够。明天翻出票来，你希望谁跟你同票？']))
+  if (check?.result==='查杀' && suspect===check.target) return say(report+'今天归票'+suspect+'号。谁要保他，请现在说。')
+  if (pack[0]===id && day===1 && s.config.gods.includes('预言家'))
+    return say('我才是预言家，'+suspect+'号查杀。听谁急着救他。')
+  const vote=votes.find(v=>v.id===suspect)
+  const why=changed.has(suspect)?'复票改了主意，哪句话说动了你？':
+    vote?.target?'第'+box.day+'天投了'+vote.target+'号，今天还认那票吗？':
+    vote?'上次弃票，这次总有答案了吧？':reports.get(suspect)==='查杀'?
+      choose(['有人报你查杀，你准备拍什么身份？','谁敢拿一张好人牌来保你？','如果查杀是假的，谁最想让它坐实？']):
+      choose(['要是只剩最后一票，你敢投谁？','你最怕谁跳出来报验人？','先挑个人保，明天我找你对账。','谁改口会让你跟着改票？'])
+  const lead=id===badge?'我手里多半票，先问':role==='女巫'?'我先不交底，想问':pack.length?'替大家问':'我想问'
+  return say(report+lead+suspect+'号，'+why+'我暂时归票'+suspect+'号。')
 }
 
 export class Director {

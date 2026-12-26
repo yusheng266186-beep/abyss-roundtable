@@ -29,7 +29,7 @@ export function audit(frame,view) {
     ['私屏',!view.seat],
     ['暗投',view.phase!=='waiting' || (!view.ballots.some(b=>b.kind===view.kind) && !view.locked && !view.target)],
     ['夜行',frame.phase!=='night' || (view.fx==='night' && view.line==='天黑了。' &&
-      !['source','target','pack','speaker','pair','inspectResult','clash','audio','links','cues'].some(k=>k in view))]
+      !['source','target','pack','dialogue','speaker','pair','inspectResult','clash','audio','links','cues','thinking'].some(k=>k in view))]
   ]
   return {goal,tests,valid:!errors.length,isolated:tests.every(([,ok])=>ok)}
 }
@@ -39,7 +39,7 @@ const outcomes=new Map()
 
 export function studio() {
   const finales=[
-    ['classic','破晓','好人胜','破晓神光'],
+    ['classic','破晓','好人胜','薄雾破晓'],
     ['red','血月','狼人胜','血月噬湖'],
     ['draw','冰封','连续空轮','静湖和局']
   ].map(([mode,mark,result,title])=>

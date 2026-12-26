@@ -5,7 +5,10 @@ import {flipTime} from './sfx.js'
 const {sin,cos,PI,abs,atan2}=Math
 const smoke=0,comet=1,ember=2,star=3
 const pearl=[1,.97,.89],silver=[.79,.91,1],ice=[.54,.8,1],gold=[1,.73,.33]
-const red=[.91,.08,.046],copper=[1,.34,.094],jade=[.34,1,.71],purple=[.59,.26,.81]
+const red=[.82,.09,.075],copper=[.86,.38,.23],jade=[.44,.9,.74],purple=[.59,.34,.74]
+const cinnabar=[.66,.11,.13],opal=[.97,.85,.62],moonlight=[.91,.96,.98]
+export const linkActive=(l,ui,a)=>(l.cue===undefined || l.cue===ui.cue) &&
+  (l.start===undefined || a>=l.start) && (l.until===undefined || a<l.until)
 const seeds=Float32Array.from({length:512},(_,i)=>abs(sin(i*985.36+4.9)*5743.86)%1)
 const rnd=i=>seeds[i]
 const fade=(d,duration)=>1-ease(d/duration)
@@ -31,15 +34,15 @@ export function paintLake(c,f,v,xs,ui) {
   }
   c.setTransform(sx*zoom,0,0,sy*zoom,sx*(W/2*(1-zoom)+pan+shake[0]),sy*(Y*(1-zoom)+shake[1]))
   function stroke() {
-    const top=fx==='reveal'?0:Math.floor((Y-65)*sy)
+    const top=fx==='reveal' || v.finale===-1?0:Math.floor((Y-65)*sy)
     v.mistBounds={top,height:Math.ceil((Y+65)*sy)-top}
     c.stroke()
   }
   const tone=color=>'rgb('+color.map(n=>Math.round(n*255)).join(',')+')'
-  function ripple(cx,d,color,r=163,strength=.55) {
+  function ripple(cx,d,color,r=163,strength=.55,rings=2) {
     if (d<=0 || d>=1.94) return
     c.strokeStyle=tone(color)
-    for (let i=0;i<2;i++) {
+    for (let i=0;i<rings;i++) {
       const k=clamp((d-i*.24)/1.7)
       if (!k || k===1) continue
       const radius=r*Math.sqrt(k)
@@ -81,28 +84,28 @@ export function paintLake(c,f,v,xs,ui) {
   }
   function mist(cx,cy,color,k,r=150,drift=46) {
     if (k<=0) return
-    for (let i=0;i<7;i++) {
-      const u=(a*.29+rnd(i))%1
+    for (let i=0;i<5;i++) {
+      const u=(a*.2+rnd(i))%1
       emit(smoke,cx+r*(rnd(i+9)-.5)+17*sin(i+u*4),cy-u*drift,r*(.76+u),color,
-        sin(u*PI)*k*.46,i+u*.84)
+        sin(u*PI)*k*.38,i+u*.84)
     }
   }
   function dust(cx,cy,color,k,w,h,count=26,fall=false) {
     if (k<=0) return
-    for (let i=0;i<count;i++) {
-      const u=(a*(.18+.36*rnd(i))+rnd(i+14))%1
-      emit(star,cx+(rnd(i+7)-.5)*w+13*sin(6*u+i),cy-h*(fall?1-u:u),14+34*rnd(i+81),
-        color,k*sin(PI*u),u*3+i)
+    for (let i=0;i<count*.36;i++) {
+      const u=(a*(.13+.19*rnd(i))+rnd(i+14))%1
+      emit(star,cx+(rnd(i+7)-.5)*w+9*sin(6*u+i),cy-h*(fall?1-u:u),11+25*rnd(i+81),
+        color,k*.58*sin(PI*u),u*2+i)
     }
   }
   function burst(cx,cy,d,color,r=340,tile=ember,count=29) {
     if (d<0 || d>2.3) return
-    for (let i=0;i<count;i++) {
+    for (let i=0;i<count*.38;i++) {
       const t=d-rnd(i)*.14,k=t/(.67+1.4*rnd(i+51))
       if (k<=0 || k>=1) continue
       const b=i*2.4,travel=r*(.22+.84*rnd(i+19))*(1-Math.exp(-t*3.2))
       const px=cx+cos(b)*travel,py=cy+sin(b)*travel*.62+238*t*(t-.83)
-      emit(tile,px,py,(tile===ember?136:59)*(.35+rnd(i+3))*(1-.53*k),color,fade(k,1),b+t*3)
+      emit(tile,px,py,(tile===ember?91:43)*(.35+rnd(i+3))*(1-.53*k),color,.68*fade(k,1),b+t*3)
     }
   }
   // 沿切线布置烟丝，彗尾原画本身向右上倾斜。只有明票使用一根半透明的核心丝线。
@@ -117,10 +120,10 @@ export function paintLake(c,f,v,xs,ui) {
       const heat=k*Math.sqrt(u),w=width*(.68+.45*rnd(i)),offset=sin(PI*s)*w
       const hue=change && i<12?copper:color
       const cx=(px+nx)/2,cy=(py+ny)/2+sin(s*11+a*5)*offset*.045
-      if (fog) emit(smoke,cx,cy,w,hue,.48*heat,i+a*.93)
-      emit(comet,cx,cy,w*1.46,hue,(fog?.42:.81)*heat,angle+.225,w*.46)
+      if (fog) emit(smoke,cx,cy,w,hue,.35*heat,i+a*.6)
+      emit(comet,cx,cy,w*1.32,hue,(fog?.32:.57)*heat,angle+.225,w*.39)
       if (thread) c.lineTo(nx,ny)
-      if (!fog || i%4===0) emit(star,cx,cy+(rnd(i+10)-.5)*offset*.28,22+14*u,hue,heat,i)
+      if (i%6===0) emit(star,cx,cy+(rnd(i+10)-.5)*offset*.28,17+10*u,hue,.54*heat,i)
       px=nx;py=ny
     }
     if (thread) {
@@ -146,7 +149,7 @@ export function paintLake(c,f,v,xs,ui) {
       for (let j=0;j<34;j++) {
         const s=(j/34+a*.136)%1
         const y=Y+23+64*sin(s*PI)+14*sin(19*s+a*3)
-        emit(smoke,from+(to-from)*s,y,167+54*sin(j),red,k*.61*sin(PI*s),j+a*.83)
+        emit(smoke,from+(to-from)*s,y,167+54*sin(j),red,k*.33*sin(PI*s),j+a*.63)
       }
     }
   }
@@ -214,10 +217,21 @@ export function paintLake(c,f,v,xs,ui) {
       mist(source,Y-214,gold,ease((a-.45)/.18)*fade(a-.74,1.45),373,175)
     }
   }
-  if (fx==='waiting') for (const id of f.voters) {
-    const k=ease(a/.51)*(.7+.21*sin(a*4))
-    mist(x(id),Y+21,silver,k,164,69)
-    dust(x(id),Y,gold,k,117,152,10)
+  // 整组同频，星点相位与座号、返回顺序无关。
+  for (const id of f.thinking?.seats || []) {
+    const k=ease(a/.72)*(.71-.21*cos(a*1.13)),angle=a*.39
+    const r=58+6*k,cx=x(id)
+    c.strokeStyle='#e2f4ff'
+    for (const offset of [0,PI]) {
+      c.globalAlpha=k
+      c.lineWidth=1.55
+      c.beginPath()
+      c.ellipse(cx,Y+3,r,10,0,angle+offset-2.55,angle+offset)
+      stroke()
+      emit(star,cx+r*cos(angle+offset),Y+3+10*sin(angle+offset),34,moonlight,k)
+    }
+    c.globalAlpha=1
+    emit(smoke,cx,Y+4,191,silver,.41*k,0,48)
   }
   if (fx==='reveal') {
     const b=f.ballots.at(-1),d=a-beat.reveal
@@ -259,17 +273,20 @@ export function paintLake(c,f,v,xs,ui) {
     const last=f.phase==='last',color=last?pearl:red,u=x(f.speaker)
     if (last) dust(u,Y,gold,.85,291,349,47)
     ripple(u,a%2.1,color,171+96*v.energy)
-    emit(smoke,u,Y,262+141*v.energy,color,.42+.41*v.energy,0,53)
+    emit(smoke,u,Y,262+141*v.energy,color,.29+.31*v.energy,0,53)
     for (const link of f.links || []) {
-      if (link.cue!==undefined && link.cue!==ui.cue || a<link.start || a>link.until) continue
+      if (!linkActive(link,ui,a)) continue
       const from=x(link.from),to=x(link.to),h=91+abs(to-from)*.13
-      trail(s=>[from+(to-from)*s,Y-9-h*4*s*(1-s)],((a-(link.start ?? ui.cueStart))*.86)%1.94,
-        link.tone==='gold'?gold:red,88,.81)
+      const hue=link.tone==='gold'?opal:cinnabar,d=a-(link.start ?? ui.cueStart)
+      const k=ease(d/.4)*(.75+.2*sin(d*2.2))
+      trail(s=>[from+(to-from)*s,Y-9-h*4*s*(1-s)],(d*.86)%1.94,hue,79,.69)
+      ripple(to,(d*.81)%1.95,hue,113,.92,1)
+      emit(smoke,to,Y+6,217,hue,k*.76,0,74)
     }
   }
   if (fx==='dawn' || fx==='exile') {
     const d=a-beat[fx],k=ease(a/.45)*fade(d-1.31,2.03)
-    if (!f.gone.length) dust(W*.5,Y,gold,k,W,Y,122)
+    if (!f.gone.length) dust(W*.5,Y,moonlight,k,W,Y,38)
     for (const id of f.gone) mist(x(id),Y+12,fx==='dawn'?ice:gold,k,214,223)
   }
   // 出局灰烬与翻牌余光没有跨幕存活的发射器。
@@ -277,22 +294,41 @@ export function paintLake(c,f,v,xs,ui) {
     const d=a-(beat[fx] ?? .21)
     if (d<0 || d>3.3) continue
     ripple(x(id),d,silver,349)
-    for (let i=0;i<46;i++) {
+    for (let i=0;i<17;i++) {
       const k=clamp((d-rnd(i)*.74)*.41)
       const u=x(id)+(rnd(i+36)-.6)*84-k*(61+483*rnd(i+82))
       const y=Y-(1-k)*(rnd(i+13)*163+k*609)+k*138+17*sin(k*8+i)
-      emit(i%4?ember:smoke,u,y,78+51*rnd(i+52),i%4?silver:pearl,sin(k*PI)*.64,k*4+i)
+      emit(i%3?ember:smoke,u,y,58+41*rnd(i+52),i%3?silver:pearl,sin(k*PI)*.46,k*3+i)
     }
   }
   if (fx==='finale') {
-    const blood=v.finale===-1,snow=v.finale===2,color=blood?copper:snow?ice:gold
-    for (let i=0;i<(blood?99:245);i++) {
-      const depth=rnd(i+33),z=(rnd(i)+a*(.05+.13*depth))%1
-      const u=W*((rnd(i+81)+(snow?.073:.17)*z)%1)+24*sin(i+z*8)
-      emit(blood?ember:star,u,H*(snow?z:1-z),(blood?112:32)*(.54+depth),
-        blood?pearl:color,sin(PI*z)*v.closing,i+z*4)
+    const blood=v.finale===-1,snow=v.finale===2,color=blood?cinnabar:snow?silver:moonlight
+    for (let i=0;i<(blood?12:snow?26:18);i++) {
+      const depth=rnd(i+33),z=(rnd(i)+a*(.016+.018*depth))%1
+      const u=W*rnd(i+81)+23*sin(i+z*5),k=sin(PI*z)*v.closing
+      if (blood) {
+        // 炭屑只沿低空升起。深色笔触直接覆在雾上，避免图集滤色产生亮橙火花。
+        c.strokeStyle='#160d16'
+        c.globalAlpha=k*.62
+        c.lineWidth=1+depth
+        c.beginPath()
+        c.ellipse(u,Y*(1-.77*z),1,1.8*depth,i+z,0,2*PI)
+        stroke()
+        c.globalAlpha=1
+      } else {
+        const y=snow?z*H:H*rnd(i+43)+11*sin(a*.31+i)
+        emit(star,u,y,13+depth*16,moonlight,k*(snow?.58:.34+.13*sin(i+a*.69)),i+z)
+      }
     }
-    f.finale.order.forEach((id,i)=>burst(x(id),Y-51,a-flipTime(i),color,156,star,13))
+    for (let i=0;i<7;i++) {
+      const u=W*((i+.5)/7)+51*sin(a*.18+i)
+      emit(smoke,u,Y-12+13*sin(i+a*.21),W*.39,color,v.closing*(blood?.31:.19),0,156)
+    }
+    f.finale.order.forEach((id,i)=>{
+      const d=a-flipTime(i),k=ease((d+.16)/.46)*fade(d-.25,.94)
+      emit(smoke,x(id),Y-52-d*45,blood?82:132,color,k*(blood?.71:.45),0,381)
+      ripple(x(id),d,color,137,blood?.92:.68,1)
+    })
   }
   return data.subarray(0,n)
 }

@@ -1,6 +1,6 @@
 import {beat,clamp,ease,feedback,cadence,canPlayFx} from './cues.js'
 import {flipTime} from './sfx.js'
-import {paintLake,gunLine,tearHeight} from './lake-fx.js'
+import {paintLake,gunLine,tearHeight,linkActive} from './lake-fx.js'
 import {layout,viewport,idlePose,poseFor,cameraGoal,baseHeight,raisedHeight,spriteBounds} from './stage.js'
 
 // 人物与镜像共用沿岸的高分辨率透明纹理，原点在靴底。
@@ -179,7 +179,7 @@ precision highp float;
 in vec2 uv;
 out vec4 pixel;
 uniform sampler2D figure,noiseMap;
-uniform float time,seed,lifted,dead,alpha,hover,mirror,retreat,cloth,scarlet;
+uniform float time,seed,lifted,dead,alpha,hover,mirror,retreat,cloth,scarlet,reaction;
 void main(){
   vec2 q=vec2(uv.x*1.16-.08,1.-uv.y);
   if(mirror>0.) q.x=1.-q.x;
@@ -206,6 +206,15 @@ void main(){
   if(hover>0.){
     float edge=abs(f.a-texture(figure,q+vec2(.014,.006)).a);
     f.rgb+=vec3(.92,.78,.59)*hover*(edge+.13*f.a);
+  }
+  if(abs(reaction)>.005){
+    vec2 r=vec2(.021,.013);
+    float rim=max(max(texture(figure,q+r).a,texture(figure,q-r).a),
+                  max(texture(figure,q+vec2(r.x,-r.y)).a,texture(figure,q+vec2(-r.x,r.y)).a));
+    vec3 hue=reaction<0.?vec3(.68,.062,.093):vec3(.97,.84,.58);
+    float glow=abs(reaction)*rim*(1.-f.a);
+    f.rgb+=hue*(glow+.14*f.a*abs(reaction));
+    f.a+=glow;
   }
   float fade=1.-smoothstep(.0,.23,dead*1.25-.7*q.y-.3*n);
   pixel=f*(alpha*fade);
@@ -289,7 +298,7 @@ void main(){
   }
   if(dawn>0.) {
     float halo=exp(-length(vec2((p.x-size.x*.54)*.26,z+78.))*.0045);
-    lake+=vec3(.68,.38,.105)*halo*dawn;
+    lake+=vec3(.23,.18,.145)*halo*dawn;
   }
   if(finale!=0.){
     float t=age;
@@ -307,44 +316,48 @@ void main(){
       float limb=abs(distanceToMoon-radius);
       float flicker=texture(noiseMap,moon*.00043+vec2(t*.014,0.)).b;
       float corona=exp(-limb*(.021+.022*flicker))+.64*exp(-limb*.004);
-      sky=lake*vec3(.115,.031,.055)+vec3(.4,.023,.009)*bank;
+      sky=lake*vec3(.086,.033,.058)+vec3(.32,.025,.039)*bank;
+      sky+=vec3(.17,.015,.028)*cloud*exp(-abs(z+39.)*.013);
       if(z<0.) {
         float craters=texture(noiseMap,moon*.00018).r*.27+texture(noiseMap,moon*.00067).g*.12;
         float shadow=smoothstep(.56,1.13,length(moon+vec2(-.16,.16)*radius)/radius);
         vec3 disc=vec3(.16,.007,.019)+vec3(.92,.117,.035)*shadow*(1.13-craters);
         sky+=vec3(.58,.026,.014)*corona*(.76+.24*fog);
         sky=mix(sky,disc,1.-smoothstep(radius-2.,radius,distanceToMoon));
-        sky+=vec3(1.,.29,.071)*exp(-limb*.31)*(.7+flicker);
+        sky+=vec3(.84,.19,.105)*exp(-limb*.31)*(.67+.7*flicker);
         sky+=vec3(.165,.027,.016)*exp(-abs(moon.y)*.049);
       }else{
         float ripple=texture(noiseMap,vec2(mx*.000048,z*.0029-t*.064)).g;
         float path=abs(mx+wave*(5.+z*.042))/(radius*.44+z*.42);
         float sheen=exp(-path*path*1.8);
-        sky+=vec3(.95,.053,.016)*sheen*(.34+.31*ripple+.15*wave);
-        sky+=vec3(1.,.38,.15)*sheen*smoothstep(.69,.98,ripple+.16*wave);
+        sky+=vec3(.76,.046,.039)*sheen*(.34+.31*ripple+.15*wave);
+        sky+=vec3(.54,.14,.09)*sheen*smoothstep(.69,.98,ripple+.16*wave);
         sky+=vec3(.36,.012,.012)*exp(-abs(mx)*.0018)*(.45+.19*wave);
       }
     }else if(finale==1.){
-      float ray=(p.x-size.x*.81)/(p.y+size.y*.50);
-      float shafts=texture(noiseMap,vec2(ray*.049+t*.0009,.04)).r;
-      float gaps=texture(noiseMap,vec2(ray*.17+t*.001,.07)).g;
-      float rays=smoothstep(.31,.8,shafts*.74+gaps*.26)*(.71+.29*cloud);
-      float sunrise=exp(-length(vec2((p.x-size.x*.66)*.41,z+92.))*.004);
-      vec3 amber=vec3(1.,.71,.30);
-      sky=lake*vec3(.96,.78,.61)+vec3(.16,.072,.023)*bank;
+      float sunrise=exp(-length(vec2((p.x-size.x*.64)*.29,z+98.))*.0038);
+      vec3 ivory=vec3(1.,.968,.909),apricot=vec3(.98,.826,.691);
       if(z<0.){
-        sky+=vec3(.28,.28,.24)*(fog-.5)*smoothstep(.52,.91,luminosity);
-        sky+=vec3(.42,.34,.26)*bank*cloud;
+        // 两层随雾流动的低平曦光只在远山上方晕开。
+        float h=z+139.+mx*.038+cloud*23.;
+        float ribbon=exp(-abs(h)*.045)+.58*exp(-abs(h+52.)*.064);
+        vec3 paper=mix(vec3(.76,.818,.848),ivory,smoothstep(-horizon,-137.,z));
+        paper=mix(paper,apricot,sunrise*.54)+.028*(fog-.5);
+        sky=mix(lake*vec3(.87,.94,.99),paper,smoothstep(.69,.94,luminosity));
+        sky=mix(sky,ivory,bank*.32);
+        sky+=vec3(.098,.085,.076)*ribbon*sunrise*(.46+.54*cloud);
+      }else{
+        sky=mix(lake,vec3(.044,.117,.178),.27+.18*smoothstep(0.,430.,z));
+        sky=mix(sky,ivory,bank*.36+sunrise*.19);
       }
-      sky+=amber*(.55*sunrise+.38*rays)*(.4+.6*exp(-max(z,0.)*.005));
-      sky+=vec3(.095,.148,.175)*smoothstep(0.,230.,z);
     }else{
-      float mist=exp(-abs(z)*.0021)*(.41+.31*fog+.18*cloud);
-      sky=vec3(.79,.89,.98)*(.85*luminosity+.1);
-      sky=mix(sky,vec3(.81,.89,.92),mist*.84);
-      sky+=vec3(.13,.17,.19)*exp(-distanceToMoon*.0038);
-      sky+=vec3(.18,.16,.15)*(1.-smoothstep(radius*.63-2.,radius*.63,distanceToMoon));
-      if(z>0.) sky+=vec3(.12,.16,.22)*fog+.044*wave;
+      vec3 frost=vec3(.886,.924,.938);
+      sky=mix(vec3(.158,.236,.296),frost,luminosity);
+      sky=mix(sky,frost,.19+.59*bank)+.036*(fog-.5);
+      if(z>0.){
+        float fleck=texture(noiseMap,vec2(p.x*.00029,z*.009-t*.0007)).r;
+        sky+=.1*vec3(.86,.94,1.)*smoothstep(.81,.99,fleck)*(.46+.54*cloud);
+      }
     }
     lake=mix(lake,sky,closing);
   }
@@ -380,7 +393,7 @@ void main(){
     lake*=1.-shade*(1.-night)*vec3(.54,.42,.29)*exp(-abs(z+197.)*.0035);
     lake+=tint*weight*(.13+.42*vapor*vapor)*edge;
   }
-  if(flash>0.) lake+=mix(tint,vec3(1.),.21)*flash*(blade>0.?.24:.41);
+  if(flash>0.) lake+=mix(tint,vec3(1.),.21)*flash*(blade>0.?.18:.28);
   pixel=vec4(lake+grain*.012,1.);
 }`
 
@@ -690,6 +703,7 @@ function renderer(gl,art) {
       gl.uniform1f(a.dead,c.dead)
       gl.uniform1f(a.alpha,c.alpha)
       gl.uniform1f(a.hover,c.hover)
+      gl.uniform1f(a.reaction,c.reaction)
       gl.uniform1f(a.mirror,c.mirror)
       gl.uniform1f(a.cloth,Number(c.asset!=='empty'))
       gl.uniform1f(a.scarlet,Number(c.asset==='pose-speak-scarlet'))
@@ -883,6 +897,10 @@ function flatRenderer(ctx,art) {
       ctx.translate(c.x+(c.mirror?c.w:0),y)
       if (c.mirror) ctx.scale(-1,1)
       ctx.globalAlpha=c.alpha*(1-c.dead)
+      if (c.reaction) {
+        ctx.shadowColor=c.reaction<0?'#a22137':'#ffe3aa'
+        ctx.shadowBlur=11*Math.abs(c.reaction)
+      }
       ctx.drawImage(art[c.asset].img,0,-c.h,c.w,c.h)
       ctx.scale(1,-1)
       ctx.globalAlpha*=.8
@@ -1067,6 +1085,7 @@ export async function mountLake(canvas,mist,level) {
       c.since=0
       c.dying=dying
       c.hover=0
+      c.response=0
       c.opacity=1
       c.votes=f.voters?.includes(id) || (f.fx==='reveal' && f.ballots.at(-1).votes.some(b=>b.id===id))
       return c
@@ -1118,7 +1137,7 @@ export async function mountLake(canvas,mist,level) {
     v.layers=spirits.filter(l=>v.age>=l.delay)
     for (const l of v.layers) animateSpirit(l,v.age,v.w)
     v.dawn=prev.fx==='dawn'?Math.sin(Math.PI*clamp(v.age/3.5)):0
-    v.closing=ease(v.age*.87)
+    v.closing=ease(v.age*.56)
     v.voiceX=xs[prev.speaker-1] || 0
     v.energy=prev.speaker && !goalNight?(level() ?? rhythm?.(v.age-ui.cueStart) ?? 0):0
     const actors=[],n=seats.length
@@ -1128,12 +1147,16 @@ export async function mountLake(canvas,mist,level) {
       const active=Number(pose.active)
       c.lift=active+(c.startLift-active)*Math.exp(-v.age*6)
       c.hover+=(Number(ui.hover===id)-c.hover)*(1-Math.exp(-dt*12))
+      const link=prev.links?.find(l=>l.to===id && linkActive(l,ui,v.age))
+      const signal=link?(link.tone==='gold'?1:-1):0
+      c.response+=(signal-c.response)*(1-Math.exp(-dt*6))
+      const reaction=c.response*(.68+.17*Math.sin(v.age*2.2))
       const lift=ease(c.lift)
       const retreat=clamp((v.zoom-1)*22)*(1-lift)
       const charge=c.votes?(prev.fx==='waiting'?ease(v.age*1.8):1-ease((v.age-.16)*2.2)):0
       const base=baseHeight(n,i)*(1-.045*retreat)
       const height=base+(raisedHeight(n)-base)*lift+charge*6
-      const breath=1+.004*Math.sin(v.time*1.87+id*2.13)
+      const breath=1+.004*Math.sin(v.time*1.87+id*2.13)+.009*Math.abs(reaction)*Math.sin(v.age*2.2)
       const delay=beat[prev.fx] ?? .21
       const down=c.dying?ease((v.age-delay)/1.13):0
       const k=c.dying?ease((down-.28)/.67):ease((v.age-c.since)/(prev.shot ? .27 : .53))
@@ -1158,7 +1181,7 @@ export async function mountLake(canvas,mist,level) {
         const speaking=id===prev.speaker && prev.phase!=='night'
         const tint=asset==='pose-speak-noir' || asset==='pose-last' ? .34 : 1
         const lifted=speaking && !empty?lift*tint:0
-        actors.push({...spriteBounds(meta,x,h,mirror),asset,mirror,id,lifted,retreat,hover:c.hover,
+        actors.push({...spriteBounds(meta,x,h,mirror),asset,mirror,id,lifted,retreat,hover:c.hover,reaction:empty?0:reaction,
           alpha:layer.alpha*c.opacity,dead,y:0})
       }
       if (k===1 && c.layers.length>1) c.layers=[c.incoming]

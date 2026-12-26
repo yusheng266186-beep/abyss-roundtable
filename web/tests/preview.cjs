@@ -11,6 +11,7 @@ withPage(async page=>{
   const fxFiles=fxManifest.map(a=>a.file.slice(0,-5)).sort()
   const viewports=[[393,852],[1024,1024],[1280,720],[1440,900],[2520,1080],[2560,1600],[3840,2160],[1920,1080]]
   const errors=[]
+  const voices=[]
   page.setDefaultTimeout(6000)
   page.on('pageerror',e=>errors.push(e.message))
   page.on('console',m=>{if(m.type()==='error') errors.push(m.text())})
@@ -33,6 +34,15 @@ withPage(async page=>{
     window.film=new Set()
     window.sceneFilm=new Set()
     window.filmErrors=[]
+    window.finishedClips=[]
+    document.addEventListener('ended',e=>window.finishedClips.push(e.target.duration),true)
+    const mist=CanvasRenderingContext2D.prototype,ellipse=mist.ellipse
+    window.orbits=new Map()
+    mist.ellipse=function(...args) {
+      if (this.canvas.id==='mist' && args[3]===10 && document.querySelector('#stage').dataset.fx==='waiting')
+        window.orbits.set(args[0],args[5])
+      return ellipse.apply(this,args)
+    }
     document.addEventListener('click',e=>{
       if (e.target.closest('[data-scene]')) window.sceneFilm.clear()
     },true)
@@ -104,6 +114,7 @@ withPage(async page=>{
       window.frameFilm.push(name)
       if (document.querySelector('#stage').dataset.fx==='night') window.filmErrors.push('公开夜幕绘制 '+name)
       if (name?.startsWith('fx-')) {
+        if (name==='fx-smoke-sprite') window.particleCount=instances
         if (name==='fx-smoke-sprite'?instances<1:instances!==2) window.filmErrors.push([name,instances])
         window.film.add(name)
         window.sceneFilm.add(name)
@@ -121,6 +132,7 @@ withPage(async page=>{
   const streams={'/game/events':turn,'/game/speech':speech,'/game/public':shared}
   await page.route(base+'**',route=>{
     const req=route.request(),pathname=new URL(req.url()).pathname
+    if (pathname.endsWith('.wav')) voices.push(pathname.split('/').pop())
     if(streams[pathname]) {
       if(req.method()==='POST') {
         submitted=req.postDataJSON()
@@ -155,6 +167,21 @@ withPage(async page=>{
   const txt=s=>el(s).innerText()
   const scene=async i=>{await control('scenes');await click('[data-scene="'+i+'"]')}
   const effect=()=>el('#stage').getAttribute('data-fx')
+  const hearing=async file=>{
+    await page.waitForFunction(()=>{
+      const v=document.querySelector('#voice')
+      return v.currentSrc.startsWith('blob:') && !v.muted && !v.paused && v.currentTime>0
+    })
+    assert.equal(voices.at(-1),file)
+  }
+  const verifyThinking=async()=>{
+    assert.match(await txt('#surface .thinking'),/深度推演中（不限时）/)
+    await page.waitForFunction(()=>window.orbits.size===6)
+    const angle=await page.evaluate(()=>[...window.orbits.values()][0])
+    await page.waitForFunction(angle=>[...window.orbits.values()][0]!==angle,angle)
+    await page.waitForFunction(()=>getComputedStyle(document.querySelector('#seats')).translate==='none')
+    assert.equal(await el('.seat .state').count(),0)
+  }
   const layers=()=>page.evaluate(()=>window.drawn.filter(name=>/^(wolf|seer|witch|guard|hunter|villager)$/.test(name)))
   const button=el('[data-do="reflection"]')
   const hidden=async()=>{
@@ -269,6 +296,13 @@ withPage(async page=>{
       await el('.seat.speaking').waitFor()
       await page.waitForFunction(()=>window.camera?.zoom>1.035)
       await readingFits()
+      assert.match(await txt('#trail'),/2天 3号\/5号平票/)
+      assert.equal(await txt('.seat[data-id="6"] .exit'),'1夜亡')
+      assert.ok(await page.evaluate(()=>window.sprites.some(s=>s.seed===5 && s.reaction<0)))
+      await click('#trail')
+      assert.equal(await txt('.tabs .selected'),'对话卷宗流')
+      assert.ok(await el('.thread .entry').count())
+      await control('close')
       const sizes=await page.evaluate(()=>{
         const size=s=>parseFloat(getComputedStyle(document.querySelector(s)).fontSize)
         return ['h1','#scores','#surface p','#below p','#below h2'].map(s=>Math.round(size(s)*100/size('html')))
@@ -280,6 +314,9 @@ withPage(async page=>{
       await readingFits()
       await click('#surface .caption:not(.past) [data-do=replay]')
       await page.waitForFunction(()=>!document.querySelector('#voice').paused && document.querySelector('#voice').currentTime<1.5)
+      await scene(16)
+      await verifyThinking()
+      await readingFits()
       await scene(4)
       await page.waitForFunction(()=>window.camera.age>.8)
       await click('#surface [data-do=replay]')
@@ -295,12 +332,18 @@ withPage(async page=>{
       await page.keyboard.press('d')
       const full=new Director('full')
       const seek=async frame=>el('#sheet .track input').fill(String(frame.seq))
+      const count=voices.length
       await seek(full.frames.find(f=>f.observer.fx==='plot'))
       await page.keyboard.press('Escape')
       await el('#sheet').waitFor({state:'hidden'})
       await readingFits()
-      assert.equal(await el('#below small').evaluate(n=>Math.round(parseFloat(getComputedStyle(n).fontSize)*100/parseFloat(getComputedStyle(document.documentElement).fontSize))),29)
+      assert.equal(await el('.wolf-lines [data-icon=狼人]').count(),4)
+      assert.deepEqual(await el('.wolf-lines b').allTextContents(),['3','7','8','11'])
+      assert.ok(await el('.wolf-lines').evaluate(n=>n.scrollHeight<=n.clientHeight+1))
+      assert.equal(voices.length,count)
       await page.keyboard.press('d')
+      await seek(full.frames.find(f=>f.phase==='dawn'))
+      assert.equal(voices.length,count)
       await seek(full.frames.find(f=>f.phase==='reveal' && f.kind==='revote'))
       await page.keyboard.press('Escape')
       await page.waitForFunction(()=>Number(getComputedStyle(document.querySelector('.seat .state:not(:empty)')).opacity)>.95)
@@ -338,6 +381,10 @@ withPage(async page=>{
         assert.equal(await effect(),'finale')
         assert.equal(await txt('.declaration h2'),result)
         assert.equal(await el('.role').count(),n)
+        await hearing('judge-'+({red:'win-wolf',draw:'draw',classic:'win-good'})[mode]+'.wav')
+        assert.equal(await el('#voice').evaluate(v=>v.playbackRate),2)
+        assert.equal(await page.evaluate(()=>window.camera.finale),({red:-1,draw:2,classic:1})[mode])
+        assert.ok(await page.evaluate(()=>window.particleCount>0 && window.particleCount<=40))
         await panelFits('#report')
         await control('recap')
         await panelFits('#report.expanded')
@@ -358,7 +405,11 @@ withPage(async page=>{
       }
       await scene(22)
       await brightPanel('#human')
+      assert.equal(await txt('#human .brief'),'上夜守护：4号（本夜禁守）')
+      await control('view')
+      assert.equal(await el('.brief,.wolf-lines,.thinking').count(),0)
       check()
+      console.log('通过  '+width+'×'+height+' 三终局粒子与法官倍速、私屏情报、四狼分席、公开脉络、死期标、推演微环和点名反应')
       console.log('通过  '+width+'×'+height+' 大字双轨、触控重放与重听、十二席星盘与复票、强光面板和图表、三终局直达、牌阵查档、逐夜徽章与收展')
     }
     await page.goto(base+'?debug=1')
@@ -632,6 +683,60 @@ withPage(async page=>{
     check()
     console.log('通过  线上公开流、权限提示、私屏字数与私记清除，全程原生下拉和数字框 0')
   }
+  async function previewVoices() {
+    const files=require('../assets/audio/judge-manifest.json')
+    const heard=new Set()
+    await page.setViewportSize({width:1280,height:720})
+    await page.goto(base)
+    await el('.seat.speaking').waitFor()
+    async function verify(key) {
+      const file='judge-'+key+'.wav'
+      await hearing(file)
+      const duration=await el('#voice').evaluate(v=>v.duration)
+      assert.ok(Math.abs(duration-files.find(f=>f.file===file).duration)<.02,file)
+      heard.add(file)
+    }
+    for (const [i,key] of [[0,'night'],[9,'dawn-loss'],[13,'badge'],[14,'transfer'],[15,'tear'],
+      [17,'reveal'],[20,'exile'],[21,'shot'],[24,'win-good'],[25,'win-wolf'],[26,'draw']]) {
+      await scene(i)
+      await verify(key)
+    }
+    await scene(16)
+    const {frames}=new Director()
+    for (const [phase,key] of [['dawn','dawn-peace'],['exile','peace-day']]) {
+      await page.keyboard.press('d')
+      const count=voices.length
+      await el('#sheet .track input').fill(String(frames.find(f=>f.phase===phase && !f.gone.length).seq))
+      await page.keyboard.press('Escape')
+      await el('#sheet').waitFor({state:'hidden'})
+      assert.equal(voices.length,count)
+      if (phase==='dawn') await page.keyboard.press('r')
+      else await click('#surface .caption:not(.past) [data-do=replay]')
+      await verify(key)
+    }
+    assert.deepEqual([...heard].sort(),files.map(f=>f.file).sort())
+    await page.evaluate(()=>window.finishedClips=[])
+    await control('auto')
+    await page.waitForFunction(()=>document.querySelector('#stage').dataset.fx==='night')
+    assert.ok(await page.evaluate(()=>window.finishedClips.some(d=>Math.abs(d-4.26)<.02)))
+    await hearing('judge-night.wav')
+    await control('view')
+    await control('next')
+    await hearing('judge-dawn-peace.wav')
+    await hidden()
+    check()
+    console.log('通过  13/13 条法官 WAV 实播与时长、静默拖动、双入口重播、平安日自然播完、盲猜整夜单幕')
+    const thinking=project(frames.find(f=>f.phase==='speak'))
+    delete thinking.observer
+    streams['/game/thinking']={...thinking,history:thinking.history.slice(0,-1),line:'',thinking:{seats:[thinking.speaker],label:'深度推演中'}}
+    await page.goto(base+'?stream=/game/thinking')
+    await el('#surface .thinking').waitFor()
+    assert.match(await txt('#surface'),/等待定案/)
+    assert.ok(await el('#voice').evaluate(v=>v.paused))
+    check()
+    console.log('通过  同源推演快照空台词等待，控制台错误 0，页面异常 0')
+  }
+  if (process.argv.includes('--voice')) return previewVoices()
   if (process.argv.includes('--board')) return previewBoard()
   if (process.argv.includes('--views')) return previewViews()
   if (process.argv.includes('--panels')) return previewPanels()
@@ -876,6 +981,22 @@ withPage(async page=>{
     }
     check()
     seen.push(scenes[i][0])
+    if (i===0) {
+      await hearing('judge-night.wav')
+      await page.keyboard.press('v')
+      const count=voices.length
+      await page.keyboard.press('r')
+      assert.equal(await el('#voice').evaluate(v=>v.paused && !v.getAttribute('src')),true)
+      await page.keyboard.press('v')
+      assert.equal(voices.length,count)
+      await page.keyboard.press('r')
+      await hearing('judge-night.wav')
+    }
+    if (i>=1 && i<=8) assert.equal(await el('#voice').getAttribute('src'),null)
+    if (i===1) assert.equal(await el('.wolf-lines b').count(),2)
+    if (i===16) await verifyThinking()
+    if (i===20) assert.equal(await txt('.seat[data-id="3"] .exit'),'2天放逐')
+    if (i===21) assert.equal(await txt('.seat[data-id="8"] .exit'),'1天枪决')
     const art={1:'wolf',2:'wolf',3:'guard',4:'witch',5:'seer',6:'seer',7:'witch',8:'witch',10:'witch',21:'hunter'}[i]
     if (art) assert.equal((await layers()).at(-1),art,scenes[i][0])
     if (i===1 || i===2) assert.deepEqual(await layers(),['wolf','wolf'])
@@ -893,12 +1014,14 @@ withPage(async page=>{
       assert.doesNotMatch(await txt('#stage'),/狼队|刀票|刀落|仅导演/)
       await control('next')
       assert.equal(await effect(),'dawn')
+      await hearing('judge-dawn-loss.wav')
       await control('view')
     }
     if (i===10) {
       await page.waitForFunction(()=>document.querySelector('#voice').currentTime>=2.1 && document.querySelector('#surface').innerText.includes('女巫'))
       assert.match(await txt('#surface'),/女巫/)
       await click('#parts [data-part="3"]')
+      await page.waitForFunction(()=>window.sprites.some(s=>s.seed===1 && s.reaction>0))
       assert.ok(await el('#voice').evaluate(v=>v.currentTime>=7.1 && v.currentTime<9))
       await click('#parts [data-part="0"]')
       assert.ok(await el('#voice').evaluate(v=>v.currentTime<1.5))
@@ -982,9 +1105,11 @@ withPage(async page=>{
   console.log('通过  '+seen.length+' 个场景逐一点击、语音翻句、静音、改票、真人点选与三次纠错、三种终局')
   if (process.argv.includes('--fx')) return check()
   await page.waitForFunction(()=>Number(getComputedStyle(document.querySelector('#report')).opacity)>.95)
+  await page.evaluate(()=>window.finishedClips=[])
   await control('restart')
   assert.equal(await effect(),'night')
   await page.waitForFunction(()=>document.querySelector('#stage').dataset.fx==='plot')
+  assert.ok(await page.evaluate(()=>window.finishedClips.some(t=>Math.abs(t-3.44)<.05)))
   await control('auto')
   await page.waitForTimeout(3500)
   assert.equal(await effect(),'plot')

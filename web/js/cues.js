@@ -15,6 +15,21 @@ export const ease=x=>clamp(x)**2*(3-2*clamp(x))
 // 只接受投影后的导演行动。身份倒影开关独立控制水底虚影。
 export const canPlayFx=f=>f.phase!=='night' || Boolean(f.observer?.role && f.reflectionSeat && !f.human && !f.seat)
 
+// 只按公开公告选片。整夜折叠后每帧的 fx 都可能是 night，入口由播放器记住。
+export function judgeClip(f,nightEntry=false) {
+  if (f.audio || f.observer?.fx || f.seat?.turn) return
+  let key
+  switch (f.fx) {
+    case 'night': if (nightEntry) key='night'; break
+    case 'dawn': key=f.gone.length?'dawn-loss':'dawn-peace'; break
+    case 'badge': if (f.badge) key='badge'; break
+    case 'transfer': case 'tear': case 'reveal': case 'shot': key=f.fx; break
+    case 'exile': key=f.gone.length?'exile':'peace-day'; break
+    case 'finale': key=({'好人胜':'win-good','狼人胜':'win-wolf','和局':'draw'})[f.result]
+  }
+  if (key) return 'assets/audio/judge-'+key+'.wav'
+}
+
 // 读音合成只使用当前字幕。标点延长静默，字形决定相邻音节的重音与长短。
 export function cadence(text,seconds) {
   let length=0
