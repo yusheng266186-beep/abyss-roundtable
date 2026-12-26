@@ -1,0 +1,11 @@
+{
+  "name": "ai-werewolf-arena",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server/index.js",
+    "test:web": "node --test web/tests/rules.mjs",
+    "test:server": "node --test server/tests/*.mjs"
+  }
+}

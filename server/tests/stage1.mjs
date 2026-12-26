@@ -1,0 +1,628 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFile, execFileSync } from 'node:child_process'
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { promisify } from 'node:util'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+import { ACTIONS, GODS, SELF, MODELS, JUDGE_VOICE, around, choices, dawn, ids, isSpeech,
+  mutual, preset, tally, verdict } from '../../web/js/protocol.js'
+import { buildSeatContext } from '../memory-barrier.js'
+import { compilePrompts } from '../prompts.js'
+import { decide, qualityGate } from '../quality-gate.js'
+import { createRouter, roster, runBatch } from '../cli/router.js'
+import { invoke as codex, withCodexLock } from '../cli/codex-adapter.js'
+import { invoke as agy } from '../cli/agy-adapter.js'
+import { invoke as codebuddy } from '../cli/codebuddy-adapter.js'
+import { invoke as doubao } from '../cli/doubao-adapter.js'
+import { health, stop, synthesize } from '../tts-client.js'
+
+async function temp(t) {
+  const path = await mkdtemp(join(tmpdir(), 'stage1-'))
+  t.after(() => rm(path, { recursive: true, force: true }))
+  return path
+}
+
+function env(t, key, value) {
+  const previous = process.env[key]
+  if (value == null) delete process.env[key]
+  else process.env[key] = value
+  t.after(() => {
+    if (previous === undefined) delete process.env[key]
+    else process.env[key] = previous
+  })
+}
+
+test('核对全部席位、声线、情绪、通道与法官', () => {
+  assert.deepEqual(roster.seats.map(({ id, model, voice }) => ({ id, model, voice })), preset(12).seats)
+  assert.deepEqual(roster.seats.map(s => s.model), MODELS)
+  assert.equal(roster.judgeVoice, JUDGE_VOICE)
+  assert.equal(roster.timeoutMs, 180000)
+  assert.equal(roster.effort, 'high')
+  assert.equal(new Set(roster.tags).size, 14)
+  assert.deepEqual(roster.seats.map(s => new Set(s.emotions).size), [5,5,6,6,5,6,6,5,5,5,5,3])
+  assert.deepEqual(roster.seats.map(s => s.primary.provider), [
+    'codex','agy','agy','doubao','doubao','codebuddy','doubao','codebuddy','codebuddy','codebuddy','codebuddy','agy'
+  ])
+  assert.deepEqual(roster.seats.map(s => s.backup.model), [
+    'gemini-4-neon-high','gemini-4-carbon-high','claude-sonnet-5-5-high','deepseek-v4.1-flash',
+    '5','person-qwen4-max','kimi-k3.2-flash','person-glm-5-4','person-minimax-m4','person-step-5',
+    'person-mimo-v2-6-pro','gemini-4-hydrogen-high'
+  ])
+})
+
+function game() {
+  const config = { ...preset(10), sheriff: true, focus: true }
+  const roles = Object.fromEntries(['狼人','狼人','狼人', ...GODS, '平民','平民','平民'].map((r,i) => [i + 1, r]))
+  const pack = [2, 1, 3]
+  const plot = text => Object.fromEntries(pack.map(id => [id, { action: '发言', text: text + id, note: '偷藏' }]))
+  const alive = ids(9)
+  return {
+    day: 2, phase: 'night', config, alive, roles, order: around(alive, 2, -1, 10), direction: -1,
+    queue: [1,3,2], badge: 8, guard: 8, knife: 5, heal: true, poison: true, round: 2,
+    candidates: [1,2,5], stage: [1,2], pair: mutual(alive, { 8: { target: 9 }, 9: { target: 8 } }),
+    history: [{ day: 1, title: '第 1 天 · 发言', speaker: 2,
+      line: '我不同意。这里大家都在重复。3号说自己是预言家。先听听前面。我的票给七号。', note: '偷藏' },
+      { day: 1, title: '第 1 天 · 放逐', gone: [10], line: '10号被放逐。', cause: '偷藏' },
+      { day: 2, title: '第 2 天 · 发言', speaker: 1, line: '保留  全部原话。' + '啊'.repeat(240) }],
+    checks: [{ id: 4, target: 7, day: 1, result: '金水', role: '守卫' },
+      { id: 4, target: 2, day: 2, result: '查杀' }, { id: 1, target: 5, day: 1, result: '查杀' }],
+    nights: [
+      { day: 1, pack, plots: [plot('第一轮'),plot('第二轮')], knives: { 1: {target: 8}, 2: {target: 5}, 3: {} },
+        guard: 8, poison: 10, check: { result: '偷藏' } },
+      { day: 2, pack, plots: [plot('本夜'), { 1: { text: '偷藏' } }], knives: { 1: {target: 8} } }
+    ],
+    observer: { identities: roles, quote: '偷藏' }, ballots: [{ votes: ['偷藏'] }], pending: '偷藏',
+    decisions: [{ id: 8, day: 1, kind: 'vote', choice: { action: '投', target: 4, secret: '偷藏' } }],
+    private_monologue: Object.fromEntries(ids(10).map(id => [id, [{ day: 1, kind: 'vote', text: '私记<' + id + '>', note: '偷藏' }]]))
+  }
+}
+const context = (s, id, kind) => buildSeatContext(s, id, { kind, id: '本局-28', choices: [{action:'偷藏'}] })
+
+test('六种身份物理隔离，只有本席私记，夜间全桌共用公开轨', () => {
+  const s = game()
+  const pub = context(s, 1, 'plot').public
+  for (const id of s.alive) {
+    const ctx = context(s, id, 'speak')
+    assert.deepEqual(Object.keys(ctx), ['public','private','turn'])
+    const raw = JSON.stringify(ctx)
+    assert.doesNotMatch(raw, /偷藏|identities|observer|pending/)
+    assert.deepEqual(raw.match(/私记<\d+>/g), ['私记<' + id + '>'])
+    assert.equal(ctx.private.role, s.roles[id])
+    assert.equal(ctx.private.decisions.length, id === 8 ? 1 : 0)
+    assert.equal('checks' in ctx.private, id === 4)
+    assert.equal('potions' in ctx.private, id === 5)
+    assert.equal('previousGuard' in ctx.private, id === 7)
+    assert.equal('nights' in ctx.private, id <= 3)
+    assert.ok(!('knife' in ctx.private))
+    assert.deepEqual(ctx.public.history.at(-1).line, s.history.at(-1).line)
+    assert.match(ctx.public.history[0].line, /3号说自己是预言家.*七号/)
+    assert.ok(ctx.public.history[0].excerpt)
+    assert.deepEqual(ctx.public.history[1].gone, [10])
+    assert.equal(ctx.public.config.goal, '屠边')
+    assert.equal(ctx.public.seats.at(-1).alive, false)
+  }
+  for (const [id, kind] of [[2,'knife'],[4,'check'],[7,'guard'],[5,'medicine']]) {
+    assert.deepEqual(context(s, id, kind).public, pub)
+  }
+  assert.deepEqual(context(s, 4, 'check').private.checks, [
+    { day: 1, target: 7, result: '好人' }, { day: 2, target: 2, result: '狼人' }
+  ])
+  assert.doesNotMatch(JSON.stringify(context(s, 4, 'check').private), /守卫|刀口|knife/)
+  assert.doesNotMatch(JSON.stringify(context(s, 7, 'guard').private), /knife|check|poison|守中|成功/)
+  assert.deepEqual(context(s, 8, 'medicine').turn.choices, [])
+})
+
+test('狼队每轮齐交才可见，队序裁决平票，离场后不获新夜情报', () => {
+  const s = game()
+  s.alive = s.alive.filter(x => x !== 3)
+  const wolf = context(s, 1, 'knife').private
+  assert.deepEqual(wolf.teammates, [{ id: 2, alive: true }, { id: 3, alive: false }])
+  assert.deepEqual(wolf.queue, [1,2])
+  assert.equal(wolf.nights[0].plots.length, 2)
+  assert.deepEqual(wolf.nights[0].votes, [{ id: 2, target: 5 }, { id: 1, target: 8 }, { id: 3, target: 0 }])
+  assert.equal(wolf.nights[0].knife, 5)
+  assert.equal(wolf.nights[1].plots.length, 1)
+  assert.ok(!('votes' in wolf.nights[1]))
+  assert.doesNotMatch(JSON.stringify(wolf), /guard|check|heal|poison|偷藏/)
+  s.nights[1].pack = [2,1]
+  assert.equal(context(s, 3, 'transfer').private.nights.length, 1)
+})
+
+test('守卫空守清禁，女巫不可自救仍见刀、无解药时连空刀也不见', () => {
+  const s = game()
+  for (const self of SELF) {
+    s.config.self = self
+    const c = context(s, 5, 'medicine')
+    assert.equal(c.private.knife, 5)
+    assert.equal(c.turn.choices.some(a => a.action === '救'), self === '全程')
+    assert.ok(!c.turn.choices.some(a => a.action === '毒' && a.target === 5))
+  }
+  s.knife = undefined
+  assert.equal(context(s, 5, 'medicine').private.knife, '空刀')
+  s.heal = false
+  const blind = context(s, 5, 'medicine')
+  s.knife = 4
+  assert.deepEqual(context(s, 5, 'medicine'), blind)
+  assert.doesNotMatch(JSON.stringify(blind), /knife|空刀|guard|previousGuard/)
+  s.poison = false
+  assert.deepEqual(context(s, 5, 'medicine').turn.choices, [])
+  assert.ok(!context(s, 7, 'guard').turn.choices.some(c => c.target === 8))
+  s.guard = undefined
+  assert.ok(context(s, 7, 'guard').turn.choices.some(c => c.target === 8))
+})
+
+test('猎人只在本批刀死或放逐获得枪权，枪下目标与失权原因不外传', () => {
+  const s = game()
+  s.alive = s.alive.filter(i => i !== 6 && i !== 8)
+  for (const night of [{knife:6,poison:8}, {knife:6,poison:6}, {knife:6,guard:6,save:6}]) {
+    s.batch = { phase: 'dawn', deaths: dawn(ids(9), night) }
+    const c = context(s, 6, 'shot')
+    assert.equal(!!c.private.canShoot, night.poison === 8)
+    assert.equal(c.turn.choices.length, night.poison === 8 ? 1 + s.alive.length : 0)
+    assert.ok(!c.turn.choices.some(a => a.target === 8))
+    assert.doesNotMatch(JSON.stringify(c), /毒死|奶穿死|刀死/)
+    assert.deepEqual(context(s, 6, 'last').turn.choices, [])
+  }
+  s.batch = { phase: 'exile', deaths: [{ id: 6, cause: '放逐' }] }
+  assert.equal(context(s, 6, 'last').private.canShoot, true)
+  s.batch.shotResolved = true
+  assert.deepEqual(context(s, 6, 'shot').turn.choices, [])
+  s.history.push({ day: 2, title: '第 2 天 · 猎人', line: '6号开枪，8号出局。', gone: [8], shot: [6,8] })
+  assert.deepEqual(context(s, 1, 'speak').public.history.at(-1).shot, [6,8])
+})
+
+test('全历史明票重算，区分弃票、无权、警长权重、改票和弃转投', () => {
+  const s = game()
+  const ballot = (kind, answers) => {
+    const b = tally(kind, [1,2,3,4,5], answers, 3)
+    b.totals = { 1: 999 }
+    b.votes[0].secret = '偷藏'
+    s.history.push({ day: 1, title: '亮票', line: '已揭晓。', ballot: b })
+  }
+  ballot('elect', {3:{target:1},4:{},5:{target:2}})
+  ballot('vote', {1:{target:2},2:{target:1},3:{},4:{target:1},5:{target:2}})
+  ballot('revote', {3:{target:1},4:{},5:{target:2}})
+  const { ballots } = context(s, 5, 'speak').public
+  assert.deepEqual(ballots[0].excluded, [1,2])
+  assert.equal(ballots[0].votes[0].weight, 1)
+  assert.deepEqual(ballots[1].totals, {1:2,2:2})
+  assert.deepEqual(ballots[2].totals, {1:1.5,2:1})
+  assert.deepEqual(ballots[2].changes, [{id:3,target:1,weight:1.5},{id:4,target:0,weight:0}])
+  assert.doesNotMatch(JSON.stringify(ballots), /偷藏|999/)
+  assert.deepEqual(context(s, 1, 'revote').turn.choices, [])
+  s.day = 1
+  assert.deepEqual(context(s, 1, 'elect').turn.choices, [])
+})
+
+const fallback = {
+  plot: '过', knife: '弃票', guard: '空守', check: '不验', medicine: '不用药', last: '过',
+  shot: '放弃本枪', run: '不参选', campaign: '过', stay: '退水', elect: '弃票', transfer: '撕徽',
+  speak: '过', invite: '不邀约', focus: '过', vote: '弃票', pk: '过', revote: '弃票'
+}
+function forKind(kind) {
+  const s = game()
+  s.day = 1
+  s.batch = { phase: 'exile', deaths: [{id:6, cause:'放逐'}] }
+  s.alive = s.alive.filter(i => i !== 6)
+  s.badge = 6
+  const id = { plot:1, knife:1, guard:7, check:4, medicine:5, last:6, shot:6, campaign:1, stay:1,
+    transfer:6, pk:2 }[kind] || 8
+  const ctx = context(s, id, kind)
+  assert.deepEqual(ctx.turn.choices, choices(kind, id, s))
+  return ctx
+}
+
+for (const kind of Object.keys(ACTIONS)) {
+  test(kind + ' 同回合两次私下退回，第三次非法唯一兜底，主动首项立即有效', async () => {
+    const ctx = forKind(kind)
+    const { turn } = ctx
+    const pass = { action: fallback[kind] }
+    assert.deepEqual(turn.choices[0], pass)
+    assert.equal(turn.audience, ['plot','knife'].includes(kind) ? '仅狼队' : isSpeech(kind) ? '全场' : '仅裁判')
+    const { jsonSchema, userPrompt } = compilePrompts(ctx)
+    assert.equal(jsonSchema.additionalProperties, false)
+    assert.deepEqual(jsonSchema.required, ['choice','monologue','tags','voice_emotion'])
+    const variants = jsonSchema.properties.choice.anyOf
+    for (const v of variants) {
+      assert.equal(v.additionalProperties, false)
+      const [action] = v.properties.action.enum
+      if (v.properties.target) assert.deepEqual(v.properties.target.enum,
+        turn.choices.filter(c => c.action === action).map(c => c.target))
+      if (action === '发言') assert.deepEqual(v.required, ['action','text'])
+    }
+    assert.doesNotMatch(userPrompt, /偷藏/)
+    const locked = qualityGate(turn, { choice: pass })
+    assert.deepEqual(locked.choice, pass)
+    assert.ok(!locked.error && !locked.fallback && !locked.rewrite)
+    const prompts = []
+    const result = await decide(ctx, async (id, prompt) => {
+      assert.equal(id, turn.seat)
+      prompts.push(prompt)
+      return { data: [{}, { choice: { ...pass, target: 9 } }, { choice: [{action:'过'}] }][prompts.length - 1] }
+    })
+    assert.deepEqual(result, { choice: pass, fallback: true })
+    assert.equal(prompts.length, 3)
+    for (const i of [1,2]) {
+      assert.ok(prompts[i].userPrompt.startsWith(userPrompt))
+      assert.match(prompts[i].userPrompt, new RegExp('第' + i + '次提交非法'))
+      assert.deepEqual(prompts[i].jsonSchema, jsonSchema)
+    }
+  })
+}
+
+test('解析带围栏的正文和转义括号，不代猜、不截断、不代选多个动作', async () => {
+  const { turn } = forKind('medicine')
+  const raw = '日志\n~~~json\n{"choice":{"action":" 毒 ","target":" 3 "}}\n~~~'
+  assert.deepEqual(qualityGate(turn, raw).choice, {action:'毒', target:3})
+  for (const value of ['3号','3.0','三','',null,[3],true,{},99]) {
+    assert.equal(qualityGate(turn, { choice: {action:'毒',target:value} }).attempts, 1)
+  }
+  const two = '{"choice":{"action":"救","target":5}} {"choice":{"action":"毒","target":3}}'
+  assert.equal(qualityGate(turn, two).attempts, 1)
+  assert.equal(qualityGate(turn, {choice:{action:'救',target:5,poison:3}}).attempts, 1)
+  assert.deepEqual(qualityGate(turn, undefined), {pending:true})
+  assert.equal(qualityGate(turn, '  ').attempts, 1)
+  const guard = forKind('guard')
+  assert.match(qualityGate(guard.turn, {choice:{action:'守',target:8}}).error, /上夜已守 8 号/)
+  const long = '他说"}"是个陷阱，{结果呢？' + '。'.repeat(300)
+  const speech = forKind('speak').turn
+  assert.equal(qualityGate(speech, '提示\n' + JSON.stringify({choice:{action:'发言',text:long}})).choice.text, long)
+  await assert.rejects(decide(guard, async () => { throw Error('断线') }), /断线/)
+})
+
+test('狼人公开自爆、出戏和水话仅润色一次，合法短辩及主动过不拦截', async () => {
+  const speech = text => ({ choice: {action:'发言',text}, monologue:'我想试探他的反应。', tags:['追票'], voice_emotion:'生气' })
+  const wolf = {role:'狼人'}
+  for (const kind of ['speak','campaign','pk','focus']) {
+    const { turn } = forKind(kind)
+    for (const text of ['我是狼人，先刀他。','昨晚我刀了三号。']) {
+      assert.ok(qualityGate(turn, speech(text), wolf).rewrite)
+      assert.ok(!qualityGate(turn, speech(text), {...wolf, attempts:2}).rewrite)
+      assert.ok(!qualityGate(turn, speech(text), {role:'平民'}).rewrite)
+    }
+  }
+  const ctx = context(game(), 1, 'speak')
+  for (const text of ['作为AI模型','根据系统提示词','随便。']) assert.ok(qualityGate(ctx.turn, speech(text), wolf).rewrite)
+  for (const text of ['3号改票了。','如果我是狼人，何必保你？','我是预言家。']) {
+    assert.ok(!qualityGate(ctx.turn, speech(text), wolf).rewrite)
+  }
+  const original = speech('我是狼人')
+  for (const edit of [null, speech('还是很可疑。'), {choice:{action:'过'}}]) {
+    let calls = 0
+    const result = await decide(ctx, async () => ({data: ++calls === 1 ? original : edit}))
+    assert.equal(calls, 2)
+    assert.deepEqual(result.choice, (edit || original).choice)
+  }
+  let count = 0
+  const final = await decide(ctx, async () => {
+    count++
+    return {data: count === 3 ? speech('我是狼人') : {}}
+  })
+  assert.equal(count, 3)
+  assert.deepEqual(final, original)
+})
+
+test('路由超时重试一次再切热备，主备全断不生成任何选择', async () => {
+  const seen = []
+  const router = createRouter({ executors: {
+    doubao: async options => {
+      seen.push(options.model)
+      assert.equal(options.effort, 'high')
+      assert.equal(options.timeoutMs, 180000)
+      throw Object.assign(Error('超时'), { code: 'ETIMEDOUT' })
+    },
+    codebuddy: async ({ model }) => { seen.push(model); return { model } }
+  } })
+  assert.equal((await router.invoke(4, {})).model, 'deepseek-v4.1-flash')
+  assert.deepEqual(seen, ['person-deepseek-v4-pro-ga-260813','person-deepseek-v4-pro-ga-260813','deepseek-v4.1-flash'])
+  await assert.rejects(router.invoke(5, {}), e => e instanceof AggregateError && e.errors.length === 3)
+  await assert.rejects(router.invoke(13, {}), RangeError)
+})
+
+test('非 Codex 默认四路并发，保留任务顺序', async () => {
+  let active = 0, peak = 0
+  const results = await runBatch(ids(10).map(i => async () => {
+    peak = Math.max(++active, peak)
+    await wait(11 - i)
+    active--
+    return i
+  }))
+  assert.equal(peak, 4)
+  assert.deepEqual(results, ids(10))
+  await assert.rejects(runBatch([], 0), RangeError)
+})
+
+test('Codex 进程内排队，原子目录锁独占，外部持锁时热备且不碰原锁', async t => {
+  const lockDir = join(await temp(t), 'lock')
+  let active = 0, peak = 0
+  const router = createRouter({ lockDir, executors: {
+    codex: async () => {
+      peak = Math.max(++active, peak)
+      assert.equal(await readFile(join(lockDir, 'pid'), 'utf8'), String(process.pid))
+      await wait(10)
+      active--
+      return 1
+    },
+    agy: async () => 2
+  } })
+  assert.deepEqual(await runBatch(ids(5).map(() => () => router.invoke(1, {}))), [1,1,1,1,1])
+  assert.equal(peak, 1)
+  await assert.rejects(access(lockDir))
+  await mkdir(lockDir)
+  await writeFile(join(lockDir, 'pid'), '外层持有')
+  assert.equal(await router.invoke(1, { timeoutMs: 12 }), 2)
+  assert.equal(await readFile(join(lockDir, 'pid'), 'utf8'), '外层持有')
+  await rm(lockDir, { recursive: true })
+  await assert.rejects(withCodexLock(async () => { throw Error('执行失败') }, {lockDir}), /执行失败/)
+  await assert.rejects(access(lockDir))
+})
+
+test('四路适配器实际创建子进程，核对参数、长标准输入、账号隔离、限额冷却和清理', async t => {
+  const dir = await temp(t)
+  const cli = join(dir, 'cli.cjs')
+  const pool = join(dir, 'pool.py')
+  const lockDir = join(dir, 'lock')
+  const home = join(dir, 'slot')
+  await mkdir(home)
+  env(t, 'CODEX_LOCK_DIR', lockDir)
+  env(t, 'CODEX_POOL_SCRIPT', pool)
+  env(t, 'CODEX_POOL_PYTHON', 'python3')
+  for (const name of ['CODEX','AGY','CODEBUDDY','DOUBAO']) env(t, name + '_BIN', cli)
+  await writeFile(pool, `
+import sys,os,json
+assert os.path.exists(os.path.join(os.path.dirname(__file__),'lock','pid'))
+if sys.argv[1:] == ['select','--json']:
+    print(json.dumps(dict(selected=dict(label='A',codex_home=os.path.join(os.path.dirname(__file__),'slot')))))
+elif sys.argv[1:] == ['mark-limited','A','--json']:
+    open(os.path.join(os.path.dirname(__file__),'cooldown'),'w').close()
+else:
+    print("unrecognized arguments",file=sys.stderr)
+    sys.exit(2)
+`)
+  await writeFile(cli, `#!/usr/bin/env node
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+const get = key => args[args.indexOf(key) + 1]
+const input = fs.readFileSync(0,'utf8')
+const data = { args, input, home:process.env.CODEX_HOME, noUpdate:process.env.DOUBAO_CLI_NO_UPDATE_CHECK }
+const model = get('--model')
+if (args.includes('exec')) {
+  if (get('-m') === 'limit') { console.error('429 usage limit'); process.exit(1) }
+  if (get('-m') === 'limit-event') { console.log('{"type":"error","message":"usage limit"}'); process.exit(0) }
+  data.schema = JSON.parse(fs.readFileSync(get('--output-schema')))
+  fs.writeFileSync(get('-o'),JSON.stringify(data))
+  console.log('{"type":"finished"}')
+} else if (model === 'hang') setTimeout(() => {}, 10000)
+else if (model === 'agy') {
+  data.schema = JSON.parse(fs.readFileSync(get('--json-schema')))
+  console.log(JSON.stringify({result:JSON.stringify(data)}))
+} else if (model === 'codebuddy') console.log(JSON.stringify({structured_output:data,result:'忽略'}))
+else {
+  console.log('[cli-chat] 日志 {忽略}')
+  console.log('{"type":"事件"}')
+  console.log(JSON.stringify({result:JSON.stringify(data)}))
+}
+`, { mode: 0o700 })
+  const jsonSchema = {type:'object'}
+  const options = { systemPrompt:'系统', userPrompt:'本席', jsonSchema, timeoutMs:3000 }
+  const a = await agy({...options, model:'agy'})
+  assert.equal(a.provider, 'agy')
+  assert.deepEqual(a.data.args.slice(0,6), ['-p','系统\n\n本席','--model','agy','--effort','high'])
+  assert.deepEqual(a.data.schema, jsonSchema)
+  assert.ok(a.data.args.includes('3s'))
+  await assert.rejects(access(a.data.args[a.data.args.indexOf('--json-schema')+1]))
+  const long = '甲'.repeat(50000)
+  const large = await agy({...options, model:'agy', userPrompt:long})
+  assert.equal(large.data.input,'系统\n\n' + long)
+  assert.equal(large.data.args[1], '-')
+  const b = await codebuddy({...options, model:'codebuddy'})
+  assert.equal(b.data.input,'本席')
+  assert.deepEqual(b.data.args, ['-p','--model','codebuddy','--effort','high','--tools','','--max-turns','1',
+    '--no-session-persistence','--output-format','json','--json-schema',JSON.stringify(jsonSchema),'--system-prompt','系统'])
+  const d = await doubao({...options, model:'doubao'})
+  assert.equal(d.data.noUpdate, '1')
+  assert.ok(d.data.input.includes('系统\n\n本席') && d.data.input.includes(JSON.stringify(jsonSchema)))
+  assert.deepEqual(d.data.args.slice(-2),['-p','-'])
+  const c = await codex({...options, model:'codex'})
+  assert.equal(c.data.input,'系统\n\n本席')
+  assert.equal(c.data.home, await realpath(home))
+  assert.deepEqual(c.data.schema, jsonSchema)
+  const args = c.data.args
+  assert.deepEqual(args.slice(0,-5), ['exec','-m','codex','--effort','high','--ignore-user-config','--disable','multi_agent',
+    '--disable','multi_agent_v2','--strict-config','--no-subagents','--skip-git-repo-check','-s','read-only',
+    '--web-search','disabled','--output-schema'])
+  assert.deepEqual(args.slice(-2),['--json','-'])
+  await assert.rejects(access(args.at(-3)))
+  await assert.rejects(codex({...options, model:'limit'}), {code:'LIMIT'})
+  await access(join(dir, 'cooldown'))
+  await rm(join(dir, 'cooldown'))
+  await assert.rejects(codex({...options, model:'limit-event'}), {code:'LIMIT'})
+  await access(join(dir, 'cooldown'))
+  await assert.rejects(access(lockDir))
+  await assert.rejects(doubao({...options, model:'hang', timeoutMs:100}), {code:'ETIMEDOUT'})
+})
+
+test('分句保持数字原文，去除标记，14种标签只交模型，长段无碎尾', () => {
+  execFileSync('python3', ['-B', '-c', `
+from server.tts_daemon import clean, spoken, split_text, TAGS
+assert spoken('1号、12号、1.5票、1v1') == '一号、十二号、一点五票、一对一'
+assert clean('# **1号** 和 \`12号\`[Unknown]') == '1号 和 12号'
+for tag in TAGS:
+    assert split_text(tag+'你好。') == [(tag+'你好。','你好。')]
+for size in [25,30,40,50,70,85,120,201,240]:
+    parts=split_text('字'*size)
+    assert all(25<=len(c)<=40 for _,c in parts)
+    assert ''.join(c for _,c in parts)=='字'*size
+assert split_text('过。') == [('过。','过。')]
+a='1号先解释一下，昨天投票前为什么突然把怀疑对象从2号换成了12号？'
+b='今天我想让大家再对照一下发言顺序，尤其是警长手里的1.5票。'
+parts=split_text('[Sigh]**'+a+'**[Uhm]'+b)
+assert parts == [('[Sigh]'+spoken(a),a),('[Uhm]'+spoken(b),b)], parts
+`])
+})
+
+test('用已知采样验证情绪回退、静音裁切、拼接时钟、归一化和 PCM_16 实际读写', async t => {
+  const path = join(await temp(t), 'test.wav')
+  const python = process.env.WEREWOLF_TTS_PYTHON || process.env.TTS_PYTHON || '../tts-voice-test/.venv/bin/python'
+  execFileSync(python, ['-B','-c',`
+import sys,numpy as np,soundfile as sf
+from types import SimpleNamespace
+from server.tts_daemon import synthesize, RATE
+voices=[]
+class TestModel:
+    def generate(self, *, voice, text, **kwargs):
+        voices.append(voice)
+        if '_' in voice: raise ValueError('该组合不可用')
+        signal=np.pad(np.tile([.2,-.2],4410),(5000,6000))+.005
+        yield SimpleNamespace(audio=signal, sample_rate=RATE)
+def run(voice,emotion,pause=140):
+    return synthesize(TestModel(),text='测'*65,voice=voice,emotion=emotion,outputPath=sys.argv[1],pauseMs=pause)
+r=run('灵阅川','生气')
+assert voices==['灵阅川_生气','灵阅川','灵阅川'],voices
+x,sr=sf.read(sys.argv[1])
+assert sr==RATE and sf.info(sys.argv[1]).subtype=='PCM_16'
+length=8820+2*round(.060*RATE)
+gap=round(.14*RATE)
+assert len(x)==2*length+gap and not x[length:length+gap].any()
+assert abs(20*np.log10(abs(x).max())+1.5)<.01
+assert r['duration']==len(x)/RATE and [p[0] for p in r['cues']]==[0,(length+gap)/RATE]
+assert abs(r['genSec']/r['duration']-r['rtf'])<1e-10
+assert run('灵阅川','惊讶',0)['cues'][1][0]==length/RATE
+assert voices[-2:]==['灵阅川','灵阅川']
+run('无效音色','自造情绪')
+assert voices[-2:]==['灵决冥','灵决冥']
+`,path])
+})
+
+test('语音禁用、复用实例、服务异常和子进程不可用时返回字幕降级', async t => {
+  const fallback = {ok:false,fallback:true}
+  t.mock.method(console, 'warn', () => {})
+  env(t, 'WEREWOLF_TTS_DISABLED', '1')
+  assert.deepEqual(await synthesize({}), fallback)
+  env(t, 'WEREWOLF_TTS_DISABLED', '0')
+  env(t, 'WEREWOLF_TTS_URL', 'http://127.0.0.1:12345/')
+  const fetcher = t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/health')) return Response.json({ok:true, ready:true})
+    return new Response('', {status:503})
+  })
+  assert.equal((await health()).ready, true)
+  assert.deepEqual(await synthesize({text:'测试'}), fallback)
+  assert.equal(fetcher.mock.calls[1].arguments[0], 'http://127.0.0.1:12345/synthesize')
+  env(t, 'WEREWOLF_TTS_URL', null)
+  env(t, 'WEREWOLF_TTS_PYTHON', join(await temp(t), 'missing'))
+  assert.deepEqual(await health(), fallback)
+  await stop()
+})
+
+test('不占用端口，在进程内请求两个语音接口，检查预热状态、排队与单工作线程', async t => {
+  const dir = await temp(t)
+  const python = process.env.WEREWOLF_TTS_PYTHON || process.env.TTS_PYTHON || '../tts-voice-test/.venv/bin/python'
+  execFileSync(python, ['-B','-c',`
+import asyncio,json,os,sys,threading,time
+from types import SimpleNamespace
+import numpy as np
+from aiohttp.test_utils import make_mocked_request
+from aiohttp import web
+from server import tts_daemon as daemon
+threads=[]
+class Model:
+    def generate(self,**kw):
+        threads.append(threading.get_ident())
+        time.sleep(.03)
+        yield SimpleNamespace(sample_rate=44100,audio=np.tile([.1,-.1],4000))
+def load():
+    threads.append(threading.get_ident())
+    return Model(),'测试设备'
+daemon.load=load
+async def main():
+    assert os.environ['HF_HUB_OFFLINE']==os.environ['TRANSFORMERS_OFFLINE']=='1'
+    with daemon.ThreadPoolExecutor(max_workers=1) as worker:
+        app,warmup=daemon.create_app(worker)
+        app.freeze()
+        async def request(method,path,body=None):
+            req=make_mocked_request(method,path,headers={'Content-Type':'application/json'},app=app)
+            req._read_bytes=json.dumps(body).encode()
+            res=await app._handle(req)
+            assert res.status==200,res.text
+            return json.loads(res.text)
+        async def health():
+            return await request('GET','/health')
+        assert not (await health())['ready']
+        await warmup()
+        assert (await health())['ready']
+        pending=[asyncio.create_task(request('POST','/synthesize',dict(
+            text='第一句。',voice='灵阅川',outputPath=os.path.join(sys.argv[1],str(i)+'.wav')))) for i in range(3)]
+        await asyncio.sleep(0)
+        assert (await health())['queueLength']==3
+        for r in await asyncio.gather(*pending):
+            assert r['ok'] and r['cues']==[[0,'第一句。']]
+        assert (await health())['queueLength']==0
+        assert len(threads)==4 and len(set(threads))==1
+asyncio.run(main())
+`,dir])
+})
+
+test('两个独立 Node 进程轮流取得同一目录锁', async t => {
+  const dir = await temp(t)
+  const file = join(dir, 'order')
+  const run = promisify(execFile)
+  const child = id => run(process.execPath, ['--input-type=module', '-e', `
+    import { withCodexLock } from './server/cli/codex-adapter.js'
+    import { appendFile } from 'node:fs/promises'
+    import { setTimeout as wait } from 'node:timers/promises'
+    await withCodexLock(async () => {
+      await appendFile(process.env.ORDER, process.env.ID)
+      await wait(60)
+      await appendFile(process.env.ORDER, process.env.ID)
+    }, { timeoutMs: 3000 })
+  `], { env: { ...process.env, ID:id, ORDER:file, CODEX_LOCK_DIR: join(dir, 'lock') } })
+  await Promise.all([child('甲'),child('乙')])
+  assert.match(await readFile(file, 'utf8'), /^(甲甲乙乙|乙乙甲甲)$/)
+})
+
+test('同一回合恢复时不重置已退回次数，终局和错席不再发起请求', async () => {
+  const s = game()
+  const turn = { id: '决策-1', kind: 'vote', seat: 8, attempts: 2 }
+  assert.throws(() => buildSeatContext(s, 9, turn), /席位不符/)
+  let calls = 0
+  const result = await decide(buildSeatContext(s, 8, turn), async () => {
+    calls++
+    return { data: {choice:{action:'投', target:8}} }
+  })
+  assert.equal(calls, 1)
+  assert.deepEqual(result, {choice:{action:'弃票'},fallback:true})
+  s.alive = [4,5,8]
+  s.phase = 'end'
+  assert.equal(verdict(s.roles, s.alive, '屠边', 0), '好人胜')
+  assert.throws(() => compilePrompts(buildSeatContext(s, 8, turn)), /无行动资格/)
+})
+
+test('语音客户端并发调用只拉起一个实例，异常时钟回退，停止等待子进程退出', async t => {
+  const dir = await temp(t)
+  const exe = join(dir, 'python')
+  const log = join(dir, 'log')
+  await writeFile(exe, `#!/usr/bin/env node
+const fs=require('node:fs')
+const log=process.env.TTS_TEST_LOG
+fs.appendFileSync(log,'启动')
+process.on('SIGTERM',()=>{fs.appendFileSync(log,'关闭');process.exit()})
+console.log('{"ready":true}')
+setTimeout(()=>process.exit(1),10000)
+`, {mode:0o700})
+  env(t, 'WEREWOLF_TTS_DISABLED', '0')
+  env(t, 'WEREWOLF_TTS_URL', null)
+  env(t, 'WEREWOLF_TTS_PYTHON', exe)
+  env(t, 'TTS_TEST_LOG', log)
+  t.mock.method(console, 'warn', () => {})
+  t.mock.method(globalThis, 'fetch', async url => url.endsWith('/health') ?
+    Response.json({ok:true, ready:true}) :
+    Response.json({ok:true, cues:[[0,'第一句'],[0,'第二句']],duration:3,sampleRate:44100}))
+  try {
+    const [a,b] = await Promise.all([health(), health()])
+    assert.ok(a.ready && b.ready)
+    assert.deepEqual(await synthesize({text:'你好'}), {ok:false,fallback:true})
+  } finally { await stop() }
+  assert.equal(await readFile(log, 'utf8'), '启动关闭')
+})
