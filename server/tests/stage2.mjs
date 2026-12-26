@@ -1749,3 +1749,45 @@ test('赛后停局仍保留已判终局，空复盘可重试，补跑时互斥�
   assert.equal(response.json.postgameCount,5)
   assert.deepEqual((await api('memory')).json,{})
 })
+
+test('后端送语音引擎保留英文语气标签，公开帧、历史、密谋、心声与上下文彻底剥离', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'salt-lake-tags-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const spokenTTS = []
+  const seenPrompts = []
+  const ttsClient = {
+    async synthesize(payload) {
+      spokenTTS.push(payload)
+      const text = payload.segments ? payload.segments.map(s => s.text).join('') : payload.text
+      const clean = text.replace(/\[(?:Uhm|Confirmation-en|Sigh|Breathing)\]\s*/g, '')
+      return { ok: true, duration: 1.5, sampleRate: 44100, cues: [[0, clean || '过']] }
+    },
+    async cancel() { return { ok: true } },
+    async stop() {}
+  }
+  const normal = fake(c => {
+    if (c.kind === 'plot') return { action: '发言', text: '[Uhm] 今晚统一刀目标。' }
+    if (c.kind === 'speak') return { action: '发言', text: '[Confirmation-en] 大家别被带节奏，先看票型。' }
+  })
+  const directorFrames = []
+  const engine = new GameEngine({
+    config: { n: 5 }, seed, pace: quick(), voice: true, postgame: false, useMemory: false, ttsClient,
+    audioPath: (game, file) => join(dir, game + '-' + file),
+    onFrame(view, frame) { if (view === 'director') directorFrames.push(frame) },
+    invoke: async (id, req) => {
+      seenPrompts.push(req.userPrompt)
+      const res = await normal(id, req)
+      if (res?.data?.choice?.action === '发言') res.data.monologue = '[Sigh] 我先隐藏真实想法。'
+      return res
+    }
+  })
+  const end = await engine.run()
+  assert.equal(end.phase, 'end')
+  // 送给 Ming-3.0 语音服务的原文保留了语气控制标签
+  assert.ok(spokenTTS.some(p => p.segments?.some(s => s.text.includes('[Uhm]'))))
+  assert.ok(spokenTTS.some(p => typeof p.text === 'string' && p.text.includes('[Confirmation-en]')))
+  // 所有归档帧（含发言、历史、狼人密谋、心声）与后续模型上下文均零英文语音标签残留
+  const tagPattern = /\[(?:Uhm|Confirmation-en|Sigh|Breathing)\]/
+  assert.ok(!tagPattern.test(JSON.stringify(directorFrames)))
+  assert.ok(!tagPattern.test(seenPrompts.join('\n')))
+})

@@ -26,6 +26,11 @@ const VOICES = ['灵阅川','灵妙音','灵渊霆','灵妩月','灵惊鸿','灵
 export const JUDGE_VOICE='灵决冥'
 export const ids = n => Array.from({length:n}, (_,i) => i+1)
 export const numbers = list => list.map(i=>i+'号').join('、') || '无'
+const HAS_VOICE_TAG = /\[(?:Breathing|Cough|Sigh|Laughter|Uhm|Surprise-(?:ah|oh)|Dissatisfaction-hnn|Confirmation-en|Question-(?:ei|ah|en|oh|huh))\]/i
+const VOICE_TAG = /\[(?:Breathing|Cough|Sigh|Laughter|Uhm|Surprise-(?:ah|oh)|Dissatisfaction-hnn|Confirmation-en|Question-(?:ei|ah|en|oh|huh))\][ \t]*/gi
+export const stripVoiceTags = text => typeof text==='string' && HAS_VOICE_TAG.test(text)
+  ? text.replace(VOICE_TAG,'').replace(/[ \t]{2,}/g,' ').replace(/^[ \t]+|[ \t]+$/gm,'').trim()
+  : text
 
 export function preset(n=7) {
   const gods = {5:[0],6:[0,2],7:[0,1],8:[0,1,3],9:[0,1,2]}[n] || [0,1,2,3]
@@ -80,7 +85,7 @@ export function submit(turn,choice,attempts=0) {
   const exact = turn.choices.find(c=>c.action===choice?.action && c.target===choice?.target)
   const speech = exact?.action==='发言'
   const valid = exact && Object.keys(choice).length===(speech || exact.target ? 2:1) &&
-    (!speech || (typeof choice.text==='string' && choice.text.trim()))
+    (!speech || (typeof choice.text==='string' && stripVoiceTags(choice.text).trim()))
   if (valid) return {choice}
   if (attempts>=2) return {choice:turn.choices[0],fallback:true}
   const reason = speech?'发言不能为空':turn.reason || '动作或目标不合法，请按下列选项只提交一次选择'
@@ -194,16 +199,40 @@ export function project(frame,god=false,privateSeat=false) {
     } else fields.push('title','line')
   }
   for (const key of fields) if (key in frame) pub[key]=frame[key]
-  if (seat) return privateSeat?{...pub,seat}:pub
+  if (typeof pub.line==='string') pub.line=stripVoiceTags(pub.line)
+  if (Array.isArray(pub.history)) pub.history=pub.history.map(h=>{
+    if (typeof h?.line!=='string') return h
+    const clean=stripVoiceTags(h.line)
+    return clean===h.line?h:{...h,line:clean}
+  })
+  if (Array.isArray(pub.postgame)) pub.postgame=pub.postgame.map(item=>({
+    ...item,
+    speech:stripVoiceTags(item.speech),
+    lessons:Array.isArray(item.lessons)?item.lessons.map(stripVoiceTags):item.lessons
+  }))
+  const cleanThoughts=list=>Array.isArray(list)?list.map(t=>typeof t?.quote==='string'
+    ? {...t,quote:stripVoiceTags(t.quote)} : t):list
+  if (seat) {
+    if (!privateSeat) return pub
+    return {...pub,seat:{
+      ...seat,
+      brief:Array.isArray(seat.brief)?seat.brief.map(stripVoiceTags):seat.brief,
+      records:Array.isArray(seat.records)?seat.records.map(stripVoiceTags):seat.records
+    }}
+  }
   if (!god || !observer || frame.human || privateSeat) return pub
   if (phase==='waiting' || phase==='run' || phase==='stay') {
     const {identities,thoughts,potions}=observer
-    return {...pub,identities,thoughts,potions}
+    return {...pub,identities,thoughts:cleanThoughts(thoughts),potions}
   }
   const id=actor(frame,observer)
   const {role,dialogue,audio,cues,postgame,...details}=observer
+  if (typeof details.quote==='string') details.quote=stripVoiceTags(details.quote)
+  if (typeof details.detail==='string') details.detail=stripVoiceTags(details.detail)
+  if (typeof details.line==='string') details.line=stripVoiceTags(details.line)
+  if (details.thoughts) details.thoughts=cleanThoughts(details.thoughts)
   if (phase==='night' && observer.fx && audio && cues?.length) Object.assign(details,{audio,cues})
-  if (phase==='night' && observer.fx==='plot' && dialogue) details.dialogue=dialogue
+  if (phase==='night' && observer.fx==='plot' && dialogue) details.dialogue=dialogue.map(d=>({...d,text:stripVoiceTags(d.text)}))
   const reflectionRole=id ? observer.identities?.[id] ?? role ?? null : null
   return {...pub,...details,observer:{role:reflectionRole},reflectionRole,reflectionSeat:reflectionRole?id:null}
 }

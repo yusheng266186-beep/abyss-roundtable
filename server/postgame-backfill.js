@@ -1,3 +1,4 @@
+import { stripVoiceTags } from '../web/js/protocol.js'
 import { invoke as invokeCLI, runBatch } from './cli/router.js'
 import { parsePayload } from './json.js'
 import { createModelMemory } from './model-memory.js'
@@ -30,7 +31,9 @@ export async function collectPostgame(frame, decisions, options) {
       const review = readReview(reply?.data)
       if (!review) return
       const { speech, lessons, emotion } = review
-      const entry = { id, model, role: frame.roles[id], speech, lessons }
+      const cleanSpeech = stripVoiceTags(speech) || speech
+      const cleanLessons = [...new Set(lessons.map(stripVoiceTags).filter(Boolean))]
+      const entry = { id, model, role: frame.roles[id], speech: cleanSpeech, lessons: cleanLessons.length ? cleanLessons : lessons }
       if (voice) {
         recording = recording.then(() => {
           if (!signal?.aborted) return recordAudio(entry, { text: speech, voice: timbre, emotion }, frame.game, 'p-' + id + '.wav', options)

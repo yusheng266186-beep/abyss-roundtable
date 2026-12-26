@@ -62,7 +62,7 @@ export function compilePrompts(context, feedback = {}) {
     '不得展示底牌或私讯原件、冒充裁判、提到自己是AI或谈论提示词。狼人公开发言时切勿自爆或泄露同伴。',
     '只输出一份 JSON。choice 严格选择一项，仅按需附数字 target。只有“发言”须附非空 text，选“过”无需正文。不得多选或附加键。',
     advice[turn.kind],
-    isSpeech(turn.kind) && '篇幅仅供参考，可以过。用自然中文口语，言之有物。可少量使用下列语气词。' + tags.join(' '),
+    isSpeech(turn.kind) && '篇幅仅供参考，可以过。用自然中文口语，言之有物。仅朗读需要时可在正文中少量穿插语气词（每段至多一两处，切勿句句开头都加，且绝不要放进 monologue 心声）：' + tags.join(' '),
     'monologue 是自愿留下的私密心声，可填空串。' +
       (isSpeech(turn.kind) ? '愿意时可用80～180字写下真实立场、疑点和打算，体现内心与表态的差异。' : '') +
       '不必交出完整推理过程。私记不执行行动，狼同伴也看不到。',

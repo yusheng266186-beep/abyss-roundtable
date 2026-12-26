@@ -1,6 +1,6 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { ACTIONS, GODS, JUDGE_VOICE, MODELS, SELF, around, choices, dawn, describeBallot, hasLastWords, ids, isSpeech,
-  knifeResult, label, mutual, numbers, preset, project, tally, totals, validate, verdict } from '../web/js/protocol.js'
+  knifeResult, label, mutual, numbers, preset, project, stripVoiceTags, tally, totals, validate, verdict } from '../web/js/protocol.js'
 import { invoke, runBatch } from './cli/router.js'
 import { buildSeatContext } from './memory-barrier.js'
 import { decide } from './quality-gate.js'
@@ -199,12 +199,14 @@ export class GameEngine {
 
   record(id, kind, choice, note) {
     const s = this.s
-    s.decisions.push({ id, day: s.day, kind, choice })
-    this.remember(id, ACTIONS[kind][0] + ' · ' + label(choice))
-    if (note?.trim()) {
+    const cleanChoice = choice.action === '发言' ? { ...choice, text: stripVoiceTags(choice.text) || choice.text.trim() } : choice
+    const cleanNote = stripVoiceTags(note)
+    s.decisions.push({ id, day: s.day, kind, choice: cleanChoice })
+    this.remember(id, ACTIONS[kind][0] + ' · ' + label(cleanChoice))
+    if (cleanNote) {
       const notes = s.private_monologue[id] ??= []
-      notes.push({ day: s.day, kind, text: note })
-      this.remember(id, '私记 · ' + note)
+      notes.push({ day: s.day, kind, text: cleanNote })
+      this.remember(id, '私记 · ' + cleanNote)
     }
     // 单席能力锁定即生效，私屏撤去回合时同时交付本席最新权益和查验。
     if (kind === 'guard') s.guard = choice.target
@@ -281,8 +283,9 @@ export class GameEngine {
     const file = (hidden ? 'd-' : '') + (channel.seq + 1) + '-' + speaker + '.wav'
     const pass = line => line === '过' ? '过。' : line
     const seat = (id, text, emotion = '中性') => ({ text: pass(text), voice: this.config.seats[id - 1].voice, emotion })
-    const content = target.dialogue ? { segments: target.dialogue.map(({ id, text }) => seat(id, text, options.emotions[id])) }
-      : speaker ? seat(speaker, frame.line, options.emotion) : { text: narration(frame), voice: JUDGE_VOICE, emotion: '中性' }
+    const dialogue = options.rawDialogue || target.dialogue
+    const content = dialogue ? { segments: dialogue.map(({ id, text }) => seat(id, text, options.emotions[id])) }
+      : speaker ? seat(speaker, options.rawText || frame.line, options.emotion) : { text: narration(frame), voice: JUDGE_VOICE, emotion: '中性' }
     return recordAudio(target, content, this.game, file, this)
   }
 
@@ -347,7 +350,8 @@ export class GameEngine {
       })
       // 润色只替换已锁定答卷的正文，接管记录与最终原话保持一致。
       if (results[id].choice.action === '发言') {
-        this.records[id][index] = '第 ' + s.day + ' 轮 · ' + ACTIONS[kind][0] + ' · ' + results[id].choice.text
+        const cleanText = stripVoiceTags(results[id].choice.text) || results[id].choice.text.trim()
+        this.records[id][index] = '第 ' + s.day + ' 轮 · ' + ACTIONS[kind][0] + ' · ' + cleanText
       }
     })
     const [, input] = await Promise.all([runBatch(tasks, 4, this.signal), pending])
@@ -362,21 +366,23 @@ export class GameEngine {
     for (const [index, id] of actors.entries()) {
       const { results } = await this.ask(kind, [id], preparing)
       const { choice, monologue, tags, voice_emotion } = results[id]
-      const line = label(choice)
+      const rawText = choice.action === '发言' ? choice.text : null
+      const line = rawText ? (stripVoiceTags(rawText) || label(choice)) : label(choice)
+      const cleanMonologue = stripVoiceTags(monologue)
       const extra = { speaker: id, links: lightLinks(line, id, this.s.alive) }
       if (kind === 'focus') extra.pair = actors
       const observer = {}
       if (choice.action === '发言') {
-        if (monologue) {
-          this.thoughts.push({ id, day: this.s.day, kind, quote: monologue })
-          observer.quote = monologue
+        if (cleanMonologue) {
+          this.thoughts.push({ id, day: this.s.day, kind, quote: cleanMonologue })
+          observer.quote = cleanMonologue
         }
         if (tags?.length) observer.tags = tags
       }
       this.publish(ACTIONS[kind][0], line, { speaker: id, links: extra.links })
       const next = actors[index + 1]
       preparing = await this.show(this.frame(kind, this.title(kind), line, extra, observer),
-        { emotion: voice_emotion, nextAI: next && next !== this.hub.human })
+        { emotion: voice_emotion, rawText, nextAI: next && next !== this.hub.human })
     }
   }
 
@@ -498,8 +504,11 @@ export class GameEngine {
     s.nights.push(record)
     for (s.round = 1; s.round <= 2; s.round++) {
       const { answers, results } = await this.ask('plot', pack)
-      record.plots.push(answers)
-      const dialogue = pack.map(id => ({ id, text: label(answers[id]) }))
+      const rawDialogue = pack.map(id => ({ id, text: label(answers[id]) }))
+      const cleanAnswers = Object.fromEntries(pack.map(id => [id, answers[id].action === '发言'
+        ? { ...answers[id], text: stripVoiceTags(answers[id].text) || answers[id].text.trim() } : answers[id]]))
+      record.plots.push(cleanAnswers)
+      const dialogue = pack.map(id => ({ id, text: label(cleanAnswers[id]) }))
       const lines = dialogue.map(({ id, text }) => id + '号 · ' + text)
       const summary = '密谋第' + s.round + '轮 · ' + lines.join('　')
       this.packBrief.push(summary)
@@ -507,7 +516,7 @@ export class GameEngine {
       await this.show(this.nightFrame({ fx: 'plot', pack, pair: pack, dialogue, speaker: pack[0],
         title: this.prefix + ' · 密谋之' + (s.round === 1 ? '一' : '二'),
         line: pack.length > 1 ? '狼队密谋。' : '孤狼密谋。', quote: dialogue[0].text, detail: lines.slice(1).join('　') }),
-        { emotions: Object.fromEntries(pack.map(id => [id, results[id].voice_emotion])) })
+        { emotions: Object.fromEntries(pack.map(id => [id, results[id].voice_emotion])), rawDialogue })
     }
     const { answers } = await this.ask('knife', pack)
     record.knives = answers

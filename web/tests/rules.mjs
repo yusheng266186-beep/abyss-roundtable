@@ -13,7 +13,7 @@ import {minimum,beat,cadence,feedback,judgeClip,extractStance,thoughtTags} from 
 import {reflections,animateSpirit,cinematicLayers} from '../js/salt-lake-gl.js'
 import {paintLake} from '../js/lake-fx.js'
 import {soundStage,seatPan,flipTime} from '../js/sfx.js'
-import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,ACTIONS} from '../js/protocol.js'
+import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,stripVoiceTags,ACTIONS} from '../js/protocol.js'
 import {locks} from '../js/controls.js'
 import {Director,scenes,examples,highlight,startCustom} from '../../tests/fixtures/mock-director.js'
 
@@ -1376,4 +1376,34 @@ test('整批结清才按严格人数优势裁决，活猎人或持毒活女巫�
   assert.equal(check([1,2,3,4,7,8]),null)
   assert.equal(check([1,2,4,7]),null)
   assert.equal(check([1,2,5],false,2),'和局')
+})
+
+test('语音控制标签只留给朗读引擎，投影与展示界面彻底剥离十四种英文标签且不破坏中文方括号',()=>{
+  const allTags=['[Breathing]','[Cough]','[Sigh]','[Laughter]','[Uhm]','[Surprise-ah]','[Surprise-oh]',
+    '[Dissatisfaction-hnn]','[Confirmation-en]','[Question-ei]','[Question-ah]','[Question-en]','[Question-oh]','[Question-huh]']
+  assert.equal(stripVoiceTags(allTags.join(' ')+' [第1轮] 正常中文，[uhm] 不漏字。'),'[第1轮] 正常中文，不漏字。')
+  assert.equal(submit({choices:[{action:'过'},{action:'发言'}]},{action:'发言',text:'[Uhm] [Sigh]'}).error,'发言不能为空')
+  const base=highlight(18).frame
+  const raw={...base,line:'[Confirmation-en] 8号先别慌，[Sigh] 我们看票型。',
+    history:[...base.history,{day:1,title:'第 1 天 · 发言',speaker:4,line:'[Uhm] 我怀疑7号。'}],
+    observer:{...base.observer,quote:'[Question-ei] 我得藏好身份。',detail:'4号 · [Uhm] 刀8　5号 · [Confirmation-en] 同意',
+      thoughts:[{id:4,day:1,kind:'speak',quote:'[Breathing] 别露出破绽。'}]}}
+  const view=project(raw,true)
+  assert.equal(view.line,'8号先别慌，我们看票型。')
+  assert.equal(view.history.at(-1).line,'我怀疑7号。')
+  assert.equal(view.quote,'我得藏好身份。')
+  assert.equal(view.detail,'4号 · 刀8　5号 · 同意')
+  assert.equal(view.thoughts[0].quote,'别露出破绽。')
+  assert.ok(raw.line.includes('[Confirmation-en]'))
+  const plot={...highlight(0).frame,observer:{...highlight(0).frame.observer,fx:'plot',
+    dialogue:[{id:3,text:'[Uhm] 今晚刀8号。'},{id:7,text:'[Confirmation-en] 同意刀8。'}]}}
+  assert.deepEqual(project(plot,true).dialogue,[{id:3,text:'今晚刀8号。'},{id:7,text:'同意刀8。'}])
+  const own=project({...base,human:2,seat:{id:2,role:'平民',rights:'在场',
+    brief:['[Uhm] 同伴密谋'],records:['第 1 轮 · 发言 · [Sigh] 我是好人']}},true,true)
+  assert.deepEqual(own.seat.brief,['同伴密谋'])
+  assert.deepEqual(own.seat.records,['第 1 轮 · 发言 · 我是好人'])
+  const end=project({...highlight(24).frame,postgame:[{id:1,model:'智谱 GLM-5.4',role:'平民',
+    speech:'[Sigh] 这局我判断错了。',lessons:['[Uhm] 投票前先看证据']}]},true)
+  assert.equal(end.postgame[0].speech,'这局我判断错了。')
+  assert.deepEqual(end.postgame[0].lessons,['投票前先看证据'])
 })

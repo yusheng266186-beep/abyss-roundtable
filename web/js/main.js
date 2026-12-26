@@ -144,7 +144,7 @@ function buildPrompt() {
   const {phase,speaker,config,audio}=view
   const seal=phase==='night'?'仅导演':{last:'遗言',pk:'平票',focus:'对质',campaign:'竞选'}[phase] || (speaker?'公开':'公告')
   const who=view.dialogue?'狼队密谋':speaker?speaker+'号 · '+modelShort(config.seats[speaker-1].model):''
-  const claims=speaker?extractStance(frame.line,view):[]
+  const claims=speaker?extractStance(view.line,view):[]
   const marks=claims.length?'<span class="claims">口述'+claims.map(c=>'<em>'+safe(c)+'</em>').join('')+'</span>':''
   const replay=audio?'重听发言':'重播本幕'
   surface.classList.add('prompter')

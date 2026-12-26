@@ -1,4 +1,4 @@
-import { submit } from '../web/js/protocol.js'
+import { stripVoiceTags, submit } from '../web/js/protocol.js'
 import { parsePayload } from './json.js'
 import { compilePrompts, emotions } from './prompts.js'
 
@@ -10,7 +10,7 @@ function explain(turn, choice) {
   if (options[0].target && !options.some(c => c.target === choice.target)) {
     return '所选座号不在本次动作的合法目标中。' + (turn.reason || '')
   }
-  if (choice.action === '发言' && (typeof choice.text !== 'string' || !choice.text)) return '发言正文不能为空。'
+  if (choice.action === '发言' && (typeof choice.text !== 'string' || !stripVoiceTags(choice.text).trim())) return '发言正文不能为空。'
   return '选择包含多余字段或多个目标，请只交动作和该动作必需的字段。'
 }
 
