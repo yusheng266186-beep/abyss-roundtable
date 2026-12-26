@@ -764,7 +764,7 @@ test('直播同局快照在原声收尾后展示，不向裁判补发步进',asy
   assert.equal(app.current(),next)
 })
 
-test('三字体视觉均衡契约：发言与按钮用宋体，心声与密谋用楷体，标题与数字用无衬线，禁用粗描边、重字重与套框',async()=>{
+test('三字体视觉均衡契约：主标题与操作按钮用宋体，发言正文与数字用无衬线，心声与密谋用楷体，禁用粗描边、重字重与套框',async()=>{
   const css=await readFile(new URL('../../web/salt-lake.css',import.meta.url),'utf8')
   for (const font of ['sans','display']) assert.match(css,new RegExp('--'+font+':[^;]*sans-serif;'))
   assert.match(css,/--song:[^;]*Songti SC[^;]*serif;/)
@@ -775,19 +775,27 @@ test('三字体视觉均衡契约：发言与按钮用宋体，心声与密谋�
     assert.doesNotMatch(shadow.replace(/rgba?\([^)]+\)/g,''),/,/,'文字只保留一层微影')
   assert.match(css,/\.corners\s*\{\s*display:\s*none/)
   const rule=selector=>css.split('\n'+selector+' {')[1]?.split('}')[0]
-  for (const selector of ['.transcript','.lines button','.review-grid p'])
+  for (const selector of ['h1','#surface h2','.sheet-title h2,.scroll-title h2,#human h2','.declaration h2',
+    '#bar','#bar [data-do=fold],#unfold','#surface header button,#below.fold button','#report button','.quick-nav',
+    '.close','.tabs button','[data-round]','#rounds button','.legend','.tools button','.segments button','.row .submit',
+    '.secondary,.targets button,.invitation button,.recording button','#idle button','#postgame button'])
     assert.match(rule(selector),/font:\s*400 [^;]*var\(--song\)/,selector)
-  for (const selector of ['#surface p','.entry p']) {
+  assert.match(rule('h1'),/\.78rem\/1\.09 var\(--song\);letter-spacing:\.07em/)
+  for (const selector of ['#idle header strong','button','#unlock']) {
     assert.match(rule(selector),/font-family:\s*var\(--song\)/,selector)
     assert.match(rule(selector),/font-weight:\s*400\b/,selector)
   }
-  assert.match(rule('#surface'),/font-family:\s*var\(--song\)/,'单句测宽与正文同字体')
+  for (const selector of ['.join','.choices button','.rounds button,.quick-nav .toggle,.quick-nav [data-do=jumpEnd],#dock .transport .toggle'])
+    assert.match(rule(selector),/font-family:\s*var\(--song\)/,selector)
+  for (const selector of ['body','.transcript','.lines button','.review-grid p'])
+    assert.match(rule(selector),/font:\s*400 [^;]*var\(--sans\)/,selector)
+  for (const selector of ['#surface','#surface p','.entry p,.secret p'])
+    assert.doesNotMatch(rule(selector)??'',/font(?:-family)?:/,selector+' 应继承无衬线体')
+  assert.match(rule('.entry p,.secret p'),/font-size:\.265rem/)
   assert.match(rule('#surface p'),/transform:\s*scaleX\(var\(--fit\)\)/)
   for (const selector of ['#below.fold .mind','.wolf-lines','.private-note','#below small','.declaration small'])
     assert.match(rule(selector),/font:\s*400 [^;]*var\(--kai\)/,selector)
-  for (const selector of ['#bar','#surface header button,#below.fold button','#report button','.quick-nav','.row .submit','#postgame button'])
-    assert.match(rule(selector),/var\(--song\)/,selector)
-  for (const selector of ['h1','#chapter','.seat','.seat .plate','.speech-roll .speaker','.seat .vote-tally','#parts.meter','.metrics strong'])
+  for (const selector of ['#chapter','.seat','.seat .plate','#cast-list button','.speech-roll .speaker','.seat .vote-tally','#parts.meter','.metrics strong'])
     assert.match(rule(selector),/font:\s*[45]00 [^;]*var\(--(?:sans|display)\)/,selector)
   assert.match(rule('.seat-ref'),/font:\s*500 \.96em var\(--sans\)/)
   const tabular=new Set([...css.matchAll(/([^{}]+)\{[^{}]*font-variant-numeric:\s*tabular-nums/g)]
@@ -811,8 +819,8 @@ test('全文和心声共用四边羽化柔雾，保留三档字号与常驻触�
     if (selectors.split(',').some(s=>bare.some(name=>s.trim().endsWith(name))))
       assert.doesNotMatch(body,/\b(?:border(?:-width)?|box-shadow|background(?:-color)?)\s*:/,selectors)
   }
-  for (const [size,type,leading] of [['normal','.345','.49'],['large','.39','.56'],['board','.45','.64']])
-    assert.ok(css.includes('[data-speech-scale='+size+'] {--type:'+type+'rem;--leading:'+leading+'rem'),size)
+  for (const [size,type,leading,zoom] of [['normal','.33','.46',1],['large','.375','.53',1.06],['board','.43','.61',1.14]])
+    assert.ok(css.includes('[data-speech-scale='+size+'] {--type:'+type+'rem;--leading:'+leading+'rem;--zoom:'+zoom+'}'),size)
   assert.match(css,/\.wolf-lines>div \{[^}]*border:none/)
   assert.match(css,/\.wolf-lines>div:before \{[^}]*height:1px;[^}]*linear-gradient/)
   assert.match(css,/#bar \{[^}]*opacity:1/)
