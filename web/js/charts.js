@@ -14,12 +14,9 @@ export function factionRings(view) {
   const {n,gods}=view.config,live=view.alive.length,quiet=view.quiet || 0
   const dial=`<svg class="dial-life" viewBox="-52 -52 104 104" aria-label="存活 ${live}/${n}">
     ${circle(47,'pathLength="120" stroke-dasharray="1 2"')}${circle(39)}${arc(39,live/n)}${arc(33,live/n)}
-    <text y="-4">存活</text><text y="20">${live}/${n}</text></svg>`
-  const warning=`<div class="quiet q${quiet}">${icon('空轮')}空轮 ${quiet}/2
-    <svg viewBox="0 0 112 10" aria-hidden="true">${[0,1].map(i=>
-      `<path d="M${i*58} 5h54" stroke="${i<quiet?'currentColor':'#68828c66'}" stroke-width="9" stroke-dasharray="5 2"/>`).join('')}</svg></div>`
-  const order=`<div class="sequence"><small>第 ${view.day} 轮 · ${view.order.length?(view.direction===1?'顺行':'逆行'):'轮序待公布'}</small>
-    <div>${view.order.map(id=>`<span>${id}</span>`).join('') || (view.badge?icon('警徽')+view.badge+' 号持徽':'—')}</div></div>`
+    <text y="-4">存活</text><text y="18">${live}/${n}</text></svg>`
+  const warning=`<div class="quiet q${quiet}">${icon('空轮')}空轮 ${quiet}/2</div>`
+  const order=`<div class="sequence">第 ${view.day} 轮</div>`
   // 本人的余药只由私屏密录呈现。终局翻牌不等同于导演权限。
   let energy=''
   if (view.identities) {
@@ -27,9 +24,7 @@ export function factionRings(view) {
     energy='<div class="factions">'+['狼','神','民'].map((name,i)=>{
       const count=view.alive.filter(id=>group(view.identities[id])===name).length
       const total=Object.values(view.identities).filter(r=>group(r)===name).length
-      return `<svg viewBox="-35 -36 70 74" style="color:${['#ff907c','#f6d398','#93deda'][i]}">
-        <path d="M-24 12A27 27 0 1 1 24 12"/><path d="M-24 12A27 27 0 1 1 24 12" pathLength="100"
-        stroke-dasharray="${100*count/total} 100"/><text y="0">${name}</text><text y="23">${count}/${total}</text></svg>`
+      return `<span>${name} <b>${count}</b>/${total}</span>`
     }).join('')+'</div>'
     if (view.potions && gods.includes('女巫')) energy+='<div class="vials">'+bottles(view.potions)+'</div>'
   }
@@ -46,6 +41,8 @@ export function mentions(list) {
   return [...unique.values()]
 }
 const flowNames={elect:'竞选',vote:'放逐',revote:'复票',support:'支持',doubt:'质疑',shot:'枪决'}
+const filters=[['vote','票选','放逐与竞选'],['heavy','×1.5','警长加权'],['changed','改投','复票改投'],
+  ['support','支持','发言支持'],['doubt','质疑','发言质疑'],['shot','枪决','开枪']]
 function edge(points,{from,to,type,heavy,changed},offset) {
   const a=points[from],b=points[to]
   if (!a || !b || from===to) return ''
@@ -54,6 +51,9 @@ function edge(points,{from,to,type,heavy,changed},offset) {
   const bend=type==='shot'?0:Math.min(76,len*.15)+offset*34
   const pull=type==='shot'?1:.58
   const c={x:(a.x+b.x)*pull/2-dy/len*bend,y:(a.y+b.y)*pull/2+dx/len*bend}
+  const limit=Math.max(1,Math.hypot(c.x,c.y)/172)
+  c.x/=limit
+  c.y/=limit
   const angle=p=>Math.atan2(c.y-p.y,c.x-p.x)
   const tip=(p,r)=>[round(p.x+Math.cos(angle(p))*r),round(p.y+Math.sin(angle(p))*r)]
   const path=`M${tip(a,29)}Q${round(c.x)},${round(c.y)} ${tip(b,40)}`
@@ -62,7 +62,10 @@ function edge(points,{from,to,type,heavy,changed},offset) {
     <title>${title}</title><path d="${path}"/>${changed || type==='shot'?`<path d="${path}"/>`:''}
     <path class="arrow" transform="translate(${tip(b,29)}) rotate(${round(angle(b)*180/Math.PI)})" d="M0 0 15 6 12 0 15 -6Z"/></g>`
 }
-const modelShort=name=>name.split(' ').at(-1).slice(0,8)
+export function modelShort(name) {
+  const short=name.trim().split(/\s+/).at(-1)
+  return Array.from(short).slice(0,/\p{Script=Han}/u.test(short)?5:8).join('')
+}
 export function constellationGraph(view,day) {
   const {history,config}=view,goal=validate(config).goal
   const days=[...new Set(history.filter(h=>h.shot || h.ballot || h.links?.length).map(h=>h.day))]
@@ -72,12 +75,18 @@ export function constellationGraph(view,day) {
     const t=i*Math.PI*2/config.n
     const x=round(Math.sin(t)*216),y=round(-Math.cos(t)*216)
     points[id]={x,y}
+    // 顶底居中，左右沿径向向外排字，姓名始终在连线与身份印之外。
+    const side=Math.abs(x)>100
+    const anchor=side?(x>0?'start':'end'):'middle'
+    const mx=side?Math.sign(x)*50:0,my=side?8:y<0?-44:59
+    const name=modelShort(model)
     const role=face(view,id),alive=view.alive.includes(id),badge=view.badge===id,human=view.human===id
     const label=[id+' 号',model,role,alive?'在场':'出局',badge?'警长':'',human?'真人':''].filter(Boolean).join(' · ')
     return `<g class="star-seat${alive?'':' departed'}" data-profile="${id}" role="button" tabindex="0"
       aria-label="${safe(label)}" transform="translate(${x} ${y})" style="color:${hues[role] || '#afdfe3'}">
       <title>${safe(label)} · 打开档案</title>${circle(33,'class="hit"')}${circle(26,'class="rim"')}${circle(21,'class="seal-in"')}
-      <text y="10">${id}</text><text y="${y<-65?-40:54}" class="model">${safe(modelShort(model))}</text>
+      <text y="10">${id}</text><text x="${mx}" y="${my}" text-anchor="${anchor}" class="model"
+        ${name.length>7?'textLength="110" lengthAdjust="spacingAndGlyphs"':''}>${safe(name)}</text>
       ${badge?glyph('冠',-29,human?19:-18,25):''}${human?glyph('真人',-30,-18,22):''}
       ${role?`<g transform="translate(27 -17)">${circle(14)}${glyph(role,0,0,21)}</g>`:''}</g>`
   }).join('')
@@ -96,10 +105,10 @@ export function constellationGraph(view,day) {
     Array.from({length:72},(_,i)=>`<path transform="rotate(${i*5})" d="M0 -260v${i%6?5:15}${i%6?'':'M0 -201V-64'}"/>`).join('')
   const selector=roundMenu(days,day)
   return `<section class="star-map"><header>${icon('星盘')}关系星盘 <small>点席号看档案 · 点图例筛选</small>${selector}</header>
-    <svg class="constellation" viewBox="-292 -280 584 566" aria-label="第 ${day} 轮关系星盘">
+    <svg class="constellation" viewBox="-388 -284 776 572" aria-label="第 ${day} 轮关系星盘">
       <g class="orbit">${dial}</g><g class="axis">${glyph(goal,0,-14,38)}<text y="30">${goal}</text></g>${links}${nodes}</svg>
-    <div class="legend">${[['vote','放逐 / 竞选'],['heavy','警长 ×1.5'],['changed','复票改投'],['support','发言支持'],['doubt','发言质疑'],['shot','枪决']].map(([key,name])=>
-      `<button class="${key}" data-filter="${key}" aria-pressed="false">${name}</button>`).join('')}</div></section>`
+    <div class="legend">${filters.map(([key,name,title])=>
+      `<button class="${key}" data-filter="${key}" title="${title}" aria-pressed="false">${name}</button>`).join('')}</div></section>`
 }
 
 export function voteBars(b,view) {
@@ -164,6 +173,118 @@ export function seatRadar(view,id) {
     <div class="directions">${arrows(incoming,true)}${arrows(outgoing,false)}</div>
     <div class="chips"><span class="support">${icon('支持')}支持 · ${numbers(mentionsBy('gold'))}</span>
       <span class="doubt">${icon('质疑')}质疑 · ${numbers(mentionsBy('red'))}</span></div></section>`
+}
+
+const revealed=view=>view.phase==='end' && view.result && view.roles
+const causeMarks={刀死:'狼人',毒死:'毒药',奶穿死:'奶穿',放逐:'放逐',枪决:'枪决',幸存:'选中',出局:'离场'}
+const camp=role=>role==='狼人'?'wolf':role==='平民'?'folk':'god'
+function seal(view,id) {
+  const role=view.roles[id]
+  return `<span class="seal ${camp(role)}" title="${id} 号 · ${safe(role)}"><b class="coin">${id}</b>${icon(role)}</span>`
+}
+
+// 旧快照只认裁判的逐夜记录。各狼的个人刀票不能代替最终刀口，未知结果不推定为平安。
+function nightRecords(view) {
+  if (view.finale?.nights) return view.finale.nights
+  const nights=[]
+  for (const line of view.recap || []) {
+    const day=line.match(/(\d+)\s*夜/)
+    if (!day) {
+      if (/夜|落刀|空刀|守护|查验|用药/.test(line)) nights.push({legacy:line,deaths:[]})
+      continue
+    }
+    const target=re=>Number(line.match(re)?.[1]) || undefined
+    const check=line.match(/(?:^|号|\s)验\s*(\d+)\s*号[，,·\s]*(狼人|好人|查杀|金水)/)
+    const deaths=Array.from(line.matchAll(/(\d+)\s*号\s*(奶穿死|刀死|毒死)/g),m=>({id:+m[1],cause:m[2]}))
+    const knife=target(/刀落\s*(\d+)\s*号/)
+    nights.push({day:+day[1],knife,guard:target(/守\s*(\d+)\s*号/),save:target(/救\s*(\d+)\s*号/),
+      poison:target(/毒\s*(\d+)\s*号/),deaths,check:check && {target:+check[1],result:/狼人|查杀/.test(check[2])?'查杀':'金水'},
+      legacy:(!knife && !line.includes('空刀')) || (!deaths.length && !line.includes('平安夜'))?line:null})
+  }
+  return nights
+}
+
+export function finaleRoster(view) {
+  if (!revealed(view)) return ''
+  const lost=new Map()
+  for (const {day,deaths} of nightRecords(view)) {
+    for (const {id,cause} of deaths) lost.set(id,[cause,day+'夜'+cause.replace('奶穿死','奶穿')])
+  }
+  for (const {shot,title,gone,day} of view.history) {
+    if (shot) lost.set(shot[1],['枪决','猎人枪决'])
+    else if (title.includes('放逐')) for (const id of gone || []) lost.set(id,['放逐',day+'天放逐'])
+  }
+  const cards=view.config.seats.map(({id,model})=>{
+    const role=view.roles[id],alive=view.alive.includes(id)
+    const [cause,fate]=alive?['幸存','幸存']:lost.get(id) || ['出局','出局']
+    return `<button class="fate-card ${camp(role)}" data-profile="${id}" data-cause="${safe(cause)}"
+      title="${id} 号 · ${safe(model)} · 打开角色档案">
+      <span class="insignia"><b class="coin">${id}</b>${icon(role)}</span>
+      <strong>${safe(role)}</strong><small>${safe(modelShort(model))}</small>
+      <span class="fate">${icon(causeMarks[cause])}${safe(fate)}</span></button>`
+  })
+  return `<div class="roster" aria-label="全席身份与命运" style="--count:${cards.length}">${cards.join('')}</div>`
+}
+
+function legacyNight(view,line) {
+  const marks={守:'守卫',验:'预言家',救:'解药',毒:'毒药',刀:'狼人',...causeMarks}
+  return line.split(/[　；]+/).map(text=>{
+    const mark=text.match(/刀死|毒死|奶穿死|守|验|救|毒|刀/)?.[0]
+    const body=text.split(/(\d+\s*号)/).map(part=>{
+      const id=Number(part.match(/^(\d+)\s*号$/)?.[1])
+      return view.roles[id]?seal(view,id):safe(part)
+    }).join('')
+    return '<span class="legacy">'+icon(marks[mark] || '轮次')+body+'</span>'
+  }).join('')
+}
+
+export function finaleNights(view) {
+  if (!revealed(view)) return ''
+  const action=(mark,verb,id,extra='')=>`<span class="act" data-action="${mark}">${icon(mark)}${verb}${id?' → '+seal(view,id):''}${extra}</span>`
+  return nightRecords(view).map(({day,knife,guard,check,save,poison,deaths,legacy})=>{
+    const result=deaths.length?deaths.map(({id,cause})=>
+      `<span class="loss">${seal(view,id)}${icon(causeMarks[cause])}${safe(cause)}</span>`).join(''):
+      '<span class="peace">'+icon('金水')+'平安夜</span>'
+    const actions=legacy?legacyNight(view,legacy):[
+      action('狼人',knife?'刀':'空刀',knife),
+      guard && action('守卫','守',guard),
+      check && action('预言家','验',check.target,`<b class="${check.result==='查杀'?'hit':'clear'}">${icon(check.result)}${safe(check.result)}</b>`),
+      save && action('解药','救',save),
+      deaths.some(d=>d.cause==='奶穿死') && action('奶穿','同守同救奶穿'),
+      poison && action('毒药','毒',poison)
+    ].filter(Boolean).join('')
+    return `<article class="night-card" data-night="${day || ''}"><header><strong>${icon('轮次')}${day?'第 '+day+' 夜':'夜间记录'}</strong>${legacy?'':result}</header>
+      <div class="actions">${actions}</div></article>`
+  }).join('')
+}
+
+// 只读取已结算的票箱、开枪与放逐记录。警徽公告没有独立的来源字段，限定公告类型后再解析。
+export function finaleTurns(view) {
+  if (!revealed(view)) return ''
+  const seat=id=>seal(view,id)
+  const turns=[]
+  for (const {day,title,line,shot,ballot:b,speaker,gone} of view.history) {
+    const row=(mark,label,body)=>turns.push(`<article class="turn"><header><small>第 ${day} 天</small>${icon(mark)}${label}</header>
+      <div class="actions">${body}</div></article>`)
+    if (b) {
+      const scores=Object.entries(b.totals).sort((a,b)=>b[1]-a[1]).map(([id,total])=>
+        `<span class="act">${seat(id)} ${total} 票</span>`).join('')
+      row('亮票',{elect:'竞选票',vote:'放逐初票',revote:'复票'}[b.kind],scores || (b.votes.length?'全员弃票':'无人有票权'))
+      if (b.changes?.length) row('改票','复票改投',b.changes.map(({id,target})=>
+        `<span class="act">${seat(id)} → ${target?seat(target):icon('弃票')+'弃票'}</span>`).join(''))
+    } else if (shot) row('枪决','猎人开枪',seat(shot[0])+' → '+seat(shot[1]))
+    else if (gone && title.includes('放逐')) row('放逐',gone.length?'放逐':'平安日',gone.map(seat).join(''))
+    else if (speaker && /对质|对决/.test(title)) {
+      row('对质',title.includes('对质')?'焦点对质':'平票对决',seat(speaker)+'<span class="statement">'+safe(line)+'</span>')
+    } else if (!speaker && /警徽|警长/.test(title)) {
+      const ids=Array.from(line.matchAll(/(\d+)\s*号/g),m=>+m[1])
+      if (line.includes('交徽') && ids.length===2) row('警徽','交徽',ids.map(seat).join(' → '))
+      else if (line.includes('撕徽') && ids.length===1) row('撕徽','撕徽',seat(ids[0]))
+      else if (line.includes('当选') && ids.length===1) row('冠','警长加冕',seat(ids[0]))
+      else row('警徽','警徽',safe(line))
+    }
+  }
+  return turns.join('')
 }
 
 // 每次同批结算只落一个点。枪下离场单独计入，不重复扣减。

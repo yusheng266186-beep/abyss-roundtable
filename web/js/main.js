@@ -4,9 +4,9 @@ import {Director,scenes,highlight,startCustom} from './mock-director.js'
 import {simulations} from './sim-scenarios.js'
 import {settings,lock,locks,bindRounds} from './controls.js'
 import {mountLake} from './salt-lake-gl.js'
-import {layout} from './stage.js'
+import {layout,captionBreaks,pages} from './stage.js'
 import {icon,bottles,astrolabe,corners} from './icons.js'
-import {constellationGraph} from './charts.js'
+import {constellationGraph,modelShort} from './charts.js'
 import {soundStage,flipTime} from './sfx.js'
 import {minimum} from './cues.js'
 import {safe,changes,profile,journal,watermark,logPanel,hall,hallTabs,setupPanel,balance,validText,report,ceremony,finalDelay} from './panels.js'
@@ -50,18 +50,7 @@ function notice(message,ruling=false) {
 document.addEventListener('pointerdown',sound.unlock)
 document.addEventListener('keydown',sound.unlock)
 
-// 在语义停顿处分镜，正文与历史记录不截断。镜头只翻字幕，不推进回合。
-export function pages(text) {
-  const chars=Array.from(text), parts=[]
-  while (chars.length>38) {
-    const rest=chars.slice(0,38)
-    let cut=rest.findLastIndex((c,i)=>i>=24 && /[。！？；]/.test(c))
-    if (cut<0) cut=rest.findLastIndex((c,i)=>i>=24 && /[，、：]/.test(c))
-    parts.push(chars.splice(0,cut<0?35:cut+1).join(''))
-  }
-  if (chars.length) parts.push(chars.join(''))
-  return parts
-}
+export {pages}
 const ruler=document.createElement('canvas').getContext('2d')
 const soundRibbon='<i class="ribbon" aria-hidden="true">'+Array.from({length:23},(_,i)=>
   '<i style="height:'+(18+Math.round(80*Math.sin(i*.68)**2*Math.sin(i*Math.PI/22)))+'%;animation-delay:-'+i*.14+'s"></i>').join('')+'</i>'
@@ -70,7 +59,7 @@ function caption(box,eyebrow,text,detail='') {
   const lower=box.id==='below'
   box.classList.toggle('detailed',!!detail)
   const old=box.querySelector('.caption:not(.past)')
-  if (old?.dataset.text===text && old.querySelector('h2').textContent===eyebrow && !detail) return
+  if (old?.dataset.text===text && old.querySelector('h2 span').textContent===eyebrow && lower && !detail && !old.querySelector('small')) return
   if (old) {
     old.classList.add('past')
     old.addEventListener('animationend',()=>old.remove(),{once:true})
@@ -78,32 +67,36 @@ function caption(box,eyebrow,text,detail='') {
   const part=document.createElement('div')
   part.className='caption'
   part.dataset.text=text
-  const chars=Array.from(text)
-  const max=lower?(detail?62:76):131
-  let lines=[text]
-  if (chars.length>14) {
+  const {chars,cuts}=captionBreaks(text.replace(/[\r\n\t]/g,' '))
+  const max=lower?92:138
+  let lines=[chars.join('')]
+  if (chars.length>(lower?13:11)) {
     const mid=chars.length/2
-    let cut=Math.ceil(mid), cost=Infinity
-    const words=new Intl.Segmenter('zh-CN',{granularity:'word'}).segment(text)
-    for(let i=Math.floor(mid*.6);i<=Math.ceil(mid*1.4);i++) {
-      if (/[，。！？、」”]/.test(chars[i])) continue
-      const value=Math.abs(i-mid)+(/[，。！？、]/.test(chars[i-1])?0:2.6)+(words.containing(i)?.index===i?0:1.6)
-      if (value<cost) {cost=value;cut=i}
-    }
+    const cost=i=>Math.abs(i-mid)+(/[，。！？、]/.test(chars[i-1])?0:1.6)
+    const options=cuts.filter(i=>i>=mid*.6 && i<=mid*1.4)
+    const cut=options.sort((a,b)=>cost(a)-cost(b))[0] ?? Math.ceil(mid)
     lines=[chars.slice(0,cut).join(''),chars.slice(cut).join('')]
   }
-  ruler.font='900 100px '+getComputedStyle(box).fontFamily
-  const width=Math.max(...lines.map(x=>ruler.measureText(x).width-x.length*1.5-(/[，。！？]$/.test(x)?44:0)))
-  const size=Math.floor(Math.min(max,lines.length===2?(lower?(detail?46:52):68):max,(lower?746:852)*100/width))
-  const format=x=>/[，。！？]$/.test(x)?safe(x.slice(0,-1))+'<span style="display:inline-block;width:.46em">'+safe(x.slice(-1))+'</span>':safe(x)
-  part.innerHTML='<h2><span>'+safe(eyebrow)+'</span>'+soundRibbon+'</h2><p style="font-size:'+size/100+'rem">'+lines.map(format).join('\n')+'</p>'+
+  part.classList.toggle('two-lines',lines.length===2)
+  const style=getComputedStyle(box)
+  ruler.font=style.fontWeight+' 100px '+style.fontFamily
+  const width=Math.max(...lines.map(x=>ruler.measureText(x).width+Array.from(x).length*(lower?2.5:-1.5)))
+  // 按最窄的 16:9 画幅留足标题间距，改变视口只需等比缩放。
+  const unit=parseFloat(getComputedStyle(document.documentElement).fontSize)/100
+  const available=lower?860:Math.min(960,1760-$('#summary').getBoundingClientRect().width/unit)
+  const limit=lines.length===1?max:lower?(detail?58:66):88
+  const size=Math.floor(Math.min(limit,available*100/width))
+  part.innerHTML='<h2><span>'+safe(eyebrow)+'</span>'+soundRibbon+'</h2><p style="font-size:'+size/100+'rem">'+safe(lines.join('\n'))+'</p>'+
     (detail?'<small>'+safe(detail)+'</small>':'')
   if (!lower) {
-    part.querySelector('h2').append(dots)
+    const head=part.querySelector('h2')
+    head.append(dots)
+    const label=view.audio?'重听发言':'重放本幕大招'
+    head.insertAdjacentHTML('beforeend',`<button data-do="replay" title="${label}（R）" aria-label="${label}">${icon('replay')}</button>`)
+    if (old) old.inert=true
     const line=part.querySelector('p')
     line.tabIndex=0
     line.setAttribute('role','button')
-    old?.querySelector('p').setAttribute('inert','')
   }
   box.append(part)
 }
@@ -142,7 +135,10 @@ function controls() {
   btn('voice').setAttribute('aria-checked',!voice.muted)
   btn('effects').setAttribute('aria-checked',!sound.effectsMuted)
   btn('bright').setAttribute('aria-checked',stage.classList.contains('bright-board'))
-  lock(btn('replay'),frame.seat?.turn?'请先在本席私屏定案，再重播本幕':'','重播本幕（R）')
+  const blocked=frame.seat?.turn?'请先在本席私屏定案，再重播本幕':''
+  lock(btn('replay'),blocked,'重播本幕（R）')
+  const replay=$('#surface .caption:not(.past) [data-do=replay]')
+  if (replay) lock(replay,blocked,replay.getAttribute('aria-label')+'（R）')
   btn('next').disabled=!!stream || !!frame.seat?.turn || !!view.result
   btn('back').disabled=!!stream || director.index===0
   btn('auto').disabled=!!stream || !!frame.seat?.turn || !!view.result
@@ -271,7 +267,7 @@ voice.addEventListener('playing',()=>{
 voice.addEventListener('ended',()=>{
   if (auto) schedule(Math.max(760,(minimum[view.phase==='pk'?'duel':view.fx] || 0)-lake.age*1000))
 })
-$('#surface').onclick=()=>{if (!panel) invoke('replay')}
+$('#surface').onclick=e=>{if (!panel && !e.target.closest('button')) invoke('replay')}
 dots.onclick=e=>{
   e.stopPropagation()
   const b=e.target.closest('[data-part]')
@@ -292,7 +288,7 @@ function standings(f) {
   const goal=validate(f.config).goal
   $('#chapter').innerHTML=astrolabe(f.day,f.phase==='night',f.alive.length,f.config.n)+
     '<span class="goal">'+icon(goal)+goal+'</span>'+
-    (f.quiet?'<strong>'+icon('空轮')+'空轮 '+f.quiet+'/2 · '+(f.quiet===2?'和局':'和局警戒')+'</strong>':'')+
+    (f.quiet?'<strong>'+icon('空轮')+'空轮 '+f.quiet+'/2</strong>':'')+
     (f.potions && f.config.gods.includes('女巫')?'<span class="crystals">'+bottles(f.potions)+'</span>':'')
   const script=$('#script')
   script.hidden=!!stream || f.phase==='setup'
@@ -346,7 +342,7 @@ function seats(f) {
     const gap=Math.min(x-(xs[i-1]??0),(xs[i+1]??1920)-x)
     node.style.width=Math.min(222,gap*.99)/100+'rem'
     const space=Math.min(gap+18,(Math.min(x,1920-x)-52)*2)
-    node.style.setProperty('--label',Math.min(52,space/(id>9?5:4))/100+'rem')
+    node.style.setProperty('--label',Math.min(56,space/(id>9?5:4))/100+'rem')
     const mark=f.shot?.[0]===id?id+'号开枪':speaking?id+'号'+(f.phase==='last'?'遗言':f.phase==='night'?'行动':'发言'):id
     const isHuman=(f.human || f.seat?.id)===id
     const status=(isHuman?icon('真人'):'')+(!alive?icon(f.phase==='last' && speaking?'遗言':'离场'):'')
@@ -354,7 +350,7 @@ function seats(f) {
     const state=vote?(changed?icon('改票'):'')+(vote.target?'→ '+vote.target+'号'+(vote.weight===1.5?' ×1.5':''):'弃票'):alive?'无票权':''
     const delay=role?flipTime(f.finale.order.indexOf(id)):0
     const stamp=role?'':icon(f.identities?.[id] || (alive && !isHuman?'在场':''))
-    const model=n>9?seat.model.split(' ').at(-1):seat.model
+    const model=n>=9?modelShort(seat.model):seat.model
     const crown=f.badge===id?'<i title="警长">'+icon('冠')+'</i>':''
     node.innerHTML='<b>'+mark+'</b><span class="plate">'+stamp+safe(model)+crown+(status?'<small>'+status+'</small>':'')+'</span>'+
       (role?'<span style="animation-delay:'+delay+'s" class="role '+(role==='狼人'?'wolf':role==='平民'?'':'god')+'">'+icon(role)+safe(role)+'</span>':
@@ -369,7 +365,12 @@ function seats(f) {
     const available=Math.min((xs[id]??Infinity)-x-12,x-(xs[id-2]??-Infinity)-12,
       (Math.min(x,1920-x)-(n>9?47:62))*2)
     const [width,size]=sizes[i]
-    if (width>available*unit) p.style.fontSize=size*available/(width*100)+'rem'
+    if (width>available*unit) {
+      const fit=size*available/width
+      p.style.fontSize=Math.max(20,fit)/100+'rem'
+      // 双位席号叠加改投或警徽时，仅收窄字面，保留白板字号。
+      if (fit<20) p.style.transform='translateX(-50%) scaleX('+fit/20+')'
+    }
   })
 }
 function visual(f,reset=false) {
@@ -382,20 +383,11 @@ function visual(f,reset=false) {
   seats(f)
   lake.update(f,reset,$('#seats').children)
   $('#curtain').innerHTML=ceremony(f)
+  $('#report').classList.remove('expanded')
   $('#report').innerHTML=report(f,stream)
   $('#report').scrollTop=0
   $('#report').style.animationDelay=f.result?finalDelay(f):'0s'
-  if (f.result) {
-    const recap=$('.recap'),button=$('[data-do="recap"]')
-    recap.onscroll=()=>{
-      const detail=recap.scrollTop>recap.querySelector('section').offsetHeight/2
-      if (detail!==button.classList.contains('detail')) {
-        button.classList.toggle('detail',detail)
-        button.innerHTML=detail?icon('趋势')+'趋势与勋章':icon('卷宗')+'逐夜与转折'
-      }
-    }
-    for (const a of $('#report').getAnimations()) a.startTime=document.timeline.currentTime
-  }
+  if (f.result) for (const a of $('#report').getAnimations()) a.startTime=document.timeline.currentTime
   if (speed!==1) syncAnimations()
 }
 function render(next,speak=false,reset=false) {
@@ -632,12 +624,13 @@ sheet.onclick=e=>{
     for (const arc of sheet.querySelectorAll('.flow')) arc.classList.toggle('filtered',active && !arc.matches(match))
     return
   }
-  if (b.dataset.sim) {
+  if (b.dataset.sim || b.dataset.finale) {
     closeSheet()
-    director=new Director(b.dataset.sim)
+    director=new Director(b.dataset.sim || b.dataset.finale)
+    if (b.dataset.finale) director.seek(director.frames.length-1)
     privateSeat=false
     currentScene=null
-    auto=true
+    auto=!!b.dataset.sim
     render(director.frame,true,true)
     return
   }
@@ -853,9 +846,11 @@ const actions={
   setup:()=>{if (!stream) openPanel('setup')},log:()=>openPanel('log'),matrix:()=>openPanel('log',1),close:()=>closeSheet(),
   own:()=>openPanel('journal'),
   recap:()=>{
-    const box=$('.recap')
-    const top=$('[data-do="recap"]').classList.contains('detail')?0:$('.columns').getBoundingClientRect().top-box.getBoundingClientRect().top+box.scrollTop
-    box.scrollTo({top,behavior:'smooth'})
+    const open=$('#report').classList.toggle('expanded')
+    const button=$('#report [data-do=recap]')
+    button.setAttribute('aria-expanded',open)
+    button.querySelector('span').textContent=open?'收起复盘':'展开复盘'
+    $('.recap').inert=!open
   },
   start:()=>{
     if (stream || validate(draft).errors.length) return
@@ -883,6 +878,7 @@ const actions={
 const keys={ArrowLeft:'back',ArrowRight:'next',' ':'auto',r:'replay',m:'effects',v:'voice',d:'debug',b:'bright',s:'setup',l:'log',h:'human',g:'view',i:'reflection',f:'full',Tab:'scenes'}
 document.addEventListener('keydown',e=>{
   if (e.key==='Escape') {
+    if (!panel && popover.hidden && $('#report.expanded')) return actions.recap()
     if (!popover.hidden) {showSettings(false);btn('settings').focus()}
     else {closeSheet();document.activeElement.blur()}
     return
@@ -914,7 +910,8 @@ function invoke(name) {
 }
 stage.addEventListener('click',e=>{
   const b=e.target.closest('button')
-  if (b?.dataset.speed) changeSpeed(+b.dataset.speed)
+  if (b?.dataset.profile) openPanel('profile',+b.dataset.profile)
+  else if (b?.dataset.speed) changeSpeed(+b.dataset.speed)
   else if (b?.dataset.mark) {seekStep(+b.dataset.mark);sound.touch()}
   else if (b?.dataset.do && frame) invoke(b.dataset.do)
   else if (!b && panel && !e.target.closest('#sheet')) closeSheet()

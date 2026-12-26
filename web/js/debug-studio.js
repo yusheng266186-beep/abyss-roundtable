@@ -38,6 +38,13 @@ const roles=['狼人',...GODS,'平民']
 const outcomes=new Map()
 
 export function studio() {
+  const finales=[
+    ['classic','破晓','好人胜','破晓神光'],
+    ['red','血月','狼人胜','血月噬湖'],
+    ['draw','冰封','连续空轮','静湖和局']
+  ].map(([mode,mark,result,title])=>
+    `<button data-finale="${mode}"><i>${icon(mark)}</i><span>${result} · ${title}</span>
+      <small>${examples[mode].n} 人局　${icon('auto')}播放终局</small></button>`).join('')
   const matches=simulations.map(([mode,title])=>{
     if (!outcomes.has(mode)) outcomes.set(mode,new Director(mode).frames.at(-1).result)
     const end={'好人胜':'破晓','狼人胜':'血月','和局':'和局'}[outcomes.get(mode)]
@@ -45,7 +52,8 @@ export function studio() {
     return '<button data-sim="'+mode+'"><em class="coin">'+examples[mode].n+'</em>'+title+
       '<small>'+icon(goal)+goal+'<b data-end="'+end+'">'+end+'</b></small></button>'
   }).join('')
-  return '<p class="hint">选择 5–12 人完整剧本，将离开本局，从首夜自动演播。</p>'+
+  return '<h3>'+icon('勋章')+'三大终局大戏 · 一键直达演示</h3><div class="finales">'+finales+'</div>'+
+    '<p class="hint">选择终局或完整剧本将离开本局。下列 5–12 人剧本从首夜自动演播。</p>'+
     '<div class="simulations">'+matches+'</div>'+transport()
 }
 

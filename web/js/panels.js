@@ -1,6 +1,6 @@
-import {ACTIONS,SELF,GODS,JUDGE_VOICE,validate,ids,numbers,totals} from './protocol.js'
+import {ACTIONS,SELF,GODS,JUDGE_VOICE,validate,ids,numbers} from './protocol.js'
 import {icon,bottles,safe,corners,spirit,wave} from './icons.js'
-import {constellationGraph,voteBars,factionRings,seatRadar,finaleTimeline,finaleAwards,face,mentions} from './charts.js'
+import {constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards,face,mentions} from './charts.js'
 import {idlePose} from './stage.js'
 import {accordion,toggle} from './controls.js'
 import {scenes} from './mock-director.js'
@@ -17,7 +17,7 @@ const ballots=f=>f.history.filter(h=>h.ballot)
 export const changes=b=>(b.changes || []).map(v=>v.id+'号改'+(v.target?'投'+v.target+'号':'弃票')).join('　')
 const eventIcon=h=>h.shot?'枪决':h.ballot?(h.ballot.changes?.length?'改票':'亮票'):
   /遗言/.test(h.title)?'遗言':/警徽|警长|竞选/.test(h.title)?(h.line.includes('撕徽')?'撕徽':'警徽'):
-  /对质|对决/.test(h.title)?'对质':h.speaker?'voice':h.gone?.length?'放逐':/夜/.test(h.title)?'轮次':'bright'
+  /对质|对决/.test(h.title)?'对质':h.speaker?'voice':/放逐/.test(h.title)?'放逐':/夜/.test(h.title)?'轮次':'bright'
 
 function record(f,h,line=h.line,person=h.speaker) {
   const mark=eventIcon(h),seat=person && f.config.seats[person-1]
@@ -28,7 +28,7 @@ function record(f,h,line=h.line,person=h.speaker) {
   }).join('')
   return `<article class="entry" data-mark="${mark}"><i>${icon(h.title.includes('夜')?'轮次':'bright')}</i>
     <header>${seat?`<b class="coin">${person}</b>${icon(face(f,person) || (f.alive.includes(person)?'在场':'离场'))}${safe(seat.model)}`:''}
-      <small>第 ${h.day} 轮</small><em>${icon(mark)}${safe(label)}</em>${seat?wave:''}</header>
+      <small>第 ${h.day} 轮</small><em>${icon(mark)}${safe(label)}</em></header>
     <p>${safe(line)}</p>${targets?'<div class="chips">'+targets+'</div>':''}</article>`
 }
 const thread=list=>'<div class="thread">'+list.join('')+'</div>'
@@ -88,15 +88,17 @@ function matrix(f) {
 }
 function museum(f) {
   const c=f.config,goal=validate(c).goal
-  const card=(mark,title,text,visual='')=>`<article><header>${icon(mark)}${safe(title)}</header>${visual}<p>${safe(text)}</p></article>`
+  const card=(mark,title,text)=>`<article>${icon(mark)}<div><header>${safe(title)}</header><p>${safe(text)}</p></div></article>`
+  const rules=goal==='屠城'?'好人全部出局，狼人胜。':'有狼存活且神职或平民全灭，狼人胜。'
   return '<section class="museum">'+
     card(goal,goal+' · '+c.n+' 席',c.wolves+' 狼　'+c.gods.join('、')+'　'+c.villagers+' 民')+
-    card('天平','胜负裁决','同批遗言和枪决结清后判胜。全灭则和，清狼则好人胜。'+(goal==='屠城'?'好人全部出局，狼人胜。':'神职或平民任一方全部出局且有狼存活，狼人胜。'))+
-    card('警徽',f.badge?f.badge+' 号持徽':'无警徽','警长'+(c.sheriff?'开启':'关闭')+' · 对质'+(c.focus?'开启':'关闭')+'。连续两整轮无减员则和局。')+
-    card('亮票','亮票与复投','暗投齐备后同时揭票。警长放逐票计 1.5 票。最高正票并列时，台下复投一次。仍并列则平安日。')+
-    (c.gods.includes('女巫')?card('女巫','双瓶 · 自救'+c.self,'开局各一瓶，每夜限用其一。',f.identities && f.potions?bottles(f.potions):
-      '<div class="chips">'+chip('解药','解药')+chip('毒药','毒药')+'</div>'):'')+
-    card('voice','法官旁白',c.judgeVoice || JUDGE_VOICE,wave)+card('在场','在场 · '+f.alive.length+' 人',numbers(f.alive))+'</section>'
+    card('天平','胜负裁决','遗言与枪决结清后，清狼则好人胜。'+rules)+
+    card('警徽',f.badge?f.badge+' 号持徽':'警长 · '+(c.sheriff?'开启':'关闭'),c.sheriff?'警长放逐票计 1.5 票。':'所有有效选票等权。')+
+    card('亮票','亮票与复投','暗投齐备后同时揭票。最高正票并列时台下复投一次，仍并列则平安日。')+
+    card('空轮','和局','全员出局，或连续两整轮无减员。')+
+    card('对质','焦点对质 · '+(c.focus?'开启':'关闭'),'仅有一对互邀时，两席按轮序对质。')+
+    (c.gods.includes('女巫')?card('女巫','双瓶 · 自救'+c.self,'解药、毒药各一瓶，每夜限用其一。'):'')+
+    card('voice','法官旁白',c.judgeVoice || JUDGE_VOICE)+'</section>'
 }
 export function logPanel(f,tab=1) {
   const tabs=[[1,'星盘','关系星盘与票型'],[0,'对话','对话卷宗流'],[2,'天平','规则与道具馆']]
@@ -170,14 +172,15 @@ export function setupPanel(d,assigned,perspective='god') {
 
 export function report(f,stream) {
   if (!f.result) return f.phase==='reveal'?'<button data-do="matrix">'+icon('亮票')+'查看完整票型</button>':''
-  const events=f.history.filter(h=>h.ballot || h.shot || h.gone?.length || /警徽|警长|对质/.test(h.title))
   return corners+`<div class="scroll-title">${stamp('勋章')}<h2>盐湖真相复盘馆</h2><small>${icon('趋势')}逐轮存活与减员</small>
-    <button data-do="recap">${icon('卷宗')}逐夜与转折</button><button data-do="matrix">${icon('星盘')}关系星盘</button>
-    ${stream?'':'<button data-do="restart">'+icon('replay')+'重演本局</button><button data-do="setup">开启新局 '+icon('next')+'</button>'}</div>
-    <div class="recap"><section>${finaleTimeline(f)}${finaleAwards(f)}</section>
-      <div class="columns"><div><h3>${icon('轮次')}逐夜行动与实际死因</h3>${thread(f.recap.map(line=>
-        `<article class="entry"><i>${icon(line.includes('夜')?'轮次':'bright')}</i><p>${safe(line)}</p></article>`))}</div>
-      <div><h3>${icon('亮票')}票型演变与关键转折</h3>${thread(events.map(h=>record(f,h,h.ballot?totals(h.ballot)+'　'+changes(h.ballot):h.line)))}</div></div></div>`
+    <button data-do="matrix">${icon('星盘')}关系星盘</button>
+    ${stream?'':'<button data-do="restart">'+icon('replay')+'重演本局</button><button data-do="setup">开启新局 '+icon('next')+'</button>'}
+    <button data-do="recap" aria-controls="recap" aria-expanded="false">${icon('fold')}<span>展开复盘</span></button></div>
+    <div class="recap" id="recap" inert>
+      <h3>${icon('卷宗')}全席身份与命运 <small>点选底牌查看角色档案</small></h3>${finaleRoster(f)}
+      <section>${finaleTimeline(f)}${finaleAwards(f)}</section>
+      <div class="columns"><div><h3>${icon('轮次')}逐夜行动与实际死因</h3>${finaleNights(f) || empty('暂无逐夜记录')}</div>
+      <div><h3>${icon('亮票')}票型演变与关键转折</h3>${finaleTurns(f) || empty('暂无白天转折')}</div></div></div>`
 }
 export function ceremony(f) {
   if (f.fx==='night') return '<div class="chapter">第 '+f.day+' 夜　·　暗幕</div>'

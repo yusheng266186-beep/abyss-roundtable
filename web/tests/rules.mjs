@@ -1,12 +1,12 @@
 // 从仓库根目录运行 node --test web/tests/rules.mjs，无额外依赖。
 import {test} from 'node:test'
-import {constellationGraph,voteBars,factionRings,seatRadar,finaleTimeline,finaleAwards} from '../js/charts.js'
+import {constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards} from '../js/charts.js'
 import {logPanel,profile,report,journal} from '../js/panels.js'
 import assert from 'node:assert/strict'
 import {simulations,story,annotate} from '../js/sim-scenarios.js'
 import {timeline,audit} from '../js/debug-studio.js'
 import {readFileSync} from 'node:fs'
-import {poseFor,cameraGoal,layout,viewport,spriteBounds} from '../js/stage.js'
+import {pages,poseFor,cameraGoal,layout,viewport,spriteBounds} from '../js/stage.js'
 import {minimum,beat,cadence,feedback} from '../js/cues.js'
 import {reflections,animateSpirit} from '../js/salt-lake-gl.js'
 import {paintLake} from '../js/lake-fx.js'
@@ -584,7 +584,9 @@ test('八种板子逐幕检查盲猜、真人共屏与私屏，星盘、仪表�
       const output=charts(view)
       assert.doesNotMatch(output,chartSecrets)
       assert.doesNotMatch(logPanel(view),chartSecrets)
-      assert.equal(finaleTimeline(view)+finaleAwards(view),'')
+      assert.equal(finaleTimeline(view)+finaleAwards(view)+finaleRoster(view)+finaleNights(view)+finaleTurns(view),'')
+      const mixed={...view,result:'狼人胜',roles:f.observer.identities,recap:['第 1 夜 · 刀落3号。']}
+      assert.equal(finaleRoster(mixed)+finaleNights(mixed)+finaleTurns(mixed),'')
       if (view.human) assert.equal(output,charts(blank))
       assert.equal(view.finale,undefined)
       for (const id of ids(f.config.n)) {
@@ -637,6 +639,95 @@ test('星盘分轮保留公开点名、实枪、警长加权与复票，攻防�
   assert.doesNotMatch(constellationGraph(waiting),/flow vote/)
   assert.equal((logPanel(waiting).match(/<table>/g) || []).length,1)
 })
+test('八局命运牌阵逐席核对底牌、存活与真实死因，档案入口与身份印一一对应',()=>{
+  const causes=new Set()
+  for (const [mode] of simulations) {
+    const end=project(new Director(mode).frames.at(-1)),html=finaleRoster(end)
+    const cards=Array.from(html.matchAll(/<button [^>]+data-profile="(\d+)" data-cause="([^"]+)"[^>]*>(.*?)<\/button>/gs))
+    assert.equal(cards.length,end.config.n)
+    const deaths=end.finale.nights.flatMap(n=>n.deaths)
+    for (const [i,[,number,cause,body]] of cards.entries()) {
+      const id=i+1,role=end.roles[id]
+      assert.equal(+number,id)
+      assert.match(body,new RegExp('data-icon="'+role+'"'))
+      assert.ok(body.includes(end.config.seats[i].model.split(' ').at(-1)))
+      const gone=end.history.find(h=>h.gone?.includes(id))
+      const expected=end.alive.includes(id)?'幸存':gone.shot?'枪决':
+        gone.title.includes('放逐')?'放逐':deaths.find(d=>d.id===id).cause
+      assert.equal(cause,expected)
+      causes.add(cause)
+    }
+    assert.equal(html,finaleRoster({...end,finale:{order:end.finale.order}}))
+  }
+  assert.deepEqual(causes,new Set(['幸存','枪决','放逐','刀死','毒死','奶穿死']))
+})
+
+test('逐夜徽章逐项对应刀守验救毒与实际死因，精简快照还原同一行动链',()=>{
+  for (const [mode] of simulations) {
+    const end=project(new Director(mode).frames.at(-1))
+    const html=finaleNights(end)
+    assert.equal(html,finaleNights({...end,finale:undefined}))
+    assert.doesNotMatch(html,/<p>|裁决顺序/)
+    const nights=html.match(/<article .*?<\/article>/gs)
+    assert.equal(nights.length,end.finale.nights.length)
+    for (const [i,n] of end.finale.nights.entries()) {
+      const card=nights[i]
+      assert.ok(card.includes('data-night="'+n.day+'"'))
+      const actions=Array.from(card.matchAll(/data-action="([^"]+)".*?<b class="coin">(\d+)<\/b>/g),m=>[m[1],+m[2]])
+      const expected=[['狼人',n.knife],['守卫',n.guard],['预言家',n.check?.target],['解药',n.save],['毒药',n.poison]]
+      assert.deepEqual(actions,expected.filter(([,target])=>target))
+      assert.equal(card.includes('平安夜'),!n.deaths.length)
+      assert.equal(card.includes('同守同救奶穿'),n.deaths.some(d=>d.cause==='奶穿死'))
+      assert.equal(card.includes('查杀'),n.check?.result==='查杀')
+      assert.equal(card.includes('>金水<'),n.check?.result==='金水')
+      assert.equal((card.match(/class="loss"/g) || []).length,n.deaths.length)
+      for (const {id,cause} of n.deaths) assert.match(card,new RegExp('class="loss".*?class="coin">'+id+'</b>.*?data-icon="'+end.roles[id]+'".*?'+cause))
+    }
+  }
+})
+test('空刀和缺失记录不推断行动、身份或死因，结构化终局优先于文本',()=>{
+  const end=project(highlight(24).frame)
+  const empty={...end,finale:{nights:[{day:1,deaths:[]}]},history:[]}
+  assert.match(finaleNights(empty),/空刀/)
+  assert.doesNotMatch(finaleNights(empty),/刀死|毒死|奶穿|查杀|data-action="守卫"/)
+  assert.doesNotMatch(finaleRoster(empty),/刀死|毒死|放逐|枪决/)
+  const legacy=finaleNights({...empty,finale:undefined,recap:['第 1 夜 · 6号守护记录缺失 <标签>']})
+  assert.match(legacy,/data-icon="守卫".*data-icon="平民".*&lt;标签&gt;/)
+  assert.doesNotMatch(legacy,/平安夜|空刀|<标签>/)
+  assert.match(finaleNights({...empty,finale:undefined,recap:['首夜守护 2 号']}),/夜间记录.*data-icon="守卫".*data-icon="平民"/s)
+})
+test('复盘转折只标记公开票箱与裁判公告，保留改投、枪决、警徽和对质的席位身份',()=>{
+  const turns=mode=>finaleTurns(project(new Director(mode).frames.at(-1)))
+  assert.match(turns('full'),/复票改投.*?class="coin".*?data-icon="狼人"/s)
+  assert.match(turns('extra'),/猎人开枪.*?data-icon="猎人".*?警长加冕.*?焦点对质.*?交徽.*?data-icon="女巫"/s)
+  assert.match(turns('tear'),/data-icon="撕徽".*?class="coin">1</s)
+  assert.equal(finaleTurns({...project(highlight(24).frame),history:[{title:'发言',speaker:3,line:'1号交徽给2号。'}]}),'')
+})
+
+test('每页至多 28 字，先断句再按词分镜，数字席号与原文完整保留',()=>{
+  const sentence='我验了三号，他是狼人。今天请大家把票投给他！'
+  const clause='这枚警徽请交给昨晚救人的女巫，'
+  const word='这是一段没有标点也要正确分词的公开发言请相信'
+  for (const line of [sentence.repeat(3),clause.repeat(4),word+'OpenAI Gemini 和 12号的查验记录',
+    '湖'.repeat(27)+'12号预言家昨夜验过我。','湖'.repeat(28)+'。下一句。','🌙三号！'.repeat(18),'A'.repeat(70),'']) {
+    const parts=pages(line)
+    assert.equal(parts.join(''),line)
+    for (const part of parts) {
+      assert.ok(Array.from(part).length<=28)
+      assert.doesNotMatch(part,/^[，。！？]/)
+    }
+  }
+  assert.equal(pages(sentence.repeat(2))[0],sentence)
+  assert.equal(pages(clause.repeat(3))[0],clause)
+  assert.ok(pages(word+'OpenAI Gemini 和 12号的查验记录').some(x=>x.includes('OpenAI')))
+  assert.ok(pages('湖'.repeat(27)+'12号预言家昨夜验过我。').some(x=>x.includes('12号')))
+  assert.ok(pages('湖'.repeat(26)+'预言家昨夜验过我。').some(x=>x.includes('预言家')))
+  for (const [mode] of simulations) for (const {line} of new Director(mode).frames) {
+    assert.equal(pages(line).join(''),line)
+    assert.ok(pages(line).every(part=>Array.from(part).length<=28))
+  }
+})
+
 test('终局趋势逐批对应公告，实际救人、实毒、枪决、查杀与和局按事实颁章',()=>{
   for (const [mode] of simulations) {
     const end=project(new Director(mode).frames.at(-1)),html=finaleAwards(end)

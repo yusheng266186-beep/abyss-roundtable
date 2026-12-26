@@ -1,5 +1,43 @@
 import {hasLastWords} from './protocol.js'
 
+const words=new Intl.Segmenter('zh-CN',{granularity:'word'})
+const trailing=/^[，。！？、；：…,.!?」”）】]$/
+// 通用中文词典会把“预言家”切成两词，先锁定席号和本局常用称谓。
+export function captionBreaks(text) {
+  const chars=Array.from(text),cuts=[]
+  const joined=new Set()
+  for (const {index,0:term} of text.matchAll(/预言家|女巫|守卫|猎人|平民|狼人|查杀|金水|奶穿|警徽|解药|毒药|[一二三四五六七八九十\d]+号/g)) {
+    for (let i=1;i<term.length;i++) joined.add(index+i)
+  }
+  let end=0
+  for (const {segment,index} of words.segment(text)) {
+    end+=Array.from(segment).length
+    if (trailing.test(chars[end]) || joined.has(index+segment.length)) continue
+    cuts.push(end)
+  }
+  return {chars,cuts}
+}
+
+// 优先在句末和逗号后翻页，无标点时按词边界分镜。原文与录音时间轴保持不变。
+export function pages(text) {
+  const {chars,cuts}=captionBreaks(text),parts=[]
+  let start=0,index=0
+  while (chars.length-start>28) {
+    let sentence,clause,word
+    while (index<cuts.length && cuts[index]<=start+28) {
+      word=cuts[index++]
+      const last=chars[word-1]
+      if (/[。！？；.!?」”]/.test(last)) sentence=word
+      else if (/[，、：,…]/.test(last)) clause=word
+    }
+    const cut=sentence>=start+12?sentence:clause || sentence || word || start+28
+    parts.push(chars.slice(start,cut).join(''))
+    start=cut
+  }
+  if (start<chars.length) parts.push(chars.slice(start).join(''))
+  return parts
+}
+
 // 舞台坐标以较短的适配轴为准，宽屏向两侧延展，窄屏向上下延展。
 export function viewport(width,height,dpr=1) {
   const unit=Math.min(width/1920,height/1080)

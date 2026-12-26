@@ -7,6 +7,7 @@ withPage(async page=>{
   const {scenes,highlight,Director}=await import('../js/mock-director.js')
   const {layout}=await import('../js/stage.js')
   const manifest=require('../assets/art/manifest.json')
+  const viewports=[[393,852],[1024,1024],[1280,720],[1440,900],[2520,1080],[2560,1600],[3840,2160],[1920,1080]]
   const errors=[]
   page.setDefaultTimeout(6000)
   page.on('pageerror',e=>errors.push(e.message))
@@ -121,7 +122,7 @@ withPage(async page=>{
     }
     if (['reflection','voice','effects','full','bright','replay'].includes(key) && await el('#popover').isHidden())
       await click('[data-do=settings]')
-    return click((key==='setup'?'#bar ':'')+'[data-do="'+key+'"]')
+    return click((key==='setup'?'#bar ':key==='replay'?'#popover ':'')+'[data-do="'+key+'"]')
   }
   const seat=id=>click('#seats [data-id="'+id+'"]')
   const txt=s=>el(s).innerText()
@@ -172,15 +173,20 @@ withPage(async page=>{
       if (r.top<0 || r.bottom>bar.top || r.left<0 || r.right>innerWidth || !r.height) errors.push('面板边界')
       if (root.scrollHeight>root.clientHeight+1) errors.push('面板整体溢出')
       if (root.querySelectorAll('.corners>svg').length!==4) errors.push('四角缺失')
-      const blocks='#hall-body,.row,.scene-group,.transport,.segments,summary,#scroll,.atlas,.entry,.chips,.metrics,.overview,.portrait,.directions,.museum,.ruleset,.altars,#cast-list,#scenes,.simulations,.lamps,.recap,.columns,.medal,.choices,button,table'
+      const blocks='#hall-body,.row,.scene-group,.transport,.segments,summary,#scroll,.atlas,.entry,.chips,.metrics,.overview,.portrait,.directions,.museum,.ruleset,.altars,#cast-list,#scenes,.simulations,.finales,.lamps,.recap,.roster,.night-card,.actions,.turn,.columns,.medal,.choices,.legend,.scroll-title,button,table'
       for (const node of [root,...root.querySelectorAll(blocks)]) {
         if (node.clientWidth && node.scrollWidth>node.clientWidth+1) errors.push((node.id || node.className || node.tagName)+' 超宽 '+(node.scrollWidth-node.clientWidth))
+      }
+      const rem=parseFloat(getComputedStyle(document.documentElement).fontSize)
+      for (const b of root.querySelectorAll('button,summary')) {
+        if (b.offsetWidth && rect(b).height<rem*.48-.1) errors.push('触控高度 '+b.innerText)
       }
       for (const t of root.querySelectorAll('svg text')) {
         const box=rect(t),svg=rect(t.ownerSVGElement)
         if (box.left<svg.left-1 || box.right>svg.right+1 || box.top<svg.top-1 || box.bottom>svg.bottom+1) errors.push(t.textContent+' 超出图表')
       }
-      for (const button of root.querySelectorAll('[data-profile],.close,[data-sim],[data-key=gods],[data-scene],.submit,.scroll-title button')) {
+      for (const button of root.querySelectorAll('[data-profile],.close,[data-sim],[data-finale],[data-key=gods],[data-scene],.submit,.scroll-title button')) {
+        if (button.closest('[inert]')) continue
         const b=rect(button)
         if (b.left<r.left || b.right>r.right || b.top<r.top || b.bottom>r.bottom) errors.push('操作区 '+button.textContent)
       }
@@ -189,6 +195,166 @@ withPage(async page=>{
     await customOnly()
     assert.deepEqual(issues,[],selector+' '+JSON.stringify(issues))
     check()
+  }
+  async function readingFits() {
+    const issues=await page.evaluate(()=>{
+      const $=s=>document.querySelector(s),rect=n=>n.getBoundingClientRect()
+      const unit=parseFloat(getComputedStyle(document.documentElement).fontSize)/100
+      const size=n=>parseFloat(getComputedStyle(n).fontSize)/unit
+      const errors=[],summary=rect($('#summary')),surface=rect($('#surface'))
+      const seats=[...document.querySelectorAll('.seat')]
+      if (surface.left<summary.right || surface.right>innerWidth || summary.left<0) errors.push('标题与台词')
+      for (const box of [$('#surface'),$('#below')]) {
+        const p=box.querySelector('.caption:not(.past) p')
+        if (!p) continue
+        const lower=box.id==='below',double=p.innerText.includes('\n')
+        const limit=double?(lower?(box.querySelector('small')?58:66):88):(lower?92:138)
+        if (size(p)>limit+.05 || rect(p).width>(lower?860:960)*unit+1 || rect(p).left<0 ||
+            rect(p).right>innerWidth || p.scrollWidth>p.clientWidth+1) errors.push([box.id,size(p),p.innerText])
+        if (lower && (rect(box).bottom>rect($('#bar')).top ||
+            seats.some(s=>rect(s.querySelector('.plate')).bottom>rect(box).top))) errors.push('心声与名牌或底栏')
+        if (!lower && Array.from(p.parentNode.dataset.text).length>28) errors.push('单幕超过 28 字')
+      }
+      for (const s of seats) {
+        const b=rect(s.querySelector('b'))
+        if ((b.left<summary.right && b.top<summary.bottom) || (b.right>surface.left && b.top<surface.bottom)) errors.push('席号 '+s.dataset.id)
+      }
+      for (const selector of ['.plate','.state:not(:empty)','b']) {
+        const nodes=[...document.querySelectorAll('.seat '+selector)]
+        if (nodes.some(n=>size(n)<19.99)) errors.push('字号 '+selector)
+        const boxes=nodes.map(rect)
+        if (boxes.some((r,i)=>r.left<0 || r.right>innerWidth || (i && r.left<boxes[i-1].right))) errors.push(selector)
+      }
+      const replay=$('#surface .caption:not(.past) [data-do=replay]')
+      if (rect(replay).height<48*unit-.1 || rect(replay).left<rect($('#parts')).right) errors.push('重放热区')
+      return errors
+    })
+    assert.deepEqual(issues,[],JSON.stringify(issues))
+  }
+  async function brightPanel(selector) {
+    assert.equal(await el(selector).evaluate(n=>getComputedStyle(n).backgroundColor),'rgba(2, 20, 31, 0.96)')
+  }
+  async function previewBoard() {
+    for (const [width,height] of [[1280,720],[1920,1080],[3840,2160]]) {
+      await page.setViewportSize({width,height})
+      await page.goto(base)
+      await el('.seat.speaking').waitFor()
+      await page.waitForFunction(()=>window.camera?.zoom>1.035)
+      await readingFits()
+      const sizes=await page.evaluate(()=>{
+        const size=s=>parseFloat(getComputedStyle(document.querySelector(s)).fontSize)
+        return ['h1','#scores','#surface p','#below p','#below h2'].map(s=>Math.round(size(s)*100/size('html')))
+      })
+      assert.deepEqual(sizes,[74,50,138,92,28])
+      await click('#surface [data-do=replay]')
+      await page.waitForFunction(()=>!document.querySelector('#voice').paused)
+      await click('#parts [data-part="1"]')
+      await readingFits()
+      await click('#surface .caption:not(.past) [data-do=replay]')
+      await page.waitForFunction(()=>!document.querySelector('#voice').paused && document.querySelector('#voice').currentTime<1.5)
+      await scene(4)
+      await page.waitForFunction(()=>window.camera.age>.8)
+      await click('#surface [data-do=replay]')
+      await page.waitForFunction(()=>window.camera.age<.65)
+      assert.equal(await effect(),'clash')
+      await page.keyboard.press('b')
+      await control('settings')
+      await brightPanel('#popover')
+      await click('#popover [data-speed="2"]')
+      await page.keyboard.press('d')
+      await brightPanel('#sheet.debug')
+      await click('[data-sim=full]')
+      await page.keyboard.press('d')
+      const full=new Director('full')
+      const seek=async frame=>el('#sheet .track input').fill(String(frame.seq))
+      await seek(full.frames.find(f=>f.observer.fx==='plot'))
+      await page.keyboard.press('Escape')
+      await el('#sheet').waitFor({state:'hidden'})
+      await readingFits()
+      assert.equal(await el('#below small').evaluate(n=>Math.round(parseFloat(getComputedStyle(n).fontSize)*100/parseFloat(getComputedStyle(document.documentElement).fontSize))),29)
+      await page.keyboard.press('d')
+      await seek(full.frames.find(f=>f.phase==='reveal' && f.kind==='revote'))
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(()=>Number(getComputedStyle(document.querySelector('.seat .state:not(:empty)')).opacity)>.95)
+      await readingFits()
+      await control('log')
+      await brightPanel('#sheet.log')
+      await panelFits('#sheet.log')
+      const contrast=()=>page.evaluate(()=>{
+        const style=s=>getComputedStyle(document.querySelector(s))
+        return [style('#sheet').getPropertyValue('--muted'),style('#sheet').getPropertyValue('--line'),
+          parseFloat(style('.flow.vote:not(.heavy)').strokeWidth),style('.vote-bars>svg path').stroke]
+      })
+      const bright=await contrast()
+      await page.keyboard.press('b')
+      const dim=await contrast()
+      assert.ok(bright[0]!==dim[0] && bright[1]!==dim[1] && bright[2]>dim[2] && bright[3]!==dim[3])
+      await page.keyboard.press('b')
+      const clear=await el('.star-map').evaluate(map=>{
+        const boxes=s=>[...map.querySelectorAll(s)].map(n=>n.getBoundingClientRect())
+        const labels=boxes('.model'),seals=boxes('.rim,.star-seat g circle,.star-seat .glyph')
+        const apart=(a,b)=>a.right<b.left || b.right<a.left || a.bottom<b.top || b.bottom<a.top
+        const keys=boxes('.legend button')
+        return labels.length===12 && labels.every((a,i)=>[...seals,...labels.slice(i+1)].every(b=>apart(a,b))) &&
+          keys.every(k=>k.top===keys[0].top)
+      })
+      assert.ok(clear)
+      await click('.constellation [data-profile="12"]')
+      await brightPanel('#sheet.profile')
+      await control('close')
+      for (const [mode,n,result] of [['red',5,'狼人胜'],['draw',11,'和局'],['classic',7,'好人胜']]) {
+        await page.keyboard.press('d')
+        assert.equal(await el('.finales [data-finale]').count(),3)
+        await click('[data-finale="'+mode+'"]')
+        await el('#sheet').waitFor({state:'hidden'})
+        assert.equal(await effect(),'finale')
+        assert.equal(await txt('.declaration h2'),result)
+        assert.equal(await el('.role').count(),n)
+        await panelFits('#report')
+        await control('recap')
+        await panelFits('#report.expanded')
+        await brightPanel('#report')
+        assert.equal(await el('.roster [data-profile]').count(),n)
+        const f=new Director(mode).frames.at(-1)
+        assert.equal(await el('.night-card').count(),f.finale.nights.length)
+        assert.equal(await el('.night-card .loss').count(),f.finale.nights.flatMap(n=>n.deaths).length)
+        assert.equal(await el('.night-card [data-action=狼人]').count(),f.finale.nights.length)
+        assert.equal(await el('.roster [data-cause=幸存]').count(),f.alive.length)
+        assert.ok(await el('.roster').evaluate(n=>[...n.children].every(b=>b.offsetTop===n.firstChild.offsetTop)))
+        await click('.roster [data-profile="'+n+'"]')
+        await panelFits('#sheet.profile')
+        assert.ok((await txt('.portrait')).includes(f.roles[n]))
+        await control('close')
+        await control('recap')
+        await panelFits('#report:not(.expanded)')
+      }
+      await scene(22)
+      await brightPanel('#human')
+      check()
+      console.log('通过  '+width+'×'+height+' 大字双轨、触控重放与重听、十二席星盘与复票、强光面板和图表、三终局直达、牌阵查档、逐夜徽章与收展')
+    }
+    await page.goto(base+'?debug=1')
+    await click('[data-sim=clash]')
+    await page.keyboard.press('d')
+    const speech=new Director('clash').frames.find(f=>f.phase==='speak' && f.line.length>38)
+    await el('#sheet .track input').fill(String(speech.seq))
+    await page.keyboard.press('Escape')
+    await el('#sheet').waitFor({state:'hidden'})
+    const count=await el('#parts button').count()
+    assert.ok(count>=3)
+    for (const [width,height] of viewports) {
+      await page.setViewportSize({width,height})
+      let text=''
+      for (let index=0;index<count;index++) {
+        await click('#parts [data-part="'+index+'"]')
+        await readingFits()
+        text+=await el('#surface .caption:not(.past)').getAttribute('data-text')
+      }
+      assert.equal(text,speech.line)
+      await checkBar()
+    }
+    check()
+    console.log('通过  八视口长句逐页回看、原话完整、字幕与席号无重叠，白板专项控制台错误 0，页面异常 0')
   }
   async function previewPanels() {
     const secret=/狼人|平民|守卫|猎人|预言家|女巫|(?:wolf|guard|witch|seer|villager|hunter)\.webp|factions|bottle|余药|解药|毒药|心声|密谋|刀落|上夜已守|他全说中了|查验/
@@ -200,7 +366,9 @@ withPage(async page=>{
       await scene(19)
       await control('log')
       await panelFits('#sheet.log')
-      assert.equal(await el('.factions svg').count(),3)
+      assert.equal(await el('.factions span').count(),3)
+      assert.equal(await el('.factions svg').count(),0)
+      assert.equal(await el('.vials .bottle').count(),2)
       assert.equal(await el('.star-seat').count(),7)
       assert.ok(await el('.flow.changed').count())
       await click('[data-filter="changed"]')
@@ -243,11 +411,12 @@ withPage(async page=>{
       await control('log')
       await click('[data-tab="0"]')
       await panelFits('#sheet.log')
-      assert.ok(await el('.thread .entry .wave').count())
+      assert.ok(await el('.thread .entry .coin').count())
       assert.ok(await el('.entry .chips .doubt').count())
       await click('[data-tab="2"]')
       await panelFits('#sheet.log')
-      assert.equal(await el('.museum .bottle').count(),2)
+      assert.ok(await el('.museum article').evaluateAll(cards=>cards.length===8 && cards.every(c=>c.querySelectorAll('.etch').length===1)))
+      assert.equal(await el('.vials .bottle').count(),2)
       await control('view')
       await hidden()
       await control('log')
@@ -322,13 +491,19 @@ withPage(async page=>{
       })
       assert.equal(overlap,false)
       await control('recap')
+      await panelFits('#report.expanded')
       await el('#report .columns h3').first().waitFor()
-      await page.waitForFunction(()=>{
-        const box=document.querySelector('.recap'),title=box.querySelector('.columns h3')
-        return title.getBoundingClientRect().bottom<box.getBoundingClientRect().bottom
-      })
+      assert.equal(await el('.roster button').count(),7)
+      assert.equal(await el('.night-card').count(),3)
+      assert.equal(await el('.night-card p').count(),0)
+      await click('.roster [data-profile="3"]')
+      await panelFits('#sheet.profile')
+      assert.match(await txt('.sheet-title h2'),/3 号 · 角色档案/)
+      assert.match(await el('.portrait img').getAttribute('src'),/wolf\.webp$/)
+      await control('close')
       await control('recap')
-      await page.waitForFunction(()=>document.querySelector('.recap').scrollTop===0)
+      await panelFits('#report:not(.expanded)')
+      assert.ok(await el('.recap').isHidden())
       await click('#report [data-do="matrix"]')
       await panelFits('#sheet.log')
       assert.ok(await el('.constellation [data-icon="狼人"]').count())
@@ -429,6 +604,7 @@ withPage(async page=>{
     check()
     console.log('通过  线上公开流、权限提示、私屏字数与私记清除，全程原生下拉和数字框 0')
   }
+  if (process.argv.includes('--board')) return previewBoard()
   if (process.argv.includes('--views')) return previewViews()
   if (process.argv.includes('--panels')) return previewPanels()
   await page.goto(base)
@@ -483,10 +659,11 @@ withPage(async page=>{
     return stats
   }
   await page.waitForFunction(()=>window.camera.zoom>=1.03)
-  for (const [width,height] of [[393,852],[1024,1024],[1280,720],[1440,900],[2520,1080],[2560,1600],[3840,2160],[1920,1080]]) {
+  for (const [width,height] of viewports) {
     await page.setViewportSize({width,height})
     await page.waitForFunction(()=>document.getElementById('lake').width===Math.min(3840,Math.round(innerWidth*devicePixelRatio)))
     const stats=await geometry()
+    await readingFits()
     await checkBar()
     await control('settings')
     await click('#popover summary')
@@ -738,7 +915,7 @@ withPage(async page=>{
     }
     if (i>=24) {
       assert.equal(await el('.role').count(),f.config.n)
-      assert.match(await txt('#report'),/逐夜行动与实际死因/)
+      assert.match(await el('#report').textContent(),/逐夜行动与实际死因/)
       assert.equal(await txt('.declaration h2'),f.result)
       assert.deepEqual(await layers(),[])
       if (f.result==='狼人胜') {
@@ -918,6 +1095,7 @@ withPage(async page=>{
   check()
   console.log('通过  模拟剧场直开、八局首夜与终局、拖动和节点、停靠与三档倍速、六身份试映、隔离审计')
   console.log('通过  强光白板、双轨静音、分句回听、底栏单行、抽屉进退与快速连切、五至十二席重排')
+  await previewBoard()
   await previewViews()
   await previewPanels()
   await page.goto(base+'?stream=/game/events&debug=1')
