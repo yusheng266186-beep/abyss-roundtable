@@ -25,7 +25,8 @@ export function childEnv(service, extra = {}) {
   const allowed = { codex: ['CODEX_HOME'], doubao: ['DOUBAO_CLI_NO_UPDATE_CHECK'] }
   const env = {}
   for (const key of new Set([...Object.keys(process.env), ...Object.keys(extra)])) {
-    if (/^(PATH|HOME|LANG|TMPDIR|USER|LC_\w+)$/.test(key) || allowed[service]?.includes(key) ||
+    if (/^(PATH|HOME|LANG|TMPDIR|USER|LOGNAME|SHELL|LC_\w+)$/.test(key) || allowed[service]?.includes(key) ||
+        service === 'codebuddy' && /^CODEBUDDY_\w+$/.test(key) ||
         service === 'tts' && /^(WEREWOLF_TTS_\w+|WEREWOLF_REPLAY_ROOT|HF_HOME|HF_HUB_CACHE|HF_HUB_OFFLINE)$/.test(key)) {
       env[key] = extra[key] ?? process.env[key]
     }

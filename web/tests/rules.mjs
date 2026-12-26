@@ -109,9 +109,9 @@ test('经典剧本、盲猜投影、三段录音及公开轨隔离',()=>{
 })
 
 test('五至十二席保留完整的模型与声线配对，法官单独标注',()=>{
-  const seats=['OpenAI GPT·灵阅川','Google Gemini·灵妙音','Anthropic Claude·灵渊霆','DeepSeek·灵妩月',
-    '字节豆包·灵惊鸿','通义千问·灵惜蕊','月之暗面 Kimi·灵旭扬','智谱 GLM·灵语烟','稀宇 MiniMax·灵断尘',
-    '阶跃星辰 Step·灵语萱','小米 MiMo·灵思齐','Claude Sonnet·灵慈萱']
+  const seats=['OpenAI 6.3Astra·灵阅川','Gemini Neon·灵妙音','Gemini Helium·灵渊霆','OpenAI 6.2Sol·灵妩月',
+    '混元 Hy4.1·灵惊鸿','深度 DeepSeek·灵惜蕊','月之暗面 Kimi3.2·灵旭扬','通义 Qwen4Max·灵语烟','稀宇 MiniMax·灵断尘',
+    '智谱 GLM-5.4·灵语萱','Claude Opus·灵思齐','字节豆包·灵慈萱']
   for(let n=5;n<=12;n++) {
     const config=preset(n)
     assert.equal(config.judgeVoice,'灵决冥')

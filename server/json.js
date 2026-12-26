@@ -7,7 +7,7 @@ export function parsePayload(raw) {
 }
 
 const limit = /\b429\b|(?:usage|rate|quota)[ _-]*limit|too many requests|quota (?:exceeded|exhausted)|insufficient_quota|resource_exhausted|额度(?:已用尽|不足)|请求过于频繁|超出限额/i
-const failed = /^(?:fatal|error|failed|请求失败|认证失败)[:： ]|authentication failed|not logged in|timed? out|connection refused/i
+const failed = /^(?:fatal|error|failed|请求失败|认证失败)[:： ]|\b401\b|authentication (?:failed|required)|not logged in|timed? out|connection refused/i
 export const failure = detail => Object.assign(new Error('模型执行失败'), { code: limit.test(detail) ? 'LIMIT' : 'EXIT' })
 export const transportError = detail => limit.test(detail) || failed.test(detail.trim())
 
@@ -26,7 +26,7 @@ export function checkEvents(source) {
 function checkEvent(row) {
   if (row?.choice !== undefined) return
   if (row?.is_error || row?.error || ['error','turn.failed','failed'].includes(row?.type) ||
-      row?.status === 'error' || row?.success === false ||
+      ['error','ERROR'].includes(row?.status) || row?.success === false ||
       row?.message && transportError(String(row.message))) throw failure(JSON.stringify(row))
 }
 
@@ -44,7 +44,10 @@ export function finalPayload(raw, provider) {
     line.startsWith('{') ? line : '') : raw).trim()
   if (!source) return null
   let rows
-  try { rows = [parsePayload(source)] } catch {
+  try {
+    const parsed = parsePayload(source)
+    rows = provider === 'codebuddy' && Array.isArray(parsed) ? parsed : [parsed]
+  } catch {
     try { rows = source.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)) }
     catch {
       if (!/^[{[]/.test(source) && transportError(source)) throw failure(source)
@@ -54,11 +57,29 @@ export function finalPayload(raw, provider) {
   const finals = []
   for (const row of rows) {
     if (row && typeof row === 'object' && !('choice' in row)) {
+      if (provider === 'agy' && ['init', 'step_update'].includes(row.event)) continue
+      if (provider === 'agy' && row.event === 'result' && row.result && typeof row.result === 'object') {
+        const res = row.result
+        checkEvent(res)
+        if ('structured_output' in res && res.structured_output != null) {
+          finals.push(answer(res.structured_output))
+          continue
+        }
+        if ('response' in res) {
+          finals.push(answer(res.response))
+          continue
+        }
+      }
       checkEvent(row)
-      if (provider === 'codebuddy' && 'structured_output' in row) {
+      if (provider === 'codebuddy' && ['message', 'user', 'assistant', 'reasoning', 'function_call', 'function_call_result', 'function_call_output', 'tool_use', 'tool_result'].includes(row.type)) continue
+      if ((provider === 'codebuddy' || provider === 'agy') && 'structured_output' in row && row.structured_output != null) {
         // CodeBuddy 的普通说明文本不是第二份结构化答案。
-        if (answer(row.result)) return null
+        if (provider === 'codebuddy' && answer(row.result)) return null
         finals.push(answer(row.structured_output))
+        continue
+      }
+      if (provider === 'agy' && 'response' in row && !('result' in row)) {
+        finals.push(answer(row.response))
         continue
       }
       if ('result' in row) {

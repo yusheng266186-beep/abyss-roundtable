@@ -77,14 +77,14 @@ export function createRouter({ executors = {}, lockDir } = {}) {
       const executable = await exists(path, constants.X_OK) && (await stat(path)).isFile()
       const status = { path, executable }
       if (provider === 'codex') status.pool = await poolStatus(lockDir)
-      else status.authMarker = await present(join(homedir(), markers[provider]))
+      else status.authMarker = (provider === 'codebuddy' && !!process.env.CODEBUDDY_API_KEY) || await present(join(homedir(), markers[provider]))
       if (activeProbe && executable) {
         const route = roster.seats.find(s => s.primary.provider === provider).primary
         try {
           const { data } = await call(route, {
             systemPrompt: '只做连通性测试，不使用工具。', userPrompt: '仅返回 {"ok":true}',
             jsonSchema: { type: 'object', properties: { ok: { type: 'boolean' } },
-              required: ['ok'], additionalProperties: false }, timeoutMs: 15000, signal
+              required: ['ok'], additionalProperties: false }, timeoutMs: 30000, signal
           })
           status.probe = data.ok === true
         } catch { status.probe = false }

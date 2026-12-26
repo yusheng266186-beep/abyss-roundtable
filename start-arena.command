@@ -2,6 +2,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+if [[ -z "${CODEBUDDY_API_KEY:-}" && -f "${HOME:-}/.zshrc" ]] && command -v zsh >/dev/null 2>&1; then
+  _cb_key="$(zsh -ic 'printf "%s" "${CODEBUDDY_API_KEY:-}"' 2>/dev/null || true)"
+  if [[ -n "$_cb_key" ]]; then export CODEBUDDY_API_KEY="$_cb_key"; fi
+  unset _cb_key
+fi
+
 NODE="${NODE:-$(command -v node || true)}"
 supported_node() {
   [[ -n "$1" ]] && "$1" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'

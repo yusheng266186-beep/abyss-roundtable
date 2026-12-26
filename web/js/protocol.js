@@ -20,8 +20,8 @@
 // pack、inspectResult、clash、identities、potions、thoughts。共屏按整夜单幕投影。
 export const GODS = ['预言家','女巫','猎人','守卫']
 export const SELF = ['禁止','仅首夜','全程']
-export const MODELS = ['OpenAI GPT','Google Gemini','Anthropic Claude','DeepSeek','字节豆包','通义千问',
-  '月之暗面 Kimi','智谱 GLM','稀宇 MiniMax','阶跃星辰 Step','小米 MiMo','Claude Sonnet']
+export const MODELS = ['OpenAI 6.3Astra','Gemini Neon','Gemini Helium','OpenAI 6.2Sol','混元 Hy4.1','深度 DeepSeek',
+  '月之暗面 Kimi3.2','通义 Qwen4Max','稀宇 MiniMax','智谱 GLM-5.4','Claude Opus','字节豆包']
 const VOICES = ['灵阅川','灵妙音','灵渊霆','灵妩月','灵惊鸿','灵惜蕊','灵旭扬','灵语烟','灵断尘','灵语萱','灵思齐','灵慈萱']
 export const JUDGE_VOICE='灵决冥'
 export const ids = n => Array.from({length:n}, (_,i) => i+1)

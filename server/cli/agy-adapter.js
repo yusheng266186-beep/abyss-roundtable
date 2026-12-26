@@ -2,8 +2,9 @@ import { invokeCLI } from './common.js'
 
 export function invoke(request) {
   return invokeCLI('agy', request, ({ exec, model, effort, prompt, schemaFile, timeoutMs }) => {
-    return exec(['-p', '-', '--model', model, '--effort', effort,
-      '--output-format', 'json', '--json-schema', schemaFile, '--disable-slash-commands',
-      '--print-timeout', Math.ceil(timeoutMs / 1000) + 's'], prompt)
+    const line = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n'
+    return exec(['--model', model, '--effort', effort, '--input-format', 'stream-json',
+      '--output-format', 'stream-json', '--json-schema', schemaFile, '--disable-slash-commands',
+      '--print-timeout', Math.ceil(timeoutMs / 1000) + 's'], line)
   })
 }

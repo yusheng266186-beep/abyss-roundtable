@@ -44,12 +44,12 @@ test('核对全部席位、声线、情绪、通道与法官', () => {
   assert.equal(new Set(roster.tags).size, 14)
   assert.deepEqual(roster.seats.map(s => new Set(s.emotions).size), [5,5,6,6,5,6,6,5,5,5,5,3])
   assert.deepEqual(roster.seats.map(s => s.primary.provider), [
-    'codex','agy','agy','doubao','doubao','codebuddy','doubao','codebuddy','codebuddy','codebuddy','codebuddy','agy'
+    'codex','agy','agy','codex','codebuddy','codebuddy','codebuddy','codebuddy','codebuddy','codebuddy','agy','doubao'
   ])
   assert.deepEqual(roster.seats.map(s => s.backup.model), [
-    'gemini-4-neon-high','gemini-4-carbon-high','claude-sonnet-5-5-high','deepseek-v4.1-flash',
-    '5','person-qwen4-max','kimi-k3.2-flash','person-glm-5-4','person-minimax-m4','person-step-5',
-    'person-mimo-v2-6-pro','gemini-4-hydrogen-high'
+    'gemini-4-neon-high','gemini-4-neon-medium','gemini-helium-medium','gemini-helium-high',
+    'hy4.1-flash','person-deepseek-v4-pro-ga-260813','person-kimi-k3-1-pro-261111','person-qwen4-max',
+    'person-minimax-m4','person-glm-5-4','claude-sonnet-5-5-high','5'
   ])
 })
 
@@ -310,16 +310,16 @@ test('狼人公开自爆、出戏和水话仅润色一次，合法短辩及主�
 test('路由超时重试一次再切热备，主备全断不生成任何选择', async () => {
   const seen = []
   const router = createRouter({ executors: {
-    doubao: async options => {
+    codebuddy: async options => {
       seen.push(options.model)
       assert.equal(options.effort, 'high')
       assert.equal(options.timeoutMs, 180000)
       throw Object.assign(Error('超时'), { code: 'ETIMEDOUT' })
     },
-    codebuddy: async ({ model }) => { seen.push(model); return { model, data: {} } }
+    doubao: async ({ model }) => { seen.push(model); return { model, data: {} } }
   } })
-  assert.equal((await router.invoke(4, {})).model, 'deepseek-v4.1-flash')
-  assert.deepEqual(seen, ['person-deepseek-v4-pro-ga-260813','person-deepseek-v4-pro-ga-260813','deepseek-v4.1-flash'])
+  assert.equal((await router.invoke(6, {})).model, 'person-deepseek-v4-pro-ga-260813')
+  assert.deepEqual(seen, ['deepseek-v4.1-flash','deepseek-v4.1-flash','person-deepseek-v4-pro-ga-260813'])
   await assert.rejects(router.invoke(5, {}), e => e instanceof AggregateError && e.errors.length === 3)
   await assert.rejects(router.invoke(13, {}), RangeError)
 })
@@ -404,8 +404,10 @@ if (args.includes('exec')) {
 } else if (model === 'hang') setTimeout(() => {}, 10000)
 else if (model === 'agy') {
   data.schema = JSON.parse(fs.readFileSync(get('--json-schema')))
-  console.log(JSON.stringify({result:JSON.stringify(data)}))
-} else if (model === 'codebuddy') console.log(JSON.stringify({structured_output:data,result:'忽略'}))
+  console.log(JSON.stringify({event:'init',init:{model}}))
+  console.log(JSON.stringify({event:'step_update',step_update:{state:'DONE'}}))
+  console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',structured_output:data,response:JSON.stringify(data)}}))
+} else if (model === 'codebuddy') console.log(JSON.stringify([{type:'message',role:'user'},{type:'reasoning'},{type:'function_call'},{type:'function_call_result'},{type:'result',structured_output:data,result:''}]))
 else {
   console.log('[cli-chat] 日志 {忽略}')
   console.log('{"type":"事件"}')
@@ -416,18 +418,17 @@ else {
   const options = { systemPrompt:'系统', userPrompt:'本席', jsonSchema, timeoutMs:10000 }
   const a = await agy({...options, model:'agy'})
   assert.equal(a.provider, 'agy')
-  assert.deepEqual(a.data.args.slice(0,6), ['-p','-','--model','agy','--effort','high'])
-  assert.equal(a.data.input,'系统\n\n本席')
+  assert.deepEqual(a.data.args.slice(0,8), ['--model','agy','--effort','high','--input-format','stream-json','--output-format','stream-json'])
+  assert.deepEqual(JSON.parse(a.data.input), {event:'user',message:{content:'系统\n\n本席'}})
   assert.deepEqual(a.data.schema, jsonSchema)
   assert.ok(a.data.args.includes('10s'))
   await assert.rejects(access(a.data.args[a.data.args.indexOf('--json-schema')+1]))
   const long = '甲'.repeat(50000)
   const large = await agy({...options, model:'agy', userPrompt:long})
-  assert.equal(large.data.input,'系统\n\n' + long)
-  assert.equal(large.data.args[1], '-')
+  assert.deepEqual(JSON.parse(large.data.input), {event:'user',message:{content:'系统\n\n' + long}})
   const b = await codebuddy({...options, model:'codebuddy'})
   assert.equal(b.data.input,'本席')
-  assert.deepEqual(b.data.args, ['-p','--model','codebuddy','--effort','high','--tools','','--max-turns','1',
+  assert.deepEqual(b.data.args, ['-p','--model','codebuddy','--effort','high','--tools','StructuredOutput','--max-turns','3',
     '--no-session-persistence','--output-format','json','--json-schema',JSON.stringify(jsonSchema),'--system-prompt','系统'])
   const d = await doubao({...options, model:'doubao'})
   assert.equal(d.data.noUpdate, '1')
