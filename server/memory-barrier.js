@@ -103,6 +103,8 @@ function personalView(s, id, kind) {
       .map(({ day, target, result }) => ({ day, target, result: ['查杀', '狼人'].includes(result) ? '狼人' : '好人' }))
   } else if (role === '女巫') {
     me.potions = { heal: s.heal, poison: s.poison }
+    if (s.notices) me.notices = s.notices.filter(n => n.id === id && (n.day < s.day || n.day === s.day && kind !== 'medicine'))
+      .map(({ day, text }) => ({ day, text }))
     if (kind === 'medicine' && me.alive && s.heal) me.knife = s.knife || '空刀'
   } else if (role === '守卫') {
     me.previousGuard = s.guard || null
