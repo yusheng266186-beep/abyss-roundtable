@@ -1574,6 +1574,20 @@ test('首轮 PK 已上台的真人在对手推演幕也没有复票权', async (
   assert.ok(engine.seatView(other,{phase:'ready'}).brief.includes('有投票权 · 1 票'))
 })
 
+test('润色默认和零时限沿用停局信号，仅显式正数单独超时', async () => {
+  const engine = new GameEngine({voice:false, invoke:(_, request) => request.signal})
+  assert.equal(engine.call(1, {polish:true}), engine.signal)
+  assert.equal(engine.call(1, {polish:true, timeoutMs:0}), engine.signal)
+  const limited = engine.call(1, {polish:true, timeoutMs:10})
+  await wait(20)
+  assert.equal(limited.reason.name, 'TimeoutError')
+  assert.equal(engine.signal.aborted, false)
+  const pending = engine.call(1, {polish:true, timeoutMs:30000})
+  await engine.stop()
+  assert.equal(engine.signal.aborted, true)
+  assert.equal(pending.reason, engine.signal.reason)
+})
+
 test('否定、假设和引述不画光弦，润色失败保留初稿且不进入故障等待', async () => {
   const line = '我不相信2号。如果他说得对，我保3号。他说“我相信4号”。我怀疑5号。'
   let rewrites = 0

@@ -4,6 +4,7 @@ import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { execFileSync } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { setTimeout as wait } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -417,6 +418,29 @@ printf '压缩' > "$out"
   assert.match(calls[1],/-c:a aac -b:a 64k -ac 1 -movflags \+faststart/)
   assert.deepEqual(await readFile(wav),bytes)
   assert.equal(await readFile(m4a,'utf8'),'压缩')
+})
+
+test('中途取消转码会清理临时文件，不再尝试第二个编码器',async t=>{
+  const dir=await temporary(t)
+  const wav=join(dir,'speech.wav'), bin=join(dir,'ffmpeg')
+  await writeFile(wav,'原声')
+  await writeFile(bin,`#!/bin/sh
+echo "$*" >> "$0.args"
+for out do :; done
+printf '临时' > "$out"
+exec sleep 10
+`,{mode:0o755})
+  const original=process.env.FFMPEG_BIN
+  t.after(()=>{if (original) process.env.FFMPEG_BIN=original;else delete process.env.FFMPEG_BIN})
+  process.env.FFMPEG_BIN=bin
+  const controller=new AbortController()
+  const task=transcodeAudioToM4a(wav,join(dir,'speech.m4a'),{signal:controller.signal})
+  const hasOutput=async()=> (await readdir(dir)).some(file=>file.endsWith('.m4a'))
+  for (let i=0;i<200 && !await hasOutput();i++) await wait(10)
+  controller.abort()
+  await assert.rejects(task,{name:'AbortError'})
+  assert.equal((await readFile(bin+'.args','utf8')).trim().split('\n').length,1)
+  assert.ok(!await hasOutput())
 })
 
 test('网关仅在终局保留清洗后的反思，旧条目无此键，私有记忆不进公开轨',()=>{
@@ -1051,6 +1075,71 @@ test('乱序直播不跳过缺口，心跳只公布已上传帧，切局和下�
     assert.equal((await state()).directorSeq,0)
   } finally {await bridge.stop()}
   assert.equal((await state()).online,false)
+})
+
+test('遥控回执跨过半小时仍只提交一次，按终态返回，单次请求保留短超时',async t=>{
+  let now=Date.now(),polls=0
+  const later=globalThis.setTimeout
+  t.mock.method(Date,'now',()=>now)
+  t.mock.method(globalThis,'setTimeout',(fn,ms)=>later(fn,ms===750 || ms===3000?0:ms))
+  const timers=t.mock.method(AbortSignal,'timeout')
+  const submitted=[]
+  t.mock.method(globalThis,'fetch',async(url,{body})=>{
+    if (url.endsWith('/unlock')) return Response.json({token:'老师',expiresAt:now+43200000})
+    if (url.endsWith('/state')) return Response.json({online:true,status:'running'})
+    if (url.endsWith('/command')) {
+      submitted.push(JSON.parse(body).type)
+      polls=0
+      return Response.json({cmdId:'test'})
+    }
+    if (url.endsWith('/command/test')) {
+      if (++polls===1) {
+        now+=31*60000
+        return Response.json({status:'pending'})
+      }
+      return Response.json(submitted.at(-1)==='probe'?{status:'error',error:'体检失败'}:{status:'ok',result:'完成'})
+    }
+    throw Error('未知路径')
+  })
+  const cloud=createCloudTransport(gatewayUrl)
+  t.after(cloud.lock)
+  await cloud.unlock('012345')
+  for (const path of ['games','director/control']) assert.equal((await cloud.api(path,{data:{}})).status,'running')
+  for (const path of ['sync','replays/g/postgame']) assert.equal(await cloud.api(path,{data:{}}),'完成')
+  for (const path of ['memory','replays/g']) assert.equal(await cloud.api(path,{method:'DELETE'}),'完成')
+  await assert.rejects(cloud.api('health/probe'),/体检失败/)
+  assert.deepEqual(submitted,['start','control','sync','backfill','clearMemory','deleteReplay','probe'])
+  assert.deepEqual(new Set(timers.mock.calls.map(c=>c.arguments[0])),new Set([15000]))
+})
+
+test('遥控在轮询间隔内取消或退出会立即结束，重新解锁不再查旧回执',async t=>{
+  const later=globalThis.setTimeout
+  let paused,polls=0
+  t.mock.method(globalThis,'setTimeout',(fn,ms)=>{
+    if (ms===750) paused.resolve()
+    return later(fn,ms)
+  })
+  t.mock.method(globalThis,'fetch',async url=>{
+    if (url.endsWith('/unlock')) return Response.json({token:'老师',expiresAt:Date.now()+60000})
+    if (url.endsWith('/state')) return Response.json({online:true})
+    if (url.endsWith('/command')) return Response.json({cmdId:'test'})
+    polls++
+    return Response.json({status:'ok'})
+  })
+  const cloud=createCloudTransport(gatewayUrl)
+  t.after(cloud.lock)
+  await cloud.unlock('012345')
+  for (const exit of [false,true]) {
+    paused=Promise.withResolvers()
+    const controller=new AbortController()
+    const pending=cloud.api('sync',{signal:controller.signal})
+    await paused.promise
+    if (exit) cloud.lock()
+    else controller.abort()
+    await assert.rejects(pending,exit?/已退出遥控/:{name:'AbortError'})
+  }
+  await cloud.unlock('012345')
+  assert.equal(polls,0)
 })
 
 test('体检在途仍按序遥控，停机等待回执，迟到指令不能改变新局',async()=>{

@@ -1,7 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import http from 'node:http'
+import { Readable } from 'node:stream'
 import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,7 +21,7 @@ import { execute, invokeCLI } from '../cli/common.js'
 import { invoke as agy } from '../cli/agy-adapter.js'
 import { invoke as codebuddy } from '../cli/codebuddy-adapter.js'
 import { invoke as doubao } from '../cli/doubao-adapter.js'
-import { health, stop, synthesize } from '../tts-client.js'
+import { createTTSClient, health, stop, synthesize } from '../tts-client.js'
 
 async function temp(t) {
   const path = await mkdtemp(join(tmpdir(), 'stage1-'))
@@ -52,7 +55,7 @@ test('核对全部席位、声线、情绪、通道与法官', () => {
   assert.deepEqual(roster.seats.map(s => s.model), MODELS.slice(0, 12))
   assert.deepEqual(Object.keys(roster.extraModels), MODELS.slice(12))
   assert.equal(roster.judgeVoice, JUDGE_VOICE)
-  assert.equal(roster.timeoutMs, 180000)
+  assert.equal(roster.timeoutMs, 0)
   assert.equal(roster.effort, 'high')
   assert.equal(new Set(roster.tags).size, 14)
   for (const s of roster.seats) assert.deepEqual(s.emotions, [])
@@ -353,19 +356,21 @@ test('狼人公开自爆、出戏和水话仅润色一次，合法短辩及主�
   assert.deepEqual(final, original)
 })
 
-test('路由超时重试一次再切热备，主备全断不生成任何选择', async () => {
+test('路由默认不限时，通道超时重试一次再切热备，主备全断不生成任何选择', async () => {
   const seen = []
+  const limits = []
   const router = createRouter({ executors: {
     codebuddy: async options => {
       seen.push(options.model)
       assert.equal(options.effort, 'high')
-      assert.equal(options.timeoutMs, 180000)
+      limits.push(options.timeoutMs)
       throw Object.assign(Error('超时'), { code: 'ETIMEDOUT' })
     },
     doubao: async ({ model }) => { seen.push(model); return { model, data: {} } }
   } })
   assert.equal((await router.invoke(6, {})).model, 'person-deepseek-v4-1-flash-261017')
   assert.deepEqual(seen, ['deepseek-v4.1-flash','deepseek-v4.1-flash','person-deepseek-v4-1-flash-261017'])
+  assert.deepEqual(limits, [0, 0])
   await assert.rejects(router.invoke(5, {}), e => e instanceof AggregateError && e.errors.length === 3)
   await assert.rejects(router.invoke(13, {}), RangeError)
 })
@@ -407,6 +412,30 @@ test('非 Codex 默认四路并发，保留任务顺序', async () => {
   assert.equal(peak, 4)
   assert.deepEqual(results, ids(10))
   await assert.rejects(runBatch([], 0), RangeError)
+})
+
+test('命令行默认、零和非有限时限均不设强杀定时器，正数仍会超时', async t => {
+  const timer = t.mock.method(globalThis, 'setTimeout')
+  for (const timeoutMs of [undefined, 0, -1, Infinity, NaN]) {
+    assert.equal(await execute(process.execPath, ['-e', 'process.stdout.write("完成")'], { timeoutMs }), '完成')
+  }
+  assert.equal(timer.mock.callCount(), 0)
+  await assert.rejects(execute(process.execPath, ['-e', 'setTimeout(()=>{},10000)'], { timeoutMs: 20 }),
+    { code: 'ETIMEDOUT' })
+  assert.equal(timer.mock.calls[0].arguments[1], 20)
+})
+
+test('Codex 零时限等到外部锁释放，显式时限也覆盖进程内排队', async t => {
+  const lockDir = join(await temp(t), 'lock')
+  await mkdir(lockDir)
+  const queued = withCodexLock(() => '已获取', { lockDir, timeoutMs: 0 })
+  const expired = t.mock.fn()
+  await assert.rejects(withCodexLock(expired, { lockDir, timeoutMs: 20 }), /等待整机 Codex 锁超时/)
+  await rm(lockDir, { recursive: true })
+  assert.equal(await queued, '已获取')
+  await withCodexLock(() => {}, { lockDir })
+  assert.equal(expired.mock.callCount(), 0)
+  await assert.rejects(access(lockDir))
 })
 
 test('Codex 进程内排队，原子目录锁独占，外部持锁时热备且不碰原锁', async t => {
@@ -543,15 +572,19 @@ else {
 `, { mode: 0o700 })
   const jsonSchema = {type:'object'}
   const options = { systemPrompt:'系统', userPrompt:'本席', jsonSchema, timeoutMs:10000 }
-  const a = await agy({...options, model:'agy'})
+  const a = await agy({...options, model:'agy', timeoutMs:9001})
   assert.equal(a.provider, 'agy')
   assert.deepEqual(a.data.args.slice(0,8), ['--model','agy','--effort','high','--input-format','stream-json','--output-format','stream-json'])
   assert.deepEqual(JSON.parse(a.data.input), {event:'user',message:{content:'系统\n\n本席'}})
   assert.deepEqual(a.data.schema, jsonSchema)
-  assert.ok(a.data.args.includes('10s'))
+  assert.deepEqual(a.data.args.slice(-2), ['--print-timeout','10s'])
+  const defaults = await agy({model:'agy', jsonSchema})
+  assert.deepEqual(defaults.data.args.slice(-2), ['--print-timeout','0s'])
   await assert.rejects(access(a.data.args[a.data.args.indexOf('--json-schema')+1]))
   const long = '甲'.repeat(50000)
-  const large = await agy({...options, model:'agy', userPrompt:long})
+  const large = await agy({...options, model:'agy', userPrompt:long, timeoutMs:0})
+  assert.deepEqual(large.data.args.slice(-2), ['--print-timeout','0s'])
+  await assert.rejects(agy({...options, model:'hang', timeoutMs:20}), {code:'ETIMEDOUT'})
   assert.deepEqual(JSON.parse(large.data.input), {event:'user',message:{content:'系统\n\n' + long}})
   const b = await codebuddy({...options, model:'codebuddy'})
   assert.equal(b.data.input,'本席')
@@ -561,7 +594,7 @@ else {
   assert.equal(d.data.noUpdate, '1')
   assert.ok(d.data.input.includes('系统\n\n本席') && d.data.input.includes(JSON.stringify(jsonSchema)))
   assert.deepEqual(d.data.args.slice(-2),['-p','-'])
-  const c = await codex({...options, model:'codex'})
+  const c = await codex({...options, model:'codex', timeoutMs:0})
   assert.equal(c.data.input,'系统\n\n本席')
   assert.equal(c.data.home, await realpath(home))
   assert.deepEqual(c.data.schema, jsonSchema)
@@ -657,6 +690,51 @@ for file in ('p-0.wav','p-13.wav','p-01.wav','p-1.wav/../1-1.wav','d-p-1.wav'):
 `,path,dir])
 })
 
+function mockTTS(t, reply) {
+  return t.mock.method(http, 'request', (url, options, respond) => {
+    const req = new EventEmitter()
+    req.end = body => {
+      const data = reply(url.pathname, body && JSON.parse(body))
+      if (data === undefined) {
+        options.signal.addEventListener('abort', () => req.emit('error', options.signal.reason), { once:true })
+        return
+      }
+      respond(Object.assign(Readable.from([JSON.stringify(data)]), { statusCode: data ? 200 : 503 }))
+    }
+    return req
+  })
+}
+
+test('语音合成默认及零时限只听停局信号，显式时限和控制接口仍可中断', async t => {
+  env(t, 'WEREWOLF_TTS_DISABLED', '0')
+  env(t, 'WEREWOLF_TTS_TOKEN', 'test')
+  env(t, 'WEREWOLF_TTS_URL', 'http://127.0.0.1:12345')
+  env(t, 'WEREWOLF_TTS_TIMEOUT_MS', null)
+  const client = createTTSClient()
+  const timers = t.mock.method(AbortSignal, 'timeout')
+  t.mock.method(console, 'warn', () => {})
+  const audio = {ok:true,cues:[[0,'第一句']],duration:3,sampleRate:44100}
+  const requests = mockTTS(t, (path, data) => path !== '/synthesize' ? {ok:true} : data.text ? audio : undefined)
+  assert.deepEqual(await client.synthesize({text:'第一句'}), audio)
+  assert.equal(requests.mock.calls[0].arguments[1].signal, undefined)
+  assert.equal(requests.mock.calls[0].arguments[1].timeout, 0)
+  process.env.WEREWOLF_TTS_TIMEOUT_MS = '0'
+  const controller = new AbortController()
+  const pending = client.synthesize({}, {signal:controller.signal})
+  assert.equal(requests.mock.calls[1].arguments[1].signal, controller.signal)
+  assert.equal(timers.mock.callCount(), 0)
+  controller.abort()
+  assert.deepEqual(await pending, {ok:false,fallback:true})
+  process.env.WEREWOLF_TTS_TIMEOUT_MS = '10'
+  const timed = client.synthesize({}, {signal:new AbortController().signal})
+  await wait(20)
+  assert.deepEqual(await timed, {ok:false,fallback:true})
+  assert.equal(requests.mock.calls[2].arguments[1].signal.reason.name, 'TimeoutError')
+  await client.health()
+  await client.cancel('game')
+  assert.deepEqual(timers.mock.calls.map(c => c.arguments[0]), [10, 3000, 3000])
+})
+
 test('语音禁用、复用实例、服务异常和子进程不可用时返回字幕降级', async t => {
   const fallback = {ok:false,fallback:true}
   t.mock.method(console, 'warn', () => {})
@@ -665,14 +743,11 @@ test('语音禁用、复用实例、服务异常和子进程不可用时返回�
   env(t, 'WEREWOLF_TTS_DISABLED', '0')
   env(t, 'WEREWOLF_TTS_TOKEN', '外部实例密钥')
   env(t, 'WEREWOLF_TTS_URL', 'http://127.0.0.1:12345/')
-  const fetcher = t.mock.method(globalThis, 'fetch', async url => {
-    if (url.endsWith('/health')) return Response.json({ok:true, ready:true})
-    return new Response('', {status:503})
-  })
+  const fetcher = mockTTS(t, path => path === '/health' ? {ok:true, ready:true} : null)
   assert.equal((await health()).ready, true)
   assert.deepEqual(await synthesize({text:'测试'}), fallback)
   assert.equal(fetcher.mock.calls[0].arguments[1].headers['X-TTS-Token'], '外部实例密钥')
-  assert.equal(fetcher.mock.calls[1].arguments[0], 'http://127.0.0.1:12345/synthesize')
+  assert.equal(fetcher.mock.calls[1].arguments[0].href, 'http://127.0.0.1:12345/synthesize')
   env(t, 'WEREWOLF_TTS_URL', null)
   env(t, 'WEREWOLF_TTS_PYTHON', join(await temp(t), 'missing'))
   assert.deepEqual(await health(), fallback)
@@ -801,16 +876,42 @@ setTimeout(()=>process.exit(1),10000)
   env(t, 'WEREWOLF_TTS_URL', null)
   env(t, 'WEREWOLF_TTS_PYTHON', exe)
   env(t, 'WEREWOLF_TTS_TEST_LOG', log)
+  env(t, 'WEREWOLF_TTS_START_TIMEOUT_MS', null)
   t.mock.method(console, 'warn', () => {})
-  t.mock.method(globalThis, 'fetch', async url => url.endsWith('/health') ?
-    Response.json({ok:true, ready:true}) :
-    Response.json({ok:true, cues:[[0,'第一句'],[0,'第二句']],duration:3,sampleRate:44100}))
+  const timer = t.mock.method(globalThis, 'setTimeout')
+  mockTTS(t, path => path === '/health' ? {ok:true, ready:true} :
+    {ok:true, cues:[[0,'第一句'],[0,'第二句']],duration:3,sampleRate:44100})
   try {
     const [a,b] = await Promise.all([health(), health()])
     assert.ok(a.ready && b.ready)
+    assert.equal(timer.mock.callCount(), 0)
     assert.deepEqual(await synthesize({text:'你好'}), {ok:false,fallback:true})
   } finally { await stop() }
   assert.equal(await readFile(log, 'utf8'), '启动关闭')
+})
+
+test('语音预热零时限允许停局退出等待，显式时限终止未就绪的子进程', async t => {
+  const exe = join(await temp(t), 'python')
+  await writeFile(exe, '#!/usr/bin/env node\nsetTimeout(()=>{},10000)\n', {mode:0o700})
+  env(t, 'WEREWOLF_TTS_DISABLED', '0')
+  env(t, 'WEREWOLF_TTS_URL', null)
+  env(t, 'WEREWOLF_TTS_PYTHON', exe)
+  env(t, 'WEREWOLF_TTS_START_TIMEOUT_MS', '0')
+  const warn = t.mock.method(console, 'warn', () => {})
+  const timer = t.mock.method(globalThis, 'setTimeout')
+  const client = createTTSClient()
+  try {
+    const controller = new AbortController()
+    const pending = client.synthesize({}, {signal:controller.signal})
+    assert.equal(timer.mock.callCount(), 0)
+    controller.abort()
+    assert.deepEqual(await pending, {ok:false,fallback:true})
+    assert.equal(warn.mock.callCount(), 0)
+    await client.stop()
+    process.env.WEREWOLF_TTS_START_TIMEOUT_MS = '20'
+    assert.deepEqual(await client.health(), {ok:false,fallback:true})
+    assert.match(warn.mock.calls[0].arguments[0], /预热超时/)
+  } finally { await client.stop() }
 })
 
 test('明确的非法终稿只消耗私下纠错，无卷、崩溃和限额才容灾', async () => {
@@ -853,11 +954,13 @@ test('路由按本局参与者选模型，润色只用主通道，保留初稿�
   assert.deepEqual(models,[roster.seats[2].primary.model])
   const original={choice:{action:'发言',text:'随便。'},monologue:'私记',tags:['试探'],voice_emotion:'生气'}
   const edited={choice:{action:'发言',text:'我听到的证词前后不一。'},monologue:'改写',tags:['改写'],voice_emotion:'惊讶'}
-  let locked=false
+  let locked=false, polishRequest
   const result=await decide(forKind('speak'),async()=>({data:original}),{
     lock:()=>{locked=true},
-    polish:async()=>{assert.ok(locked);return {data:edited}}
+    polish:async(_,request)=>{assert.ok(locked);polishRequest=request;return {data:edited}}
   })
+  assert.equal(polishRequest.polish,true)
+  assert.equal(polishRequest.timeoutMs,undefined)
   assert.deepEqual(result,{...original,choice:edited.choice})
 })
 
@@ -868,7 +971,7 @@ test('中止锁排队、持锁进程和外部锁等待，归还目录后才完�
   const owner=new AbortController()
   const held=withCodexLock(async()=>{
     entered.resolve()
-    await execute(process.execPath,['-e','setTimeout(()=>{},10000)'],{signal:owner.signal})
+    await execute(process.execPath,['-e','setTimeout(()=>{},10000)'],{timeoutMs:0,signal:owner.signal})
   },{lockDir,signal:owner.signal})
   await entered.promise
   const waiting=new AbortController()
@@ -880,7 +983,7 @@ test('中止锁排队、持锁进程和外部锁等待，归还目录后才完�
   await assert.rejects(access(lockDir))
   await mkdir(lockDir)
   const external=new AbortController()
-  const pending=withCodexLock(()=>assert.fail('不可占用外部锁'),{lockDir,signal:external.signal})
+  const pending=withCodexLock(()=>assert.fail('不可占用外部锁'),{lockDir,timeoutMs:0,signal:external.signal})
   await wait(5)
   external.abort()
   await assert.rejects(pending,{name:'AbortError'})

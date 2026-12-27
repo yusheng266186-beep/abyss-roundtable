@@ -1,7 +1,10 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import http from 'node:http'
+import https from 'node:https'
 import { createInterface } from 'node:readline'
+import { json } from 'node:stream/consumers'
 import { fileURLToPath } from 'node:url'
 import { childEnv } from './cli/common.js'
 
@@ -9,6 +12,24 @@ const script = fileURLToPath(new URL('./tts_daemon.py', import.meta.url))
 const python = fileURLToPath(new URL('../../tts-voice-test/.venv/bin/python', import.meta.url))
 const local = 'http://127.0.0.1:3911'
 const fallback = { ok: false, fallback: true }
+
+// 内置 fetch 等待响应头仍有默认时限。独立连接只受本次请求的信号控制，不跟随重定向。
+function requestJson(url, key, payload, signal) {
+  const transport = url.protocol === 'https:' ? https : http
+  return new Promise((resolve, reject) => {
+    const req = transport.request(url, {
+      method: payload ? 'POST' : 'GET', agent: false, timeout: 0, signal,
+      headers: { 'X-TTS-Token': key, 'Content-Type': 'application/json' }
+    }, response => {
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        response.destroy()
+        reject(new Error('语音服务返回 ' + response.statusCode))
+      } else resolve(json(response))
+    })
+    req.on('error', reject)
+    req.end(JSON.stringify(payload))
+  })
+}
 
 function validClock({ cues, duration, sampleRate }) {
   return sampleRate === 44100 && Number.isFinite(duration) && Array.isArray(cues) &&
@@ -29,10 +50,12 @@ export function createTTSClient(root = process.env.WEREWOLF_REPLAY_ROOT) {
     process.once('exit', terminate)
     closed = new Promise(resolve => proc.once('close', resolve))
     starting = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timeoutMs = Number(process.env.WEREWOLF_TTS_START_TIMEOUT_MS)
+      let timer
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) timer = setTimeout(() => {
         reject(new Error('语音预热超时'))
         terminate()
-      }, Number(process.env.WEREWOLF_TTS_START_TIMEOUT_MS || 30000))
+      }, timeoutMs)
       proc.stderr.resume()
       const lines = createInterface({ input: proc.stdout })
       lines.on('line', line => {
@@ -77,15 +100,14 @@ export function createTTSClient(root = process.env.WEREWOLF_REPLAY_ROOT) {
       signal?.throwIfAborted()
       const key = base ? process.env.WEREWOLF_TTS_TOKEN : secret
       if (!key) throw new Error('语音服务缺少密钥')
-      const timeout = AbortSignal.timeout(endpoint === '/synthesize' ?
-        Number(process.env.WEREWOLF_TTS_TIMEOUT_MS || 90000) : 3000)
-      const response = await fetch((base || local).replace(/\/$/, '') + endpoint, {
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error',
-        headers: { 'X-TTS-Token': key, 'Content-Type': 'application/json' },
-        ...(payload && { method: 'POST', body: JSON.stringify(payload) })
-      })
-      if (!response.ok) throw new Error('语音服务返回 ' + response.status)
-      const data = await response.json()
+      const timeoutMs = endpoint === '/synthesize' ? Number(process.env.WEREWOLF_TTS_TIMEOUT_MS) : 3000
+      let requestSignal = signal
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        const timeout = AbortSignal.timeout(timeoutMs)
+        requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+      }
+      const url = new URL((base || local).replace(/\/$/, '') + endpoint)
+      const data = await requestJson(url, key, payload, requestSignal)
       if (!data.ok || endpoint === '/synthesize' && !validClock(data)) throw new Error('语音服务或字幕时钟无效')
       return data
     } catch (error) {

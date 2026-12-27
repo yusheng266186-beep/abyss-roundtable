@@ -173,7 +173,8 @@ export class GameEngine {
 
   call(id, request) {
     this.checkActive()
-    const signal = request.polish ? AbortSignal.any([this.signal, AbortSignal.timeout(request.timeoutMs)]) : this.signal
+    const signal = request.polish && request.timeoutMs > 0
+      ? AbortSignal.any([this.signal, AbortSignal.timeout(request.timeoutMs)]) : this.signal
     return this.invoke(id, { ...request, seatRoute: this.config.seats[id - 1].model, signal })
   }
 

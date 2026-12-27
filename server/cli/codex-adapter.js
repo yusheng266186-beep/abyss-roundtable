@@ -11,22 +11,26 @@ export const lockPath = () => process.env.CODEX_LOCK_DIR || '/tmp/codex-commande
 
 let tail = Promise.resolve()
 
-export function withCodexLock(task, { lockDir = lockPath(), timeoutMs = 180000, signal } = {}) {
+export function withCodexLock(task, { lockDir = lockPath(), timeoutMs = 0, signal } = {}) {
   if (signal?.aborted) return Promise.reject(signal.reason)
   const previous = tail
+  const deadline = Number.isFinite(timeoutMs) && timeoutMs > 0 ? performance.now() + timeoutMs : null
+  const expired = () => new Error('等待整机 Codex 锁超时')
+  let queueError
   const run = previous.then(async () => {
-    const deadline = performance.now() + timeoutMs
+    if (queueError) throw queueError
     let acquired = false
     while (!acquired) {
       signal?.throwIfAborted()
+      if (deadline !== null && performance.now() >= deadline) throw expired()
       try {
         await mkdir(lockDir, { mode: 0o700 })
         acquired = true
       } catch (error) {
         if (error.code !== 'EEXIST') throw error
-        const remaining = deadline - performance.now()
-        if (remaining <= 0) throw new Error('等待整机 Codex 锁超时')
-        await wait(Math.min(250, remaining), undefined, { signal })
+        const delay = deadline === null ? 250 : Math.min(250, deadline - performance.now())
+        if (delay <= 0) throw expired()
+        await wait(delay, undefined, { signal })
       }
     }
     const pid = join(lockDir, 'pid')
@@ -40,12 +44,22 @@ export function withCodexLock(task, { lockDir = lockPath(), timeoutMs = 180000, 
     }
   })
   tail = run.catch(() => {})
-  if (!signal) return run
+  if (!signal && deadline === null) return run
   // 尚在进程内排队的调用可以立即退出，已持锁的调用须等 finally 归还锁。
   return new Promise((resolve, reject) => {
-    const cancel = () => reject(signal.reason)
-    signal.addEventListener('abort', cancel, { once: true })
-    previous.then(() => signal.removeEventListener('abort', cancel))
+    const cancel = () => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    const timer = deadline === null ? undefined : setTimeout(() => {
+      queueError = expired()
+      reject(queueError)
+    }, timeoutMs)
+    signal?.addEventListener('abort', cancel, { once: true })
+    previous.then(() => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', cancel)
+    })
     run.then(resolve, reject)
   })
 }

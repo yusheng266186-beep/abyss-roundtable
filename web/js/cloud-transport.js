@@ -1,7 +1,15 @@
 import {singleHtml} from './assets.js'
 
 // 白板只携带老师会话。对象直链、本地素材和中继分别发起请求，互不转发凭据。
-const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+const pause=(ms,signal)=>new Promise((resolve,reject)=>{
+  signal.throwIfAborted()
+  const cancel=()=>{clearTimeout(timer);reject(signal.reason)}
+  const timer=setTimeout(()=>{
+    signal.removeEventListener('abort',cancel)
+    resolve()
+  },ms)
+  signal.addEventListener('abort',cancel,{once:true})
+})
 const local=async(path,signal)=>{
   const res=await fetch(path,{signal,mode:'same-origin',credentials:'omit',redirect:'error',cache:'no-store'})
   if (res.ok) return res.json()
@@ -33,10 +41,13 @@ export function createCloudTransport(address,offline,spectator=false) {
   }
   const key='arena.teacher.'+gateway
   let session,expiry,generation=0,onLock,lastState
+  let commands=new AbortController()
   const locked=()=>!session || session.expiresAt<=Date.now()
   function lock() {
     clearTimeout(expiry)
     generation++
+    commands.abort(Error('已退出遥控'))
+    commands=new AbortController()
     session=lastState=null
     try {sessionStorage.removeItem(key)} catch { /* 存储不可用 */ }
     onLock?.()
@@ -56,7 +67,7 @@ export function createCloudTransport(address,offline,spectator=false) {
     const res=await fetch(gateway+path,{method:data?'POST':'GET',mode:'cors',credentials:'omit',redirect:'error',
       referrerPolicy:'no-referrer',signal:signal?AbortSignal.any([timeout,signal]):timeout,
       headers:{...(auth && {Authorization:'Bearer '+ticket.token}),...(data && {'Content-Type':'application/json'})},
-      body:data && JSON.stringify(data)}).catch(()=>{throw Error('暂时无法连接云中继')})
+      body:data && JSON.stringify(data)}).catch(()=>{signal?.throwIfAborted();throw Error('暂时无法连接云中继')})
     if (auth && res.status===403 && version===generation) lock()
     const value=await res.json()
     if (version!==generation) throw Error('已退出遥控')
@@ -98,21 +109,20 @@ export function createCloudTransport(address,offline,spectator=false) {
   }
   async function command(type,data,signal) {
     if (locked()) throw Error('请先解锁老师遥控')
-    const version=generation
+    signal=signal?AbortSignal.any([commands.signal,signal]):commands.signal
+    signal.throwIfAborted()
     if (!(await current(signal)).online) throw Error('家里主机当前离线')
     const {cmdId}=await request('/teacher/command',{...data,type},signal)
-    const end=Date.now()+(['sync','backfill','deleteReplay'].includes(type)?1800000:90000)
-    for (let i=0;Date.now()<end;i++) {
-      await pause(i<5?750:3000)
-      if (version!==generation) throw Error('已退出遥控')
-      const ack=await request('/teacher/command/'+cmdId,undefined,signal)
-      if (ack.status==='pending') continue
-      if (ack.status!=='ok') throw Error(ack.error || '遥控未执行')
-      if (['sync','backfill','deleteReplay','clearMemory'].includes(type)) return ack.result
-      const state=await current(signal)
-      return type==='probe'?state.health:state
-    }
-    throw Error('回执尚未到达，请刷新主机状态')
+    let ack,attempt=0
+    do {
+      await pause(attempt++<5?750:3000,signal)
+      ack=await request('/teacher/command/'+cmdId,undefined,signal)
+    } while (ack.status==='pending')
+    signal.throwIfAborted()
+    if (ack.status!=='ok') throw Error(ack.error || '遥控未执行')
+    if (['sync','backfill','deleteReplay','clearMemory'].includes(type)) return ack.result
+    const state=await current(signal)
+    return type==='probe'?state.health:state
   }
   async function api(path,{data,method=data?'POST':'GET',signal}={}) {
     if (path==='state') return current(signal)

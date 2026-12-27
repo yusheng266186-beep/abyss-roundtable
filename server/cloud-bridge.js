@@ -59,7 +59,8 @@ export async function syncStaticAssetsToCloud({ cos, webRoot, prefix = 'arena/',
 }
 
 const run = promisify(execFile)
-export async function transcodeAudioToM4a(wavPath, m4aPath) {
+export async function transcodeAudioToM4a(wavPath, m4aPath, { signal } = {}) {
+  signal?.throwIfAborted()
   const source = await lstat(wavPath)
   if (!source.isFile() || !wavPath.endsWith('.wav') || !m4aPath.endsWith('.m4a')) throw Error('转码路径无效')
   const cache = await lstat(m4aPath).catch(error => { if (error.code !== 'ENOENT') throw error })
@@ -68,9 +69,13 @@ export async function transcodeAudioToM4a(wavPath, m4aPath) {
   const tmp = m4aPath + '.' + randomUUID() + '.m4a'
   const encode = codec => run(process.env.FFMPEG_BIN || 'ffmpeg', ['-v','error','-nostdin','-y','-i',wavPath,
     '-vn','-c:a',codec,'-b:a','64k','-ac','1','-movflags','+faststart',tmp],
-    { timeout: 120000, env: { PATH: process.env.PATH, HOME: process.env.HOME } })
+    { signal, env: { PATH: process.env.PATH, HOME: process.env.HOME } })
   try {
-    await encode('aac_at').catch(() => encode('aac'))
+    await encode('aac_at').catch(() => {
+      signal?.throwIfAborted()
+      return encode('aac')
+    })
+    signal?.throwIfAborted()
     if (!(await lstat(tmp)).size) throw Error('转码结果为空')
     await rename(tmp, m4aPath)
     return m4aPath

@@ -1,6 +1,6 @@
 {
   "effort": "high",
-  "timeoutMs": 180000,
+  "timeoutMs": 0,
   "judgeVoice": "灵决冥",
   "tags": [
     "[Breathing]", "[Cough]", "[Sigh]", "[Laughter]", "[Uhm]",

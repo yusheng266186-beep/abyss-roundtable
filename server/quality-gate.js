@@ -67,7 +67,7 @@ export async function decide(context, invoke, { polish = invoke, lock } = {}) {
   if (rewrite) {
     try {
       const prompt = compilePrompts(context, { rewrite, draft: original.choice.text })
-      const response = await polish(turn.seat, { ...prompt, polish: true, timeoutMs: 15000 })
+      const response = await polish(turn.seat, { ...prompt, polish: true })
       const edited = qualityGate(turn, response?.data, { role, rewritten: true })
       if (edited.choice?.action === '发言') original.choice.text = edited.choice.text
     } catch { /* 初稿已经锁定，润色失败不影响本回合 */ }

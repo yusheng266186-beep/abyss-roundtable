@@ -43,7 +43,7 @@ export function childEnv(service, extra = {}) {
 const maxOutput = 2 * 1024 * 1024
 
 // 超时、停局和输出超限都终止整组，等管道与进程实际关闭后再清理锁。
-export function execute(bin, args, { cwd, provider, env, input = '', timeoutMs = 180000, signal }) {
+export function execute(bin, args, { cwd, provider, env, input = '', timeoutMs = 0, signal }) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted()
     const proc = spawn(bin, args, { cwd, env: childEnv(provider, env), detached: true })
@@ -64,7 +64,10 @@ export function execute(bin, args, { cwd, provider, env, input = '', timeoutMs =
     signal?.addEventListener('abort', killGroup, { once: true })
     proc.stdin.on('error', error => { if (error.code !== 'EPIPE') fail(error) })
     proc.stdin.end(input)
-    const timer = setTimeout(() => fail(Object.assign(new Error('命令行进程超时'), { code: 'ETIMEDOUT' })), timeoutMs)
+    let timer
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => fail(Object.assign(new Error('命令行进程超时'), { code: 'ETIMEDOUT' })), timeoutMs)
+    }
     proc.once('error', error => { fault ??= error })
     proc.once('close', code => {
       clearTimeout(timer)
@@ -82,7 +85,7 @@ export function execute(bin, args, { cwd, provider, env, input = '', timeoutMs =
 
 export async function invokeCLI(provider, request, run) {
   const { model, effort = 'high', systemPrompt = '', userPrompt = '', jsonSchema,
-    timeoutMs = 180000, cwd, signal } = request
+    timeoutMs = 0, cwd, signal } = request
   signal?.throwIfAborted()
   const start = performance.now()
   const folder = await mkdtemp(join(tmpdir(), 'werewolf-'))
