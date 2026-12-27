@@ -1,11 +1,67 @@
-// 单局图表只接收 project 的结果。身份、私屏密录和公开点名分轨，发言永不充当选票。
+// 图表只消费投影视图。旧录像回溯仅读取当前幕及之前已获授权的导演帧。
 import {directStatements} from './cues.js'
 import {accordion,roundMenu} from './controls.js'
-import {validate,numbers} from './protocol.js'
+import {validate,numbers,cleanNight} from './protocol.js'
 import {nightRecords,protectedGood,pivotalVote,currentRatings} from './scoring.js'
 import {safe,glyph,icon,bottles} from './icons.js'
 
 export const face=(view,id)=>view.identities?.[id] || (view.result && view.roles?.[id])
+const guardTarget=night=>night.guard?.target ?? night.guard
+const clashed=night=>night.clash ?? (!!night.save && guardTarget(night)===night.save)
+
+export function collectDirectorNights(frames,upToIndex=frames.length-1) {
+  const nights=new Map()
+  let game
+  for (let i=0;i<=upToIndex && i<frames.length;i++) {
+    const frame=frames[i],{day,phase,observer}=frame
+    if (frame.human || frame.seat) return []
+    if (game!==frame.game) {
+      game=frame.game
+      nights.clear()
+    }
+    const o=frame.identities?frame:observer
+    if (phase==='night' && (o?.identities || o?.fx || o?.nights)) {
+      const night=nights.get(day) || {day,pending:true,plots:[]}
+      nights.set(day,night)
+      const actor=o.source || o.speaker
+      const target=o.target || 0
+      if (o.fx==='plot' && o.dialogue) {
+        const round=o.round || (o.title?.endsWith('之二')?2:night.plots.length+1)
+        night.plots.push({round,entries:o.dialogue})
+      } else if (o.fx==='knife') {
+        night.knife=target
+        night.knifeSource=actor
+      } else if (o.fx==='guard' || o.fx==='pass' && (o.role || o.identities?.[actor])==='守卫') night.guard=target
+      else if (o.fx==='inspect') night.check={actor,target,result:o.inspectResult}
+      else if (o.fx==='poison') night.poison=target
+      else if (o.fx==='save' || o.fx==='clash') {
+        night.save=target
+        night.clash=o.fx==='clash' || !!o.clash || target===guardTarget(night)
+        if (night.clash) night.guard??=target
+      }
+    } else if (phase==='dawn' && nights.has(day)) {
+      const night=nights.get(day)
+      night.pending=false
+      // 只给黎明公告实际移出的席位标死因。半途接入旧直播时保留未知状态。
+      night.deaths=frame.gone.map(id=>({id,cause:id===night.poison?'毒死':
+        id===night.save && clashed(night)?'奶穿死':id===night.knife?'刀死':'出局'}))
+    }
+    const settled=o?.nights || (phase==='end' && (o?.identities || nights.size) && frame.finale?.nights)
+    if (settled) for (const item of settled) {
+      const prior=nights.get(item.day)
+      const plots=new Map([...(prior?.plots || []),...(item.plots || [])].map(p=>[p.round,p]))
+      const night={...item,pending:item.pending ?? false,plots:[...plots.values()].sort((a,b)=>a.round-b.round)}
+      if (prior?.knifeSource) night.knifeSource??=prior.knifeSource
+      if (prior?.guard===0) night.guard??=0
+      if (phase==='end' && !night.pending) night.knife??=0
+      if (night.save) night.clash=clashed(night)
+      nights.set(item.day,night)
+    }
+  }
+  return [...nights.values()].sort((a,b)=>a.day-b.day).map(cleanNight)
+}
+
+export const directorNights=view=>view.identities?(view.nights || view.finale?.nights || []):[]
 const hues={狼人:'#ff826b',预言家:'#a5caff',女巫:'#d6afff',守卫:'#6fe0e2',猎人:'#ffb469',平民:'#f7dfac'}
 const round=n=>Math.round(n*10)/10
 const circle=(r,attr='')=>`<circle r="${r}" ${attr}/>`
@@ -52,9 +108,35 @@ export function mentions(list) {
 const flowNames={elect:'竞选',vote:'放逐',revote:'复票',support:'支持',doubt:'质疑',shot:'枪决'}
 const filters=[['vote','票选','放逐与竞选'],['heavy','×1.5','警长加权'],['changed','改投','复票改投'],
   ['support','支持','发言支持'],['doubt','质疑','发言质疑'],['shot','枪决','开枪']]
-function edge(points,{from,to,type,heavy,changed},offset) {
+const nightFilters=[['knife','落刀','狼队落刀'],['guard','守护','守卫守护'],['inspect','查验','预言家查验'],['medicine','救/毒','女巫救治与毒杀']]
+function skillArcs(view,night) {
+  const arcs=[]
+  const {day,knife,knifeSource,guard,check,save,poison}=night
+  const seat=role=>view.config.seats.find(({id})=>view.identities[id]===role &&
+    !view.history.some(h=>h.day<day && h.gone?.includes(id)))?.id
+  const add=(type,role,from,to,label)=>{
+    if (from && to) arcs.push({from,to,type,skill:role+' '+from+'号 → '+to+'号 · '+label})
+  }
+  add('knife','狼队',knifeSource || night.plots?.[0]?.entries[0]?.id || seat('狼人'),knife,'落刀')
+  add('guard','守卫',guard?.actor || seat('守卫'),guardTarget(night),'守护')
+  if (check) add('inspect','预言家',check.actor || check.id || seat('预言家'),check.target,'查验（'+check.result+'）')
+  if (save) add('medicine','女巫',seat('女巫'),save,clashed(night)?'救治（奶穿）':'救治')
+  if (poison) add('medicine','女巫',seat('女巫'),poison,'毒杀')
+  return arcs
+}
+function edge(points,{from,to,type,heavy,changed,skill},offset) {
   const a=points[from],b=points[to]
-  if (!a || !b || from===to) return ''
+  if (!a || !b) return ''
+  const title=skill || from+'号 → '+to+'号 · '+flowNames[type]+(heavy?' ×1.5':'')+(changed?' · 改投':'')
+  const group=`<g class="flow ${type}${heavy?' heavy':''}${changed?' changed':''}${skill?' skill filtered':''}" data-from="${from}" data-to="${to}">
+    <title>${safe(title)}</title>`
+  // 自守、自救或自刀沿圆印内侧回环。
+  if (from===to) {
+    if (!skill) return ''
+    const r=82+offset*24
+    return group+`<g transform="translate(${a.x} ${a.y}) rotate(${round(Math.atan2(a.x,-a.y)*180/Math.PI)})">
+      <path d="M-19 23C-76 ${r} 76 ${r} 19 23"/><path class="arrow" transform="translate(19 23) rotate(49)" d="M11 -3 L0 0 L11 3"/></g></g>`
+  }
   const dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy)
   // 顺着切线在圆印外截断，互投的弧线分别在弦的两侧。
   const bend=type==='shot'?0:Math.min(76,len*.15)+offset*34
@@ -66,9 +148,7 @@ function edge(points,{from,to,type,heavy,changed},offset) {
   const angle=p=>Math.atan2(c.y-p.y,c.x-p.x)
   const tip=(p,r)=>[round(p.x+Math.cos(angle(p))*r),round(p.y+Math.sin(angle(p))*r)]
   const path=`M${tip(a,29)}Q${round(c.x)},${round(c.y)} ${tip(b,40)}`
-  const title=from+'号 → '+to+'号 · '+flowNames[type]+(heavy?' ×1.5':'')+(changed?' · 改投':'')
-  return `<g class="flow ${type}${heavy?' heavy':''}${changed?' changed':''}" data-from="${from}" data-to="${to}">
-    <title>${title}</title><path d="${path}"/>${changed || type==='shot'?`<path d="${path}"/>`:''}
+  return group+`<path d="${path}"/>${changed || type==='shot'?`<path d="${path}"/>`:''}
     <path class="arrow" transform="translate(${tip(b,29)}) rotate(${round(angle(b)*180/Math.PI)})" d="M0 0 15 6 12 0 15 -6Z"/></g>`
 }
 export function modelShort(name) {
@@ -79,8 +159,10 @@ export function modelShort(name) {
 }
 export function constellationGraph(view,day) {
   const {history,config}=view,goal=validate(config).goal
-  const days=[...new Set(history.filter(h=>h.shot || h.ballot || h.links?.length).map(h=>h.day))]
+  const nights=directorNights(view)
+  const days=[...new Set([...history.filter(h=>h.shot || h.ballot || h.links?.length),...nights].map(h=>h.day))].sort((a,b)=>a-b)
   day=day || days.at(-1) || view.day
+  const night=nights.find(n=>n.day===day)
   const events=history.filter(h=>h.day===day),points={}
   const nodes=config.seats.map(({id,model},i)=>{
     const t=i*Math.PI*2/config.n
@@ -106,6 +188,7 @@ export function constellationGraph(view,day) {
     if (v.target) arcs.push({from:v.id,to:v.target,type:b.kind,heavy:v.weight===1.5,changed:b.changes?.some(c=>c.id===v.id)})
   }
   for (const {shot} of events) if (shot) arcs.push({from:shot[0],to:shot[1],type:'shot'})
+  if (night) arcs.push(...skillArcs(view,night))
   const lanes=new Map()
   const links=arcs.map(link=>{
     const key=link.from+'/'+link.to,i=lanes.get(key) || 0
@@ -115,10 +198,11 @@ export function constellationGraph(view,day) {
   const dial=[62,117,170,207,216,226,260].map(r=>circle(r)).join('')+
     Array.from({length:72},(_,i)=>`<path transform="rotate(${i*5})" d="M0 -260v${i%6?5:15}${i%6?'':'M0 -201V-64'}"/>`).join('')
   const selector=roundMenu(days,day)
-  return `<section class="star-map"><header>${icon('星盘')}关系星盘 <small>点席号看档案 · 点图例筛选</small>${selector}</header>
+  const legend=night?[...filters,...nightFilters]:filters
+  return `<section class="star-map"><header>${icon('星盘')}关系星盘 <small>点席号看档案 · 图例可多选</small>${selector}</header>
     <svg class="constellation" viewBox="-388 -284 776 572" aria-label="第 ${day} 轮关系星盘">
       <g class="orbit">${dial}</g><g class="axis">${glyph(goal,0,-14,38)}<text y="30">${goal}</text></g>${links}${nodes}</svg>
-    <div class="legend">${filters.map(([key,name,title])=>
+    <div class="legend">${legend.map(([key,name,title])=>
       `<button class="${key}" data-filter="${key}" title="${title}" aria-pressed="false">${name}</button>`).join('')}</div></section>`
 }
 
@@ -190,8 +274,73 @@ const revealed=view=>view.phase==='end' && view.result && view.roles
 const causeMarks={刀死:'狼人',毒死:'毒药',奶穿死:'奶穿',放逐:'放逐',枪决:'枪决',幸存:'选中',出局:'离场'}
 const camp=role=>role==='狼人'?'wolf':role==='平民'?'folk':'god'
 function seal(view,id) {
-  const role=view.roles[id]
+  const role=face(view,id)
   return `<span class="seal ${camp(role)}" title="${id} 号 · ${safe(role)}"><b class="coin">${id}</b>${icon(role)}</span>`
+}
+
+function losses(view,nights) {
+  const lost=new Map()
+  for (const {day,deaths} of nights) {
+    for (const {id,cause} of deaths || []) lost.set(id,{day,cause})
+  }
+  for (const {shot,title,gone,day} of view.history) {
+    if (shot) lost.set(shot[1],{day,cause:'枪决'})
+    else if (title.includes('放逐')) for (const id of gone || []) lost.set(id,{day,cause:'放逐'})
+    else if (title.includes('黎明')) for (const id of gone || []) {
+      if (!lost.has(id)) lost.set(id,{day,cause:'出局'})
+    }
+  }
+  return lost
+}
+
+export function directorRoster(view) {
+  if (!view.identities) return ''
+  const lost=losses(view,directorNights(view))
+  const cards=view.config.seats.map(({id,model})=>{
+    const role=view.identities[id],badge=view.badge===id,alive=view.alive.includes(id)
+    const {day,cause}=lost.get(id) || {}
+    const fate=alive?'存活':day?day+'轮 · '+cause.replace('奶穿死','奶穿'):'出局'
+    const hint=[id+'号',role,model,badge?'警长':'',fate,'打开角色档案'].filter(Boolean).join(' · ')
+    return `<button data-profile="${id}" data-cause="${safe(alive?'存活':cause || '出局')}" title="${safe(hint)}">
+      <strong style="color:${hues[role]}">${seal(view,id)}${safe(role)}</strong>
+      <small>${safe(modelShort(model))}</small><span>${safe(fate)}</span>
+      ${badge?icon('警徽'):''}</button>`
+  })
+  return '<div class="seat-strip" aria-label="全席身份与存活状态">'+cards.join('')+'</div>'
+}
+
+function wolfPlots(view,plots) {
+  if (!plots?.length) return ''
+  const body=plots.map(({round,entries})=>`<section><h4>第 ${safe(round)} 轮</h4>`+
+    entries.map(({id,text})=>`<div><strong>${seal(view,id)}${safe(modelShort(view.config.seats[id-1].model))}</strong>
+      <p>${safe(text)}</p></div>`).join('')+'</section>').join('')
+  return accordion(icon('狼人')+'狼队密谋（'+plots.length+' 轮）',body,'wolf-plots')
+}
+
+export function nightCard(view,night,summary=false) {
+  if (!view.identities) return ''
+  const {day,knife,check,save,poison,pending,deaths,plots}=night
+  const guard=guardTarget(night)
+  const result=pending?'<span class="pending">进行中</span>':!deaths?'':deaths.length?
+    deaths.map(({id,cause})=>`<span class="loss">${icon(causeMarks[cause])}${id}号 ${safe(cause)}</span>`).join(''):
+    '<span class="peace">'+icon('金水')+'平安夜</span>'
+  const actions=[]
+  const add=(mark,verb,id,prefix='',extra='')=>actions.push(`<span class="act" data-action="${mark}">${icon(mark)}${verb}${id?' → '+prefix+seal(view,id):''}${extra}</span>`)
+  if (knife!=null) add('狼人',knife?'狼人落刀':'狼队空刀',knife)
+  if (guard!=null) add('守卫',guard?'守卫守护':'空守',guard)
+  if (check) add('预言家','预言家查验',check.target,'',`<b class="${check.result==='查杀'?'hit':'clear'}">${icon(check.result)}${safe(check.result)}</b>`)
+  if (save) add('解药','女巫解药',save,'救')
+  if (poison) add('毒药','女巫毒药',poison,'毒')
+  if (clashed(night)) add('奶穿','同守同救 · 奶穿')
+  if (summary) for (const h of view.history) {
+    if (h.day!==day) continue
+    if (h.shot) add('枪决','猎人开枪',h.shot[1])
+    else if (h.title.includes('放逐')) for (const id of h.gone || []) add('放逐','白天放逐',id)
+  }
+  const dialogue=wolfPlots(view,plots)
+  const chips=actions.length?'<div class="actions">'+actions.join('')+'</div>':''
+  return `<article class="night-card" data-night="${day}"><header><strong>${icon('轮次')}第 ${day} 夜</strong>${result}</header>
+    ${summary?chips+dialogue:dialogue+chips}</article>`
 }
 
 export const matchRatings=view=>revealed(view)?currentRatings(view):null
@@ -223,18 +372,12 @@ export function profileRating(view,id) {
 
 export function finaleRoster(view,ratings=matchRatings(view)) {
   if (!revealed(view)) return ''
-  const lost=new Map()
-  for (const {day,deaths} of nightRecords(view)) {
-    for (const {id,cause} of deaths) lost.set(id,[cause,day+'夜'+cause.replace('奶穿死','奶穿')])
-  }
-  for (const {shot,title,gone,day} of view.history) {
-    if (shot) lost.set(shot[1],['枪决','猎人枪决'])
-    else if (title.includes('放逐')) for (const id of gone || []) lost.set(id,['放逐',day+'天放逐'])
-  }
+  const lost=losses(view,nightRecords(view))
   const cards=view.config.seats.map(({id,model})=>{
     const role=view.roles[id],alive=view.alive.includes(id)
     const r=ratings.seats[id]
-    const [cause,fate]=alive?['幸存','幸存']:lost.get(id) || ['出局','出局']
+    const {cause,day}=alive?{cause:'幸存'}:lost.get(id) || {cause:'出局'}
+    const fate=cause==='枪决'?'猎人枪决':cause==='放逐'?day+'天放逐':day?day+'夜'+cause.replace('奶穿死','奶穿'):cause
     const hint=[id+' 号',model,role,r.title,r.score+' 分',r.grade,r.comment,'打开角色档案'].filter(Boolean).join(' · ')
     return `<button class="fate-card ${camp(role)}" data-profile="${id}" data-cause="${safe(cause)}"${awardAttr(r)}
       title="${safe(hint)}">

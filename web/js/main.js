@@ -7,7 +7,7 @@ import {teacherButton,settings,lock,locks,bindRounds,entryMode,clearAdmin,liveAd
 import {mountLake} from './salt-lake-gl.js'
 import {layout,captionBreaks,pages,publicTrail,speechScript,readingMs} from './stage.js'
 import {icon,bottles,astrolabe,corners} from './icons.js'
-import {constellationGraph,modelShort} from './charts.js'
+import {collectDirectorNights,constellationGraph,modelShort} from './charts.js'
 import {soundStage,flipTime} from './sfx.js'
 import {judgeClip,extractStance,thoughtTags,formatSpeechHtml} from './cues.js'
 import {safe,changes,seatVote,profile,journal,watermark,logPanel,hall,hallTabs,setupPanel,balance,validText,report,ceremony,finalDelay,museum,
@@ -45,6 +45,7 @@ const unlockBar=$('#unlock')
 const broadcast={pace:'manual',voice:true,memory:true}
 let liveStream,state={status:'idle',links:{}},shareOrigin=cloud?'':location.origin
 const pendingLive=[]
+const liveDirectorFrames=[]
 let stateVersion=0,refreshing,changing=false,probing=false,checking=false,loading,upgrading,archiveVersion=0
 let playingBeforeHall=false
 const probes={}
@@ -52,6 +53,8 @@ const liveAuto=()=>state.pace?.mode==='auto' && !state.pace.paused && state.stat
 const canJoin=()=>!!liveStream && state.blindStart && state.canTakeover
 let director,frame,view,god=true,privateSeat=false,panel='',send,turnDraft
 let draft,perspective,assigned=0,noticeTimer,tab=0,inspected=0,selected
+let logDay,timelineFilter='all'
+const graphFilters=new Set()
 let auto=false,timer,due=0,remaining=0,part=0,parts=[],paused=false
 const btn=name=>$('#bar [data-do="'+name+'"],#popover [data-do="'+name+'"]')
 const inHall=name=>hallTabs.some(([key])=>key===name)
@@ -884,6 +887,7 @@ function drawIdle() {
 }
 // 同步撤去文字、音源、卷宗和画布。只有同一授权流内的本地视角切换可保留原始快照。
 function clearProjection() {
+  liveDirectorFrames.length=0
   frame=view=selected=turnDraft=null
   segments=parts=steps=[]
   stop()
@@ -1014,10 +1018,46 @@ function setup() {
   visual(draftView())
   setupOptions()
 }
-function refreshPanel() {
+// 旧直播只缓存已经演到的暗幕和结算幕。排队等待原声收尾的快照不参与回溯。
+function rememberNight(f) {
+  if (!observing(f) || privateSeat || f.observer.nights) {
+    liveDirectorFrames.length=0
+    return
+  }
+  if (['night','dawn','end'].includes(f.phase)) {
+    const {game,day,phase,observer,gone,finale}=f
+    liveDirectorFrames.push({game,day,phase,observer,gone,finale})
+  }
+}
+function logView() {
+  if (!observing() || !view.identities || view.nights) return view
+  const nights=director?collectDirectorNights(director.frames,director.index):collectDirectorNights(liveDirectorFrames)
+  return {...view,nights}
+}
+function filterGraph() {
+  const active=[]
+  for (const button of sheet.querySelectorAll('[data-filter]')) {
+    const key=button.dataset.filter,on=graphFilters.has(key)
+    button.setAttribute('aria-pressed',on)
+    if (on) active.push(key==='vote'?'.vote,.revote,.elect':'.'+key)
+  }
+  const match=active.join(',') || ':not(.skill)'
+  for (const arc of sheet.querySelectorAll('.flow')) arc.classList.toggle('filtered',!arc.matches(match))
+}
+function refreshPanel(keep=false) {
   if (panel==='log') {
-    sheet.innerHTML=logPanel(view,tab)
-    if (tab===0) $('#scroll').scrollTop=$('#scroll').scrollHeight
+    const top=keep?$('#scroll').scrollTop:0
+    const plots=keep?[...sheet.querySelectorAll('[data-night]:has(.wolf-plots[open])')].map(n=>n.dataset.night):[]
+    if (!view.identities && tab===3) tab=1
+    sheet.innerHTML=logPanel(logView(),tab,timelineFilter,logDay)
+    if (tab===1) filterGraph()
+    if (keep) {
+      $('#scroll').classList.add('refresh')
+      for (const fold of sheet.querySelectorAll('.wolf-plots')) {
+        if (plots.includes(fold.closest('[data-night]').dataset.night)) fold.open=true
+      }
+      $('#scroll').scrollTop=top
+    }
   } else if (panel==='profile') {
     sheet.innerHTML=profile(view,inspected,canJoin())
   } else if (panel==='invite') {
@@ -1090,7 +1130,12 @@ function openPanel(name,id=0) {
   }
   panel=name
   if (name==='profile') inspected=id
-  if (name==='log') tab=id==='thread'?0:1
+  if (name==='log') {
+    tab=id==='thread'?0:id===1 || !view.identities?1:3
+    timelineFilter='all'
+    logDay=undefined
+    graphFilters.clear()
+  }
   refreshPanel()
   updateTransport()
 }
@@ -1143,7 +1188,11 @@ stage.addEventListener('input',e=>{
 stage.addEventListener('change',e=>{
   if (e.target.matches('.track input')) sound.touch()
 })
-bindRounds(sheet,day=>{$('.star-map').outerHTML=constellationGraph(view,day)})
+bindRounds(sheet,day=>{
+  logDay=day
+  $('.star-map').outerHTML=constellationGraph(logView(),day)
+  filterGraph()
+})
 // 沿席位聚焦关联线，不改变本轮已公开的票型。
 function traceSeat(target) {
   const map=target.closest?.('.constellation')
@@ -1204,17 +1253,22 @@ sheet.onclick=e=>{
     return
   }
   if (b.dataset.filter) {
-    const active=b.getAttribute('aria-pressed')!=='true'
-    for (const key of sheet.querySelectorAll('[data-filter]')) key.setAttribute('aria-pressed',active && key===b)
-    const match=b.dataset.filter==='vote'?'.vote,.revote,.elect':'.'+b.dataset.filter
-    for (const arc of sheet.querySelectorAll('.flow')) arc.classList.toggle('filtered',active && !arc.matches(match))
-    return
+    const key=b.dataset.filter
+    if (!graphFilters.delete(key)) graphFilters.add(key)
+    return filterGraph()
+  }
+  if (b.dataset.timeline) {
+    if (timelineFilter===b.dataset.timeline) return
+    timelineFilter=b.dataset.timeline
+    refreshPanel()
+    $('#scroll').classList.add('refresh')
+    return sheet.querySelector('[data-timeline][aria-pressed=true]').focus({preventScroll:true})
   }
   if (b.dataset.join) return takeover(+b.dataset.join)
   if (b.dataset.tab!==undefined) {
     sound.touch()
     tab=+b.dataset.tab
-    refreshPanel()
+    return refreshPanel()
   }
   const {key,value}=b.dataset
   if (!key) return
@@ -1517,6 +1571,7 @@ const connectionText={
   closed:'观演凭证已失效或连接已关闭 · 请核对本局链接'
 }
 function showLive(f) {
+  rememberNight(f)
   if (f.phase==='end' && frame?.phase==='end' && frame.game===f.game) {
     frame=f
     view=project(frame,observing(),privateSeat)
@@ -1527,7 +1582,7 @@ function showLive(f) {
       if (!$('#report').classList.contains('expanded')) notice('全员赛后复盘与心得已更新')
     }
   } else render(f,true,!frame)
-  if (['profile','log','journal'].includes(panel)) refreshPanel()
+  if (['profile','log','journal'].includes(panel)) refreshPanel(true)
 }
 function drainLive() {
   while (pendingLive.length) {
@@ -1556,6 +1611,7 @@ function listen(url,game,switching=false) {
     if (connection==='connecting') connection='connected'
     if (switching && frame) {
       switching=false
+      rememberNight(f)
       replaceProjection(f)
       if (!cloud) refreshState()
       return
@@ -1593,6 +1649,7 @@ function watchLive(track) {
     // 降权先同步撤下旧轨的文字、倒影、音源与签名，不等公开轨到达。
     if (frame?.observer && url===links.public) {
       god=false
+      liveDirectorFrames.length=0
       const {observer,...shared}=project(frame)
       replaceProjection(shared)
     }

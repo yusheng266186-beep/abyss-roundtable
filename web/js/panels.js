@@ -1,6 +1,6 @@
 import {ACTIONS,SELF,GODS,GPT_MODELS,JUDGE_VOICE,validate,ids,numbers} from './protocol.js'
 import {icon,bottles,safe,corners,spirit,wave} from './icons.js'
-import {constellationGraph,voteBars,factionRings,seatRadar,matchRatings,profileRating,finaleMvp,finaleRoster,
+import {constellationGraph,voteBars,factionRings,directorRoster,directorNights,nightCard,seatRadar,matchRatings,profileRating,finaleMvp,finaleRoster,
   finaleNights,finaleTurns,finaleTimeline,finaleAwards,face,mentions,
   seriesTrend,seriesPodium,seriesLeaderboard,percent} from './charts.js'
 import {idlePose} from './stage.js'
@@ -95,14 +95,14 @@ export function journal(view) {
     ${seat.records.map(t=>`<article class="secret"><p>${safe(t)}</p></article>`).join('') || empty('暂无记录')}</div>`
 }
 
-function matrix(f) {
+function matrix(f,day) {
   const list=ballots(f).reverse().map(({title,ballot:b},i)=>{
     const leaders=b.leaders.length?numbers(b.leaders)+' · '+b.totals[b.leaders[0]]+'票':b.votes.length?'全弃':'无票权'
     const changed=b.changes?.length?`<em>${icon('改票')}改票 ${b.changes.length}</em>`:''
     const label=`<strong>${safe(title)}</strong><span title="${safe(leaders)}">${safe(leaders)}</span>${changed}`
     return accordion(label,voteBars(b,f),'ballot',i===0)
   })
-  return `<div class="atlas">${constellationGraph(f)}<section><h3>${icon('亮票')}历轮票型</h3>
+  return `<div class="atlas">${constellationGraph(f,day)}<section><h3>${icon('亮票')}历轮票型</h3>
     ${list.join('') || empty('尚未揭票。所有有效选票将一次公布。')}</section></div>`
 }
 export function museum(f) {
@@ -124,11 +124,49 @@ export function museum(f) {
     (c.gods.includes('猎人')?card('猎人','离场反击','刀死或被放逐可开枪，毒死或奶穿不能开枪。枪下死者无遗言。'):'')+
     card('voice','不限时思考 · 法官 '+(c.judgeVoice || JUDGE_VOICE),'各席思考与行动均不限时，等本回合全部定案后再推进。')+'</section>'
 }
-export function logPanel(f,tab=1) {
-  const tabs=[[1,'星盘','关系星盘与票型'],[0,'对话','对话卷宗流'],[2,'天平','规则与道具馆']]
-  return heading('log','战局卷宗',f.result?'终局复盘':f.identities?'上帝透视':'公开记录')+factionRings(f)+
+function logTimeline(f,filter) {
+  const options=[['all','全部'],['key',f.identities?'关键动作':'关键转折']]
+  if (f.identities) options.push(['night','仅夜间暗战'])
+  options.push(['speech','公开发言'])
+  if (!options.some(([key])=>filter===key)) filter='all'
+  const bar='<div class="timeline-filters" role="group" aria-label="筛选卷宗">'+options.map(([key,label])=>
+    `<button data-timeline="${key}" aria-pressed="${filter===key}">${label}</button>`).join('')+'</div>'
+  const nights=new Map(directorNights(f).map(n=>[n.day,n]))
+  const days=[...new Set([...f.history.map(h=>h.day),...nights.keys()])].sort((a,b)=>a-b)
+  const show=h=>{
+    if (filter==='speech') return !!h.speaker
+    if (filter==='night') return false
+    if (filter==='key') {
+      if (h.ballot) return !f.identities
+      return !h.speaker && (h.shot || /黎明|警长|警徽|放逐/.test(h.title))
+    }
+    return true
+  }
+  const rounds=days.map(day=>{
+    const rows=f.history.filter(h=>h.day===day && show(h))
+    const body=rows.map(h=>record(f,h))
+    const night=nights.get(day)
+    if (night && filter!=='speech') {
+      const start=rows.findIndex(h=>h.title.includes('暗幕'))
+      body.splice(start+1,0,nightCard(f,night))
+    }
+    return body.length?`<section data-log-day="${day}"><h3>第 ${day} 轮</h3>${thread(body)}</section>`:''
+  }).join('')
+  return bar+'<div id="scroll">'+(rounds || empty(filter==='all'?'全员落座，等待入夜。':'暂无符合条件的记录。'))+'</div>'
+}
+
+export function logPanel(f,tab=f.identities?3:1,filter='all',day) {
+  const tabs=[[1,'星盘','关系星盘与票型'],[0,'对话','时间线卷宗流'],[2,'天平','规则与道具馆']]
+  if (f.identities) tabs.unshift([3,'轮次','逐夜暗战'])
+  if (!tabs.some(([i])=>i===tab)) tab=1
+  const head='<div class="log-head">'+heading('log','战局卷宗',f.result?'终局复盘':f.identities?'上帝透视':'公开记录')+
+    factionRings(f)+'</div>'+directorRoster(f)+
     '<div class="tabs">'+tabs.map(([i,key,name])=>`<button data-tab="${i}" class="${tab===i?'selected':''}">${icon(key)}${name}</button>`).join('')+
-    '</div><div id="scroll">'+(tab===1?matrix(f):tab===2?museum(f):f.history.length?thread(f.history.map(h=>record(f,h))):empty('全员落座，等待入夜。'))+'</div>'
+    '</div>'
+  if (tab===0) return head+logTimeline(f,filter)
+  const body=tab===1?matrix(f,day):tab===2?museum(f):
+    directorNights(f).toReversed().map(n=>nightCard(f,n,true)).join('') || empty('暂无夜间记录，行动定案后将在这里显示。')
+  return head+'<div id="scroll">'+body+'</div>'
 }
 
 export const hallTabs=[['setup','自由组局'],['live','真实对局与录像']]

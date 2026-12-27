@@ -13,7 +13,10 @@ import { base32Decode, generateTotpSecret, currentTotp, totpCode, totpUri, match
   TOTP_STEP_MS, TOTP_VALIDITY_MS, TOTP_REPLAY_TTL_MS } from '../../cloud/totp.js'
 import { settings } from '../../scripts/cloud-env.mjs'
 import { createCloudGateway } from '../../cloud/scf-gateway/index.js'
+import { publicFrame } from '../../cloud/scf-gateway/contract.js'
 import { createCloudBridge, syncCatalogToCloud, syncStaticAssetsToCloud, transcodeAudioToM4a } from '../cloud-bridge.js'
+import { GameEngine } from '../game-engine.js'
+import { DirectorPace } from '../director-pace.js'
 import { createApp } from '../index.js'
 import { GPT_MODELS, preset, project } from '../../web/js/protocol.js'
 import { createCloudTransport, detectCloud } from '../../web/js/cloud-transport.js'
@@ -29,6 +32,91 @@ import { packSingleHtml } from '../../scripts/pack-single-html.mjs'
 const origin = 'http://127.0.0.1:4831'
 const gatewayUrl = 'https://gateway.invalid'
 const standardSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
+
+test('夜行只在全组定案后追加至导演快照，黎明批量结清，双轨和网关隔离密谋',async()=>{
+  const director=[],pub=[]
+  const game=new GameEngine({config:preset(12),seed:'逐夜快照',voice:false,memory:false,
+    pace:new DirectorPace({mode:'auto',measure:()=>0}),
+    onFrame:(track,f)=>(track==='director'?director:pub).push(f),
+    invoke:async id=>{
+      const {day,phase,round}=game.s
+      const choice={
+        plot:{action:'发言',text:'[Sigh] 暗语'+round+'轮'+id+'号'},
+        knife:day===3?{action:'弃票'}:{action:'刀',target:day===1?a:b},
+        guard:day===1?{action:'守',target:a}:{action:'空守'},
+        check:{action:'验',target:day===1?wolf:b},
+        medicine:day===1?{action:'救',target:a}:{action:'毒',target:c},
+        last:{action:'过'}
+      }[phase]
+      return {data:{choice}}
+    }})
+  const byRole=role=>game.config.seats.filter(s=>game.s.roles[s.id]===role).map(s=>s.id)
+  const [a,b,c]=byRole('平民'),[wolf]=byRole('狼人'),[seer]=byRole('预言家')
+  for (let day=1;day<=3;day++) {
+    game.s.day=day
+    await game.playNight()
+  }
+  const first=director.filter(f=>f.day===1 && (f.phase==='night' || f.phase==='dawn'))
+  assert.deepEqual(first.map(f=>f.observer.fx || f.phase),['night','plot','plot','knife','guard','inspect','clash','dawn'])
+  const [start,one,two,knife,guard,check,clash,dawn]=first.map(f=>f.observer.nights[0])
+  assert.deepEqual(start,{day:1,pending:true,plots:[]})
+  assert.deepEqual(one.plots,[{round:1,entries:game.deal.queue.map(id=>({id,text:'暗语1轮'+id+'号'}))}])
+  assert.deepEqual(two.plots.map(p=>p.round),[1,2])
+  assert.ok(!('knife' in two) && !('guard' in knife) && !('check' in guard) && !('save' in check))
+  assert.equal(knife.knife,a)
+  assert.equal(guard.guard,a)
+  assert.deepEqual(check.check,{actor:seer,target:wolf,result:'查杀'})
+  assert.equal(clash.save,a)
+  assert.equal(clash.clash,true)
+  assert.ok(clash.pending && !('deaths' in clash))
+  assert.deepEqual(dawn,{...clash,pending:false,deaths:[{id:a,cause:'奶穿死'}]})
+  const poison=director.find(f=>f.observer.fx==='poison').observer.nights[1]
+  assert.equal(poison.check.result,'金水')
+  assert.equal(poison.guard,0)
+  assert.equal(poison.poison,c)
+  assert.ok(poison.pending && !('deaths' in poison))
+  const nights=director.at(-1).observer.nights
+  assert.deepEqual(nights[0],dawn)
+  assert.deepEqual(nights[1].deaths,[{id:b,cause:'刀死'},{id:c,cause:'毒死'}].sort((x,y)=>x.id-y.id))
+  assert.equal(nights[2].knife,0)
+  assert.deepEqual(nights[2].deaths,[])
+  assert.doesNotMatch(JSON.stringify(pub),/暗语|"observer"|"nights"|"plots"/)
+  for (const f of director) {
+    assert.ok(!('nights' in f))
+    assert.doesNotMatch(JSON.stringify(f.history),/暗语|"nights"|"plots"/)
+    const shared=publicFrame({...f,nights})
+    assert.ok(!('observer' in shared) && !('nights' in shared))
+    for (const v of [shared,project(f),project({...f,human:1},true),project(f,true,true)]) {
+      assert.doesNotMatch(JSON.stringify(v),/暗语|"nights"|"plots"|"identities"/)
+    }
+  }
+  assert.ok(!('nights' in new GameEngine({human:1}).nightFrame().observer))
+})
+
+test('单救先记录解药再由黎明确认平安，终局公开夜报不继承导演密谋',async()=>{
+  const director=[]
+  const game=new GameEngine({config:preset(7),seed:'女巫单救',voice:false,memory:false,postgame:false,
+    pace:new DirectorPace({mode:'auto',measure:()=>0}),
+    onFrame:(track,f)=>{if (track==='director') director.push(f)},
+    invoke:async()=>{
+      const {phase,day}=game.s
+      const turn=day===1 && {plot:{action:'发言',text:'只在狼队可见'},knife:{action:'刀',target:1},medicine:{action:'救',target:1}}
+      const pass={plot:'过',knife:'弃票',medicine:'不用药',check:'不验',speak:'过',vote:'弃票'}
+      return {data:{choice:turn?.[phase] || {action:pass[phase]}}}
+    }})
+  await game.run()
+  const save=director.find(f=>f.observer.fx==='save').observer.nights[0]
+  assert.equal(save.save,1)
+  assert.equal(save.clash,false)
+  assert.ok(save.pending && !('deaths' in save))
+  const end=director.at(-1)
+  assert.deepEqual(end.observer.nights[0],{...save,pending:false,deaths:[]})
+  const pub=publicFrame(end)
+  assert.equal(pub.finale.nights[0].save,1)
+  assert.ok(!('nights' in pub) && !('observer' in pub))
+  assert.doesNotMatch(JSON.stringify(pub),/只在狼队可见|"plots"|"knifeSource"/)
+})
+
 async function temporary(t) {
   const dir = await mkdtemp(join(tmpdir(), 'salt-relay-'))
   t.after(() => rm(dir, { recursive: true, force: true }))

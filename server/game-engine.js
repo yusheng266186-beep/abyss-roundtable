@@ -133,6 +133,7 @@ export class GameEngine {
       decisions: [], private_monologue: {}, nights: [], notices: [], batch: null }
     this.records = Array.from({ length: config.n + 1 }, () => [])
     this.thoughts = []
+    this.liveNights = []
     this.finaleNights = []
     this.recap = []
     this.failures = new Map()
@@ -271,6 +272,8 @@ export class GameEngine {
     const observer = { identities: roles, thoughts: [...this.thoughts], potions: this.potions, ...details }
     const view = project({ ...frame, human: 0, observer }, true)
     observer.role = view.reflectionRole
+    // 导演快照与终局公开翻牌分开，后续定案不能改写已经发出的幕。
+    if (!frame.human) observer.nights = structuredClone(this.liveNights)
     const { fx } = project(frame)
     if (fx) frame.fx = fx
     return { ...frame, observer }
@@ -500,7 +503,7 @@ export class GameEngine {
     return true
   }
 
-  async wolves() {
+  async wolves(live) {
     const s = this.s, pack = s.queue
     const record = { day: s.day, pack, plots: [] }
     s.nights.push(record)
@@ -511,6 +514,7 @@ export class GameEngine {
         ? { ...answers[id], text: stripVoiceTags(answers[id].text) || answers[id].text.trim() } : answers[id]]))
       record.plots.push(cleanAnswers)
       const dialogue = pack.map(id => ({ id, text: label(cleanAnswers[id]) }))
+      live.plots.push({ round: s.round, entries: dialogue })
       const lines = dialogue.map(({ id, text }) => id + '号 · ' + text)
       const summary = '密谋第' + s.round + '轮 · ' + lines.join('　')
       this.packBrief.push(summary)
@@ -530,8 +534,10 @@ export class GameEngine {
       '。裁决顺序 ' + numbers(s.queue)
     this.packBrief.unshift(line + detail)
     for (const id of pack) this.remember(id, line + detail)
-    if (pack.includes(this.hub.human)) this.hub.refreshNight(this.nightFrame())
     const source = decision.judge || pack[0]
+    live.knife = s.knife || 0
+    live.knifeSource = source
+    if (pack.includes(this.hub.human)) this.hub.refreshNight(this.nightFrame())
     await this.show(this.nightFrame({ fx: 'knife', source, ...(s.knife && { target: s.knife }), pack: s.queue,
       title: this.prefix + ' · 狼队', line, detail, quote: '刀票已定。', speaker: source }))
     return [line]
@@ -549,9 +555,11 @@ export class GameEngine {
     s.stage = []
     s.start = s.alive.length
     s.queue = s.queue.filter(id => s.alive.includes(id))
+    const live = { day: s.day, pending: true, plots: [] }
+    this.liveNights.push(live)
     this.publish('暗幕', '入夜。')
     await this.show(this.nightFrame())
-    const log = await this.wolves()
+    const log = await this.wolves(live)
     // 当夜实守从空开始。s.guard 只负责下一次选项禁连守。
     const night = { day: s.day }
     if (s.knife) night.knife = s.knife
@@ -568,6 +576,7 @@ export class GameEngine {
       const { target, action } = answers[id]
       let line = label(answers[id])
       const details = { title: this.prefix + ' · ' + role, speaker: id, source: id, fx: 'pass' }
+      if (kind === 'guard') live.guard = target || 0
       if (target) {
         details.target = target
         if (kind === 'guard') {
@@ -575,6 +584,7 @@ export class GameEngine {
           details.fx = 'guard'
         } else if (kind === 'check') {
           night.check = s.checks.at(-1)
+          live.check = { actor: id, target, result: night.check.result }
           details.fx = 'inspect'
           details.inspectResult = night.check.result
           line += '，' + (night.check.result === '查杀' ? '狼人' : '好人')
@@ -582,8 +592,11 @@ export class GameEngine {
           night.save = target
           details.fx = 'save'
           if (night.guard === target) Object.assign(details, { fx: 'clash', clash: true, guardian: active('守卫') })
+          live.save = target
+          live.clash = !!details.clash
         } else {
           night.poison = target
+          live.poison = target
           details.fx = 'poison'
         }
       }
@@ -591,6 +604,8 @@ export class GameEngine {
       await this.show(this.nightFrame({ ...details, line: line + '。' }))
     }
     night.deaths = dawn(s.alive, night)
+    live.deaths = night.deaths
+    live.pending = false
     this.finaleNights.push(night)
     this.recap.push(this.prefix + ' · ' + log.join('　') + '　' +
       (night.deaths.map(d => d.id + '号' + d.cause).join('，') || '平安夜'))

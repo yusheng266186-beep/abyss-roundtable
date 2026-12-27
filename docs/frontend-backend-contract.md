@@ -121,6 +121,17 @@ data: {"speed":1,"paused":false}
         "deaths":{"type":"array","maxItems":2,"items":{"type":"object","additionalProperties":false,"required":["id","cause"],
           "properties":{"id":{"$ref":"#/$defs/id"},"cause":{"enum":["刀死","毒死","奶穿死"]}}}}}
     },
+    "liveNight":{
+      "type":"object","additionalProperties":false,"required":["day","pending","plots"],
+      "properties":{"day":{"$ref":"#/$defs/day"},"pending":{"type":"boolean"},
+        "plots":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["round","entries"],
+          "properties":{"round":{"type":"integer","minimum":1},"entries":{"$ref":"#/$defs/observer/properties/dialogue"}}}},
+        "knife":{"$ref":"#/$defs/id0"},"knifeSource":{"$ref":"#/$defs/id"},"guard":{"$ref":"#/$defs/id0"},
+        "check":{"type":"object","additionalProperties":false,"required":["actor","target","result"],
+          "properties":{"actor":{"$ref":"#/$defs/id"},"target":{"$ref":"#/$defs/id"},"result":{"enum":["金水","查杀"]}}},
+        "save":{"$ref":"#/$defs/id"},"poison":{"$ref":"#/$defs/id"},"clash":{"type":"boolean"},
+        "deaths":{"$ref":"#/$defs/night/properties/deaths"}}
+    },
     "role":{"enum":["狼人","预言家","女巫","猎人","守卫","平民"]},
     "roles":{"type":"object","propertyNames":{"pattern":"^([1-9]|1[0-2])$"},"additionalProperties":{"$ref":"#/$defs/role"}},
     "config":{
@@ -188,7 +199,8 @@ data: {"speed":1,"paused":false}
         "fx":{"enum":["plot","knife","guard","inspect","save","poison","clash","pass"]},
         "source":{"$ref":"#/$defs/id"},"target":{"$ref":"#/$defs/id"},
         "pair":{"$ref":"#/$defs/ids"},"pack":{"$ref":"#/$defs/ids"},
-        "inspectResult":{"enum":["金水","查杀"]},"clash":{"type":"boolean"}
+        "inspectResult":{"enum":["金水","查杀"]},"clash":{"type":"boolean"},
+        "nights":{"type":"array","items":{"$ref":"#/$defs/liveNight"}}
       }
     },
     "seat":{

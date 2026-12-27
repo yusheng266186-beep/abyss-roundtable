@@ -1,6 +1,6 @@
 // 从仓库根目录运行 node --test web/tests/rules.mjs，无额外依赖。
 import {test} from 'node:test'
-import {mentions,constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards,modelShort} from '../js/charts.js'
+import {collectDirectorNights,mentions,constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards,modelShort} from '../js/charts.js'
 import {RATING_VERSION,rateMatch} from '../js/scoring.js'
 import {summarizeSeries} from '../js/series.js'
 import {logPanel,profile,report,journal,seatVote} from '../js/panels.js'
@@ -171,6 +171,22 @@ test('六种倒影随真实发言、遗言、对质、夜行和枪决行动者�
   const view=project({...waiting,observer:{role:'狼人',speaker:3,reflectionRole:'狼人'}},true)
   assert.equal(view.reflectionRole,null)
   assert.equal(view.observer.role,null)
+})
+
+test('暗投、报名、退水和普通幕保留逐夜快照，语音标签只在投影副本清洗',()=>{
+  const nights=[{day:1,pending:true,plots:[{round:1,entries:[{id:3,text:'[Sigh] 密谋原话'}]}]}]
+  for (const phase of ['waiting','run','stay','night','speak','end']) {
+    const f={phase,nights:[{day:99}],observer:{identities:{3:'狼人'},nights,target:6}}
+    const v=project(f,true)
+    assert.deepEqual(v.nights,[{day:1,pending:true,plots:[{round:1,entries:[{id:3,text:'密谋原话'}]}]}])
+    assert.equal(nights[0].plots[0].entries[0].text,'[Sigh] 密谋原话')
+    if (['waiting','run','stay'].includes(phase)) assert.ok(!('target' in v))
+    for (const other of [project(f),project({...f,observer:null},true),project(f,true,true),
+      project({...f,human:3},true),project({...f,seat:{id:3}},true,true)]) {
+      assert.ok(!('nights' in other))
+      assert.doesNotMatch(JSON.stringify(other),/密谋原话|identities/)
+    }
+  }
 })
 
 test('六大身份在盲猜、真人共屏和私屏均清空倒影，混入导演字段也不越权',()=>{
@@ -732,6 +748,99 @@ test('真实私屏只在密录展示本席信息，视角切换不把他席身�
   assert.doesNotMatch(profile(end,3)+report(end),/他全说中了|心声轨迹/)
   assert.doesNotMatch(factionRings(end),/factions|bottle/)
 })
+test('旧导演轨按当前幕回溯，黎明前不推定出局，终局和新快照优先且补回逐轮密谋',()=>{
+  for (const [mode] of simulations) {
+    const {frames}=new Director(mode)
+    const end=frames.at(-1)
+    const beforeEnd=collectDirectorNights(frames,frames.length-2)
+    assert.equal(beforeEnd.length,end.finale.nights.length)
+    for (const [i,n] of beforeEnd.entries()) {
+      const truth=end.finale.nights[i]
+      for (const key of ['day','knife','guard','save','poison','deaths']) assert.deepEqual(n[key] || 0,truth[key] || 0,key)
+      assert.equal(n.pending,false)
+      assert.equal(n.check?.target,truth.check?.target)
+      assert.equal(n.check?.result,truth.check?.result)
+      assert.equal(n.check?.actor,truth.check?.id)
+      const plots=frames.filter(f=>f.day===n.day && f.observer.fx==='plot')
+      assert.deepEqual(n.plots,plots.map((f,j)=>({round:j+1,entries:f.observer.dialogue})))
+    }
+    const complete=collectDirectorNights(frames)
+    assert.deepEqual(complete.map(n=>n.plots),beforeEnd.map(n=>n.plots))
+    assert.deepEqual(collectDirectorNights(frames.map(f=>({...f,observer:undefined}))),[])
+    assert.deepEqual(collectDirectorNights(frames.map(f=>project(f))),[])
+    assert.deepEqual(collectDirectorNights(frames.map(f=>({...f,human:2}))),[])
+  }
+  const {frames}=new Director('clash')
+  const at=fx=>collectDirectorNights(frames,frames.findIndex(f=>f.observer.fx===fx))[0]
+  assert.equal(at('plot').plots.length,1)
+  assert.ok(!('knife' in at('plot')) && !('check' in at('guard')))
+  assert.equal(at('clash').clash,true)
+  assert.ok(at('clash').pending && !('deaths' in at('clash')))
+  const plot=structuredClone(frames[1])
+  plot.observer.dialogue[0].text='[Sigh] 只到本幕'
+  const authoritative={day:1,knife:8,pending:false,deaths:[{id:8,cause:'刀死'}]}
+  for (const f of [{phase:'end',observer:plot.observer,finale:{nights:[authoritative]}},
+    {phase:'waiting',observer:{nights:[authoritative]}}]) {
+    const [n]=collectDirectorNights([plot,{...f,game:plot.game}])
+    assert.equal(n.knife,8)
+    assert.equal(n.plots[0].entries[0].text,'只到本幕')
+    assert.equal(plot.observer.dialogue[0].text,'[Sigh] 只到本幕')
+  }
+  assert.deepEqual(collectDirectorNights(frames,-1),[])
+})
+
+test('卷宗四栏分轨，逐夜倒序展示已结清行动，星盘支持分轮、空守和自守',()=>{
+  const {frames}=new Director('full')
+  const f=frames.at(-1),view={...project(f,true),nights:collectDirectorNights(frames)}
+  const html=logPanel(view)
+  assert.deepEqual([...html.matchAll(/data-tab="(\d)"/g)].map(m=>+m[1]),[3,1,0,2])
+  assert.deepEqual([...html.matchAll(/data-night="(\d+)"/g)].map(m=>+m[1]),[3,2,1])
+  assert.equal((html.match(/<button data-profile=/g) || []).length,12)
+  for (const key of ['逐夜暗战','全席身份与存活状态','狼人落刀','守卫守护','预言家查验','查杀','女巫解药','女巫毒药',
+    '平安夜','白天放逐','猎人开枪','data-cause="枪决"','data-cause="放逐"','data-cause="毒死"','狼队密谋（2 轮）']) assert.ok(html.includes(key),key)
+  assert.doesNotMatch(html,/wolf-plots" open/)
+  const graph=logPanel(view,1,'all',1)
+  for (const key of ['knife','guard','inspect','medicine']) {
+    assert.ok(graph.includes('data-filter="'+key+'"'))
+    assert.ok(graph.includes('flow '+key+' skill filtered'))
+  }
+  assert.match(graph,/<title>预言家 1号 → 3号 · 查验（查杀）<\/title>/)
+  const current={...view,nights:[{day:1,pending:true,plots:[]}]}
+  assert.match(logPanel(current),/进行中/)
+  assert.doesNotMatch(logPanel(current),/平安夜|狼队空刀|空守/)
+  const empty={...view,nights:[{day:1,pending:true,knife:0,guard:0}]}
+  assert.match(logPanel(empty),/狼队空刀.*空守/s)
+  const self={...view,nights:[{day:1,guard:{actor:4,target:4},pending:true}]}
+  assert.match(constellationGraph(self,1),/flow guard skill filtered" data-from="4" data-to="4"/)
+  const clash=new Director('clash').frames
+  const card=logPanel({...project(clash.at(-1),true),nights:collectDirectorNights(clash)})
+  assert.match(card,/奶穿死.*同守同救 · 奶穿/s)
+  assert.match(card,/金水/)
+  assert.match(logPanel(view,2),/胜负裁决/)
+})
+
+test('时间线按轮次先密谋后天亮，筛选公开发言与关键动作，公开各入口拒绝夜间数据',()=>{
+  const {frames}=new Director('extra'),f=frames.at(-1)
+  const nights=collectDirectorNights(frames)
+  nights[0].plots[0].entries[0].text='密谋暗语<script>'
+  const view={...project(f,true),nights}
+  const all=logPanel(view,0)
+  assert.match(all,/第 1 轮.*密谋暗语&lt;script&gt;.*狼人落刀.*黎明.*遗言.*枪决.*第 2 轮.*data-night="2"/s)
+  assert.doesNotMatch(all,/<script>/)
+  assert.match(all,/全部.*关键动作.*仅夜间暗战.*公开发言/s)
+  assert.match(logPanel(view,0,'key'),/女巫毒药.*黎明.*枪决.*警长.*放逐/s)
+  assert.doesNotMatch(logPanel(view,0,'night'),/class="entry"/)
+  assert.doesNotMatch(logPanel(view,0,'speech'),/data-night=|密谋暗语|data-mark="枪决"/)
+  for (const pub of [project(f),project({...f,human:2},true),project({...f,seat:{id:2}},true,true)]) {
+    const mixed={...pub,nights}
+    assert.equal(logPanel(mixed,3),logPanel(pub,1))
+    assert.equal((logPanel(mixed).match(/data-tab=/g) || []).length,3)
+    assert.match(logPanel(mixed,0,'key'),/关键转折.*黎明.*枪决.*亮票.*放逐/s)
+    for (const tab of [0,1,2,3]) assert.doesNotMatch(logPanel(mixed,tab,'night'),
+      /seat-strip|逐夜暗战|仅夜间暗战|密谋暗语|data-night=|data-action=|data-filter="(?:knife|guard|inspect|medicine)"/)
+  }
+})
+
 test('星盘分轮保留公开点名、实枪、警长加权与复票，攻防统计不把口头支持算作投票',()=>{
   const view=project(highlight(19).frame),graph=constellationGraph(view)
   assert.equal((graph.match(/data-profile=/g) || []).length,7)
