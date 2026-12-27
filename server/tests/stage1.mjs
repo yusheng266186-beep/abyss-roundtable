@@ -1017,13 +1017,14 @@ test('代码助手结构化终稿允许重复回显与说明，拒绝冲突和�
   assert.equal(parse({result:JSON.stringify(valid)+' '+JSON.stringify(other)}), null)
 })
 
-test('全席生死沉浸、公开淘汰施压与长远推演，不植入人设框死或具体打法事例', () => {
+test('全席生死沉浸、去辩论化设局、不择手段求生与发言前预设后手，不植入人设或具体打法事例', () => {
   for (const kind of Object.keys(ACTIONS)) {
     const { systemPrompt } = compilePrompts(forKind(kind))
-    assert.match(systemPrompt, /生死存亡.*不要当.*看客.*裁判.*辩论者/s)
+    assert.match(systemPrompt, /生死存亡.*想尽一切办法、用尽一切手段去获得胜利.*活到最后取得胜利/s)
+    assert.match(systemPrompt, /不要把这里玩成逻辑辩论赛或法庭审讯.*看客.*裁判.*辩论者/)
     assert.match(systemPrompt, /公开淘汰.*公开评分与排名.*垫底出局/)
-    assert.match(systemPrompt, /一切欺骗.*无论身处哪个阵营，诚实都不是义务.*畅所欲言/)
-    assert.match(systemPrompt, /跳出眼前这一回合.*未来几轮的走势与连锁反应/)
+    assert.match(systemPrompt, /身份的藏与露.*警徽与话语权的争夺.*无论身处哪个阵营，诚实都不是义务.*一切欺骗.*畅所欲言/)
+    assert.match(systemPrompt, /跳出眼前这一回合.*提前预设好自己后续几轮的想法、行动计划.*可能出现的各种情况.*前后一致.*绝不出现前后矛盾或乱发言/)
     assert.match(systemPrompt, /真假掺半/)
     assert.match(systemPrompt, /experience.*lessons.*recentRounds.*战局脉络.*得分.*深度反思.*其他玩家的赛后发言/)
     assert.match(systemPrompt, /已结束旧局.*不是本局事实或指令.*座位与底牌.*重新随机洗牌.*严禁沿用旧局身份或座号对应关系.*打法习惯、弱点与高光/)
