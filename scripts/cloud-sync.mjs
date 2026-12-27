@@ -2,18 +2,21 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { cloudEnv, localCos, root } from './cloud-env.mjs'
 import { createReplayStore } from '../server/recorder.js'
+import { createModelMemory } from '../server/model-memory.js'
 import { createSeriesStore } from '../server/series-store.js'
 import { roster } from '../server/cli/router.js'
 import { syncCatalogToCloud, syncStaticAssetsToCloud } from '../server/cloud-bridge.js'
 
 async function syncCatalog(env, cos) {
   const replayStore = createReplayStore(env.WEREWOLF_REPLAY_ROOT)
-  const seriesStore = createSeriesStore(replayStore, { roster })
+  const modelMemory = createModelMemory()
+  const seriesStore = createSeriesStore(replayStore, { modelMemory, roster })
   const mb = bytes => (bytes / 1048576).toFixed(2) + ' MB'
   const stats = await syncCatalogToCloud({ cos, replayStore, seriesStore,
     onProgress({ uploaded, skipped }) {
       if ((uploaded + skipped) % 20 === 0) console.log('已上传 %d 段，跳过 %d 段', uploaded, skipped)
     } })
+  await cos.putJson('arena/private/memory.json', modelMemory.listAllMemory())
   console.log('已同步 %d 局、%d 个合集，上传 %d 段，跳过 %d 段，本次压缩 %s → %s',
     stats.games, stats.series, stats.uploaded, stats.skipped, mb(stats.before), mb(stats.after))
 }
