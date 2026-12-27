@@ -2,7 +2,7 @@ import {detectCloud} from './cloud-transport.js'
 import {preset,validate,ids,project,isSpeech,label,connect,totals,MODELS,GPT_MODELS} from './protocol.js'
 import {transport,replayAudio,replaySteps,nearestStep,previewStep,updateReplayTransport} from './replay-transport.js'
 import {ReplayDirector,mappedAudio} from './replay-director.js'
-import {teacherButton,teacherForm,settings,lock,locks,bindRounds,entryMode,clearAdmin,liveAddress,shareAddress,loadPrefs,savePrefs} from './controls.js'
+import {teacherButton,settings,lock,locks,bindRounds,entryMode,clearAdmin,liveAddress,shareAddress,loadPrefs,savePrefs} from './controls.js'
 import {mountLake} from './salt-lake-gl.js'
 import {layout,captionBreaks,pages,publicTrail,speechScript,readingMs} from './stage.js'
 import {icon,bottles,astrolabe,corners} from './icons.js'
@@ -1363,7 +1363,7 @@ async function decide() {
     }
   }
 }
-// 白板口令仅在本次提交时读取，锁定退出同步撤下全知投影。
+// 白板提交后立即清空动态码，锁定退出同步撤下全知投影。
 function drawTeacher() {
   $('#idle [data-do=setup]').hidden=!admin
   $('#idle .teacher')?.remove()
@@ -1373,13 +1373,16 @@ function showTeacher() {
   if (admin) return cloud.lock()
   if (!cloud.gateway) return notice('未配置中继网关 · 当前仅支持离线放映')
   if (!inHall(panel)) openPanel('live')
-  if (!$('#teacher-access')) $('#hall-body').insertAdjacentHTML('beforebegin',teacherForm(cloud.gateway))
-  $('#teacher-access input').focus()
+  if (!$('#teacher-access')) $('#hall-body').before($('#teacher-prompt').content.cloneNode(true))
+  const input=$('#teacher-code')
+  input.oninput=()=>{input.value=input.value.replace(/[\s-]/g,'')}
+  input.focus()
 }
 sheet.addEventListener('submit',async event=>{
   if (event.target.id!=='teacher-access') return
   event.preventDefault()
   const form=event.target,input=form.querySelector('input'),button=form.querySelector('[type=submit]')
+  if (button.disabled) return
   button.disabled=true
   const attempt=cloud.unlock(input.value)
   input.value=''
@@ -2002,7 +2005,7 @@ if (cloud) {
   setInterval(()=>{
     if (panel==='live' && refreshing!==stateVersion && !document.hidden && (!liveStream || state.status!=='running')) refreshState()
   },3000)
-  // 口令验证期间打开的离线合集和录像不因网关超时而被清场。
+  // 会话验证期间打开的离线合集和录像不因网关超时而被清场。
   if (admin || !panel && !director && !loading) reconnect()
 } else {
   $('#idle [data-do=setup]').hidden=false

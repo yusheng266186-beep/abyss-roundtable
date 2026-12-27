@@ -67,8 +67,10 @@ export function createCloudTransport(address,offline) {
       return true
     } catch {session=null;return false}
   }
-  async function unlock(passcode) {
-    const value=await request('/teacher/unlock',{passcode})
+  async function unlock(code) {
+    code=code.replace(/[\s-]/g,'')
+    if (!/^\d{6}$/.test(code)) throw Error('请输入验证器 6 位动态码')
+    const value=await request('/teacher/unlock',{code})
     save(value)
   }
   function decorate(state) {

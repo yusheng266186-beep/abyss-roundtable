@@ -44,7 +44,15 @@ HOST=0.0.0.0 PORT=3900 ./start-arena.command
 
 在主机运行 `node scripts/pack-whiteboard.mjs --with-offline-series gpt9-evolution-10games`，将整个 `dist/whiteboard/` 复制到白板。Windows 双击 **启动教室白板.bat**，未安装 Node.js 时自动使用系统 PowerShell。macOS 安装 Node.js 22 或更高版本后双击 **启动教室白板.command**。放映期间保留启动窗口。
 
-点按 **真实对局与录像** 可查看十局合集、综合榜、计分规则和公开回放。离线包带公开 M4A 原声。配置中继后可接入直播，老师核对网关地址后解锁遥控。交给学生前点 **锁定退出**。详见[云中继与白板接口](docs/frontend-backend-contract.md#8-教室白板云中继)。
+点按 **真实对局与录像** 可查看十局合集、综合榜、计分规则和公开回放。两个系统的白板服务都支持按字节分段读取离线 M4A 原声和法官 WAV，方便跳转重听。
+
+### 老师动态码解锁
+
+1. 在主机的 `.env.cloud.local` 配置 `TEACHER_TOTP_SECRET`（建议使用 32 字符随机 Base32 密钥）和独立的 `SESSION_SECRET`。更新云中继时需部署新网关并重新打包白板。默认地域为 `ap-chengdu`，已有部署请显式指定原地域。防重放需要未开启版本控制的私有 COS 桶。
+2. 在老师自己的终端运行 `node scripts/totp-code.mjs --uri`，用输出的链接绑定验证器。**链接含密钥，请勿投屏或转发。** 日常可用手机验证器或 `npm run totp` 查看当前 6 位动态码，后者还显示云端剩余有效秒数。
+3. 在白板点 **老师动态码解锁**，核对网关域名后输入动态码。每 30 秒换一组，每组从生成时间步的起点起有效 100 秒，只可使用一次。当前标签页的遥控会话有效 12 小时。交给学生前点 **锁定退出**。
+
+详见[云中继与白板接口](docs/frontend-backend-contract.md#8-教室白板云中继)。
 
 ## 赛后复盘与跨局经验
 

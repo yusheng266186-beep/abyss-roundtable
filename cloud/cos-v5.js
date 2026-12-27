@@ -39,12 +39,22 @@ export function createCosClient({ secretId, secretKey, bucket, region, endpoint,
     const response = await fetch(url, { method, headers: { ...headers, Authorization }, body,
       redirect: 'error', signal: AbortSignal.timeout(15000) })
     if (response.status === 404 && ['HEAD', 'GET'].includes(method) && !query) return null
+    if (response.status === 409 && headers['x-cos-forbid-overwrite'] &&
+        /<Code>FileAlreadyExists<\/Code>/.test(await response.text())) {
+      throw Object.assign(Error('对象已存在'), { statusCode: 409, code: 'FileAlreadyExists' })
+    }
     if (!response.ok) throw Object.assign(Error('对象存储请求失败'), { statusCode: response.status })
     return response
   }
 
-  async function putObject(key, body, { contentType = 'application/octet-stream', cacheControl = 'private, no-store' } = {}) {
-    await request('PUT', key, { body, headers: { 'Content-Type': contentType, 'Cache-Control': cacheControl } })
+  async function putObject(key, body, { contentType = 'application/octet-stream', cacheControl = 'private, no-store',
+    ifNoneMatch } = {}) {
+    const headers = { 'Content-Type': contentType, 'Cache-Control': cacheControl }
+    if (ifNoneMatch) headers['If-None-Match'] = ifNoneMatch
+    // COS 原生禁止覆盖仅适用于未开启版本控制的桶。
+    if (ifNoneMatch === '*') headers['x-cos-forbid-overwrite'] = 'true'
+    const response = await request('PUT', key, { body, headers })
+    if (ifNoneMatch === '*' && response.headers.has('x-cos-version-id')) throw Error('版本桶不支持禁止覆盖')
   }
   async function getObject(key) {
     const response = await request('GET', key)
@@ -87,7 +97,8 @@ export function createCosClient({ secretId, secretKey, bucket, region, endpoint,
 
 function objects(putObject, getObject) {
   return { putObject, getObject,
-    putJson: (key, data) => putObject(key, JSON.stringify(data), { contentType: 'application/json; charset=utf-8' }),
+    putJson: (key, data, options) => putObject(key, JSON.stringify(data), {
+      ...options, contentType: 'application/json; charset=utf-8' }),
     async getJson(key) {
       const bytes = await getObject(key)
       return bytes === null ? null : JSON.parse(bytes.toString('utf8'))
@@ -97,7 +108,12 @@ function objects(putObject, getObject) {
 export function createMemoryCos() {
   const data = new Map()
   const get = async key => data.has(key) ? Buffer.from(data.get(key).body) : null
-  const put = async (key, body, options = {}) => data.set(key, { body: Buffer.from(body), ...options })
+  const put = async (key, body, options = {}) => {
+    if (options.ifNoneMatch === '*' && data.has(key)) {
+      throw Object.assign(Error('对象已存在'), { statusCode: 412, code: 'PreconditionFailed' })
+    }
+    data.set(key, { body: Buffer.from(body), ...options })
+  }
   return { ...objects(put, get),
     headObject: async key => data.has(key) ? { size: data.get(key).body.length, contentType: data.get(key).contentType } : null,
     deleteObject: async key => data.delete(key),

@@ -160,13 +160,16 @@ export function bindRounds(sheet,choose) {
 
 export function teacherButton(unlocked) {
   return '<button class="teacher" data-do="teacher">'+icon(unlocked?'live':'锁定')+
-    (unlocked?'已解锁遥控 · 锁定退出':'老师遥控解锁')+'</button>'
+    (unlocked?'已解锁遥控 · 锁定退出':'老师动态码解锁')+'</button>'
 }
 
 export function teacherForm(gateway) {
-  return `<form id="teacher-access" autocomplete="off">
-    <small>${safe(new URL(gateway).hostname)}</small>
-    <label>老师口令<input type="password" required maxlength="256" autocomplete="off"></label>
+  return `<form id="teacher-access" aria-labelledby="teacher-title">
+    <div><label id="teacher-title" for="teacher-code">老师动态码解锁</label>
+      <small>${safe(new URL(gateway).host)}</small>
+      <small id="teacher-hint">请输入验证器 6 位动态码（每组有效约 100 秒，单次使用）</small></div>
+    <input id="teacher-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7"
+      placeholder="6 位动态码" aria-describedby="teacher-hint" required>
     <button type="submit" class="secondary">解锁遥控</button>
     <button type="button" data-do="cancelTeacher">取消</button>
   </form>`

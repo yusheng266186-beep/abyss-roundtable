@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { cloudEnv, envFile, root, relayName, settings, gatewayAddress } from './cloud-env.mjs'
 import { createCosClient } from '../cloud/cos-v5.js'
+import { base32Decode } from '../cloud/totp.js'
 import { origins } from '../cloud/scf-gateway/contract.js'
 
 const sha = data => createHash('sha256').update(data).digest('hex')
@@ -32,7 +33,7 @@ export async function gatewayZip() {
   const dir = await mkdtemp(join(tmpdir(), 'arena-scf-'))
   try {
     for (const file of ['cloud/scf-gateway/index.js', 'cloud/scf-gateway/contract.js', 'cloud/scf-gateway/package.json',
-      'cloud/cos-v5.js', 'web/js/protocol.js']) {
+      'cloud/cos-v5.js', 'cloud/totp.js', 'web/js/protocol.js']) {
       await mkdir(join(dir, dirname(file)), { recursive: true })
       await copyFile(join(root, file), join(dir, file))
     }
@@ -73,7 +74,8 @@ export async function deploy(env, dry = false, request = fetch, persist = save) 
   const ZipFile = (await gatewayZip()).toString('base64')
   const runtime = { Runtime: 'Nodejs20.19', Type: 'HTTP' }
   if (dry) return { name: relayName, ...runtime, zipBytes: Buffer.byteLength(ZipFile,'base64') }
-  if (!env.TEACHER_PASSCODE || !env.SESSION_SECRET) throw Error('未配置老师口令或签发密钥')
+  if (!env.TEACHER_TOTP_SECRET || !env.SESSION_SECRET) throw Error('未配置老师动态码密钥或签发密钥')
+  base32Decode(env.TEACHER_TOTP_SECRET)
   const cos = createCosClient({ ...config, fetch: request })
   const control = { region: config.region, secretId: env.TENCENT_SECRET_ID || config.secretId,
     secretKey: env.TENCENT_SECRET_KEY || config.secretKey }
@@ -104,7 +106,7 @@ export async function deploy(env, dry = false, request = fetch, persist = save) 
   }
   await cos.setCors(xml)
   const variables = { COS_BUCKET: config.bucket, COS_REGION: config.region, COS_SECRET_ID: config.secretId,
-    COS_SECRET_KEY: config.secretKey, TEACHER_PASSCODE: env.TEACHER_PASSCODE, SESSION_SECRET: env.SESSION_SECRET,
+    COS_SECRET_KEY: config.secretKey, TEACHER_TOTP_SECRET: env.TEACHER_TOTP_SECRET, SESSION_SECRET: env.SESSION_SECRET,
     ALLOWED_ORIGINS: extra.join(',') }
   const options = { MemorySize: 128, Timeout: 30, Description: relayName + '/' + id,
     Environment: { Variables: Object.entries(variables).map(([Key, Value]) => ({ Key, Value })) } }
@@ -148,14 +150,25 @@ export async function deploy(env, dry = false, request = fetch, persist = save) 
   throw Error('未获得函数公网地址')
 }
 
+function deploymentSummary(error) {
+  // 仅显示已知错误类别、状态码或本地中文摘要，不输出请求或云端消息。
+  const category = String(error.code).split('.')[0]
+  if (['AuthFailure','UnauthorizedOperation','InvalidParameter','InvalidParameterValue','ResourceNotFound',
+    'ResourceInUse','LimitExceeded','RequestLimitExceeded','InternalError','ENOENT','EACCES'].includes(category)) {
+    return category
+  }
+  if (Number.isInteger(error.statusCode)) return '对象存储请求失败 ' + error.statusCode
+  return /^[\u4e00-\u9fff]{1,40}$/.test(error.message) ? error.message : '请检查网络、配置与权限'
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const args = process.argv.slice(2)
     if (args.some(arg => arg !== '--dry-run')) throw Error('部署参数无效')
     const result = await deploy(await cloudEnv(), args.includes('--dry-run'))
     console.log(result.url ? '部署完成，已写入网关地址。' : '部署预演通过，未发起网络请求。' + JSON.stringify(result))
-  } catch {
-    console.error('部署未完成，请检查白名单、资源归属、凭据与权限。')
+  } catch (error) {
+    console.error('部署未完成，' + deploymentSummary(error))
     process.exitCode = 1
   }
 }

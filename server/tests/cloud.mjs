@@ -3,11 +3,14 @@ import assert from 'node:assert/strict'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createCosClient, createMemoryCos } from '../../cloud/cos-v5.js'
+import { base32Decode, generateTotpSecret, currentTotp, totpCode, totpUri, matchingTotpCounter,
+  TOTP_STEP_MS, TOTP_VALIDITY_MS, TOTP_REPLAY_TTL_MS } from '../../cloud/totp.js'
+import { settings } from '../../scripts/cloud-env.mjs'
 import { createCloudGateway } from '../../cloud/scf-gateway/index.js'
 import { createCloudBridge, syncCatalogToCloud, transcodeAudioToM4a } from '../cloud-bridge.js'
 import { createApp } from '../index.js'
@@ -21,7 +24,7 @@ import { packWhiteboard } from '../../scripts/pack-whiteboard.mjs'
 
 const origin = 'http://127.0.0.1:4831'
 const gatewayUrl = 'https://gateway.invalid'
-const credentials = () => ({ teacherPasscode: randomUUID(), sessionSecret: randomUUID() })
+const standardSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
 async function temporary(t) {
   const dir = await mkdtemp(join(tmpdir(), 'salt-relay-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -30,8 +33,10 @@ async function temporary(t) {
 
 function relay(options = {}) {
   const cos = options.cos || createMemoryCos()
-  const keys = credentials()
-  const gateway = createCloudGateway({ cos, ...keys, ...options })
+  const keys = { teacherTotpSecret: options.teacherTotpSecret ?? options.env?.TEACHER_TOTP_SECRET ?? generateTotpSecret(),
+    sessionSecret: options.sessionSecret ?? randomUUID() }
+  const gateway = createCloudGateway({ cos, sessionSecret:keys.sessionSecret,
+    teacherTotpSecret:options.env ? undefined : keys.teacherTotpSecret, ...options })
   async function request(url, { body, method = body ? 'POST' : 'GET', headers = {} } = {}) {
     const input = Object.assign(Readable.from(body ? [body] : []), { method, url, headers:
       Object.fromEntries(new Headers({ origin, 'Content-Type':'application/json', ...headers })) })
@@ -42,9 +47,60 @@ function relay(options = {}) {
   }
   const send = (path, data, token) => request(path, { body: data && JSON.stringify(data),
     headers: token ? { Authorization: 'Bearer ' + token } : {} })
-  const login = async () => (await send('/teacher/unlock', { passcode: keys.teacherPasscode })).data
+  const login = async () => (await send('/teacher/unlock', { code: currentTotp(keys.teacherTotpSecret, options.now?.()).code })).data
   return { cos, keys, request, send, login }
 }
+
+test('Base32 密钥、绑定链接和 RFC 6238 附录 B 的 SHA1 向量截取六位，保留前导零',()=>{
+  const bytes=Buffer.from('12345678901234567890')
+  assert.deepEqual(base32Decode('gezd gnbv-gy3tqojq GEZDGNBVGY3TQOJQ'),bytes)
+  assert.equal(base32Decode(standardSecret.slice(0,16)).length,10)
+  for (const secret of [null,'',standardSecret.slice(0,15),standardSecret+'1',standardSecret+'=']) {
+    assert.throws(()=>base32Decode(secret),/密钥/)
+  }
+  for (const [sec,code] of [[59,'287082'],[1111111109,'081804'],[1111111111,'050471'],
+    [1234567890,'005924'],[2000000000,'279037'],[20000000000,'353130']]) {
+    const counter=Math.floor(sec/30)
+    assert.equal(totpCode(counter,bytes),code)
+    assert.equal(currentTotp(standardSecret,sec*1000).code,code)
+    assert.equal(matchingTotpCounter(code,standardSecret,sec*1000),counter)
+  }
+  const secret=generateTotpSecret()
+  assert.match(secret,/^[A-Z2-7]{32}$/)
+  assert.equal(base32Decode(secret).length,20)
+  const uri=new URL(totpUri(secret.toLowerCase()))
+  assert.equal(decodeURIComponent(uri.pathname),'/盐湖之下:教师端')
+  assert.deepEqual(Object.fromEntries(uri.searchParams),{secret,issuer:'盐湖之下',digits:'6',period:'30',algorithm:'SHA1'})
+  assert.equal(decodeURIComponent(new URL(totpUri(secret,{issuer:'教室',account:'甲'})).pathname),'/教室:甲')
+})
+
+test('动态码从本步起点精确计时，99.9 秒有效，100 秒及未来步拒绝',()=>{
+  assert.deepEqual([TOTP_STEP_MS,TOTP_VALIDITY_MS,TOTP_REPLAY_TTL_MS],[30000,100000,130000])
+  assert.deepEqual(currentTotp(standardSecret,30000),{code:'287082',counter:1,remainingSec:100})
+  assert.equal(currentTotp(standardSecret,59999).remainingSec,71)
+  const match=(code,ms)=>matchingTotpCounter(code,standardSecret,ms)
+  assert.equal(match('755224',0),0)
+  assert.equal(match('287082',129900),1)
+  assert.equal(match('287082',129999),1)
+  assert.equal(match('287082',130000),null)
+  assert.equal(match('359152',30000),null)
+  assert.equal(match('359152',59999),null)
+  for (const value of ['28708','2870820','28708x',287082,null]) assert.equal(match(value,30000),null)
+})
+
+test('本地工具默认仅显示动态码与剩余时间，显式绑定才输出密钥',async t=>{
+  const dir=await temporary(t)
+  for (const file of ['package.json','cloud/cos-v5.js','cloud/totp.js','scripts/cloud-env.mjs','scripts/totp-code.mjs']) {
+    await mkdir(join(dir,file,'..'),{recursive:true})
+    await copyFile(new URL('../../'+file,import.meta.url),join(dir,file))
+  }
+  const run=(...args)=>execFileSync(process.execPath,['scripts/totp-code.mjs',...args],{cwd:dir,env:{},encoding:'utf8'}).trim()
+  await writeFile(join(dir,'.env.cloud.local'),'TEACHER_TOTP_SECRET='+standardSecret)
+  const output=run()
+  assert.match(output,/\d{6}.*\d+ 秒.*仅可使用一次/)
+  assert.ok(!output.includes(standardSecret))
+  assert.equal(run('--uri'),totpUri(standardSecret))
+})
 
 test('COS V5 按原始路径、规范头和秒级期限签名，预签名直链逐段转义', async () => {
   const secretKey = randomUUID(), secretId = randomUUID(), requests = []
@@ -69,6 +125,12 @@ test('COS V5 按原始路径、规范头和秒级期限签名，预签名直链�
   assert.equal(link.pathname,'/a/%E5%B9%95%20%21%2A%27.json')
   assert.ok(!link.href.includes(secretKey))
   verify(link.searchParams,'get','host=salt.cos.ap-test.myqcloud.com',60)
+  await cos.putJson(name,{counter:1},{ifNoneMatch:'*'})
+  const headers=requests[1].headers
+  assert.equal(headers['If-None-Match'],'*')
+  assert.equal(headers['x-cos-forbid-overwrite'],'true')
+  assert.equal(new URLSearchParams(headers.Authorization).get('q-header-list'),
+    'cache-control;content-type;host;if-none-match;x-cos-forbid-overwrite')
 })
 
 test('COS 翻页解析、空对象、上传与删除使用同一对象契约', async () => {
@@ -85,25 +147,94 @@ test('COS 翻页解析、空对象、上传与删除使用同一对象契约', a
   assert.equal(await client.headObject('missing'),null)
   const memory=createMemoryCos()
   await memory.putJson('s',{a:1})
+  await assert.rejects(memory.putJson('s',{a:2},{ifNoneMatch:'*'}),{statusCode:412,code:'PreconditionFailed'})
   assert.deepEqual(await memory.getJson('s'),{a:1})
   assert.equal((await memory.headObject('s')).size,7)
   await memory.deleteObject('s')
   assert.equal(await memory.getObject('s'),null)
 })
 
-test('老师票据跨实例有效，连续五次失败后冷却，拒绝过期、伪造和越权来源',async()=>{
-  let clock=Date.now()
+test('同组动态码在本实例及另一实例只可使用一次，新步与兼容字段可解锁',async()=>{
+  let clock=30000
   const now=()=>clock
-  const {keys,send,login,request}=relay({now})
+  const {cos,keys,send}=relay({now,teacherTotpSecret:standardSecret})
+  const next=relay({cos,sessionSecret:keys.sessionSecret,env:{TEACHER_TOTP_SECRET:standardSecret},now})
+  const path='/teacher/unlock'
+  const first=await send(path,{code:'28 7-082'})
+  assert.equal(first.status,200)
+  assert.deepEqual(await cos.getJson('arena/control/totp/1.json'),{counter:1,usedAt:30000,expiresAt:160000})
+  for (const submit of [send,next.send]) {
+    const used=await submit(path,{code:'287082'})
+    assert.equal(used.status,403)
+    assert.deepEqual(used.data,{error:'该组动态码已使用，请等待下一组'})
+  }
+  clock+=30000
+  assert.equal((await next.send(path,{code:'错误',passcode:'359152'})).status,403)
+  assert.equal((await next.send(path,{passcode:'359-152'})).status,200)
+  assert.equal((await send(path,{code:'287082'})).status,403)
+  clock=159999
+  assert.equal((await send(path,{code:'359152'})).status,403)
+  clock=160000
+  assert.equal((await send(path,{code:'359152'})).data.error,'老师动态码无效或已过期')
+})
+
+test('两实例并发读到空记录也只能签发一张票据，按实际命中步保存消费记录',async()=>{
+  const cos=createMemoryCos()
+  const ready=Promise.withResolvers()
+  let heads=0
+  cos.headObject=async()=>{
+    if (++heads===2) ready.resolve()
+    await ready.promise
+    return null
+  }
+  const options={cos,teacherTotpSecret:standardSecret,now:()=>129900,prefix:'test/'}
+  const submit=()=>relay(options).send('/teacher/unlock',{code:'287082'})
+  const results=await Promise.all([submit(),submit()])
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,403])
+  assert.equal(results.filter(r=>r.data.token).length,1)
+  assert.equal(results.find(r=>r.status===403).data.error,'该组动态码已使用，请等待下一组')
+  assert.deepEqual(await cos.getJson('test/control/totp/1.json'),{counter:1,usedAt:129900,expiresAt:160000})
+})
+
+test('条件写冲突拒绝重放，存储故障不签发票据且不保留错误占位',async()=>{
+  for (const status of [409,412,503,200]) {
+    const cos=createCosClient({endpoint:'https://store.invalid',secretKey:randomUUID(),secretId:randomUUID(),
+      fetch:async(url,{method})=>method==='HEAD'?new Response(null,{status:404}):
+        new Response('<Error><Code>FileAlreadyExists</Code></Error>',{status,
+          headers:status===200?{'x-cos-version-id':'1'}:{}})})
+    const {send}=relay({cos,now:()=>30000,teacherTotpSecret:standardSecret})
+    const submit=()=>send('/teacher/unlock',{code:'287082'})
+    const result=await submit()
+    assert.equal(result.status,[409,412].includes(status)?403:502)
+    assert.ok(!result.data.token)
+    if (result.status===502) {
+      cos.putJson=createMemoryCos().putJson
+      assert.equal((await submit()).status,200)
+    }
+  }
+})
+
+test('老师票据跨实例有效，连续五次失败后冷却，拒绝过期、伪造和越权来源',async()=>{
+  let clock=30000
+  const now=()=>clock
+  const {keys,send,login,request}=relay({now,teacherTotpSecret:standardSecret})
   const next=relay({...keys,now})
   const preflight=await request('/teacher/unlock',{method:'OPTIONS'})
   assert.equal(preflight.status,204)
   assert.equal(preflight.headers['access-control-allow-origin'],origin)
   assert.equal((await request('/health',{headers:{origin:'http://localhost.invalid:123'}})).status,403)
   assert.equal((await send('/health')).data.service,'werewolf-arena-relay')
-  for (let i=0;i<5;i++) assert.equal((await send('/teacher/unlock',{passcode:randomUUID()})).status,403)
-  assert.equal((await send('/teacher/unlock',{passcode:keys.teacherPasscode})).status,429)
-  clock+=30001
+  for (const code of ['','12345','12345x','1234567',287082]) {
+    assert.equal((await next.send('/teacher/unlock',{code})).status,403)
+  }
+  assert.equal((await next.send('/teacher/unlock',{code:'287082'})).status,429)
+  for (let i=0;i<5;i++) assert.equal((await send('/teacher/unlock',{code:'000000'})).status,403)
+  const limited=await send('/teacher/unlock',{code:'287082'})
+  assert.equal(limited.status,429)
+  assert.equal(limited.headers['retry-after'],'30')
+  clock+=29999
+  assert.equal((await send('/teacher/unlock',{code:'287082'})).status,429)
+  clock++
   const {token,expiresAt}=await login()
   assert.equal(expiresAt,clock+43200000)
   assert.deepEqual((await next.send('/teacher/session',null,token)).data,{unlocked:true,expiresAt})
@@ -151,7 +282,9 @@ test('公开层丢弃私轨、底牌、预演状态和异常音频，拒绝路�
     {type:'start',seed:9},{type:'start',config:{n:4}},{type:'start',config:{seats:[{model:'未知'}]}},{type:'probe',url:'外部'}]) {
     assert.equal((await send('/teacher/command',cmd,token)).status,400)
   }
-  assert.deepEqual(await cos.listObjects('arena/control/'),[])
+  const control=await cos.listObjects('arena/control/')
+  assert.equal(control.length,1)
+  assert.match(control[0],/^arena\/control\/totp\/\d+\.json$/)
 })
 
 test('本机转码优先硬件编码，失败回退 AAC，缓存复用且源文件不变',async t=>{
@@ -198,7 +331,7 @@ test('真实裁判接收遥控、双轨直播、赛后自动归档十局合集�
   const {cos,send,login,request}=relay()
   const errors=[],order=[]
   const put=cos.putJson, upload=cos.putObject
-  cos.putJson=async (key,data)=>{order.push(key);return put(key,data)}
+  cos.putJson=async (key,data,options)=>{order.push(key);return put(key,data,options)}
   cos.putObject=async (key,data,options)=>{order.push(key);return upload(key,data,options)}
   const bridge=createCloudBridge({app,cos,transcode,onError:error=>errors.push(error)})
   t.after(async()=>{await app.close();await bridge.stop()})
@@ -328,7 +461,11 @@ async function verifyBrowser(t,{cos,request,game,detail,listing,local}) {
     return new Response(voice)
   })
   const cloud=createCloudTransport(gatewayUrl)
-  assert.match(hall(cloud),/老师遥控解锁/)
+  const prompt=hall(cloud)
+  assert.match(prompt,/老师动态码解锁/)
+  assert.match(prompt,/请输入验证器 6 位动态码（每组有效约 100 秒，单次使用）/)
+  assert.match(prompt,/type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7"\s+placeholder="6 位动态码"/)
+  assert.doesNotMatch(prompt,/type="password"/)
   assert.doesNotMatch(hall(cloud),/自由组局/)
   assert.doesNotMatch(cloudSession({status:'running',online:true,pace:{},fault:{message:'内部明细'}},true,cloud),/内部明细|data-remote|terminate/)
   assert.doesNotMatch(livePanel(cloud),/主动探活|清空/)
@@ -378,9 +515,9 @@ test('云模式自动识别、票据按网关隔离、增量直播和全知回�
   assert.equal(await detectCloud(new URLSearchParams()),undefined)
   config={gatewayUrl}
   const cloud=await detectCloud(new URLSearchParams())
-  await cloud.unlock(keys.teacherPasscode)
+  await cloud.unlock(currentTotp(keys.teacherTotpSecret).code)
   t.after(cloud.lock)
-  assert.ok(!JSON.stringify([...storage]).includes(keys.teacherPasscode))
+  assert.ok(!JSON.stringify([...storage]).includes(keys.teacherTotpSecret))
   assert.equal(await createCloudTransport('https://other.invalid').restore(),false)
   const restored=await detectCloud(new URLSearchParams({cloud:gatewayUrl}))
   assert.equal(await restored.restore(),true)
@@ -413,10 +550,13 @@ test('白板验证旧票据前保持公开，锁定后丢弃迟到的导演状�
   const ticket={token:randomUUID(),expiresAt:Date.now()+60000}
   storage.set(key,JSON.stringify(ticket))
   const validating=Promise.withResolvers(),state=Promise.withResolvers()
-  t.mock.method(globalThis,'fetch',async url=>{
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
     if (url.endsWith('/teacher/session')) return validating.promise
     if (url.endsWith('/teacher/state')) return state.promise
-    if (url.endsWith('/teacher/unlock')) return Response.json(ticket)
+    if (url.endsWith('/teacher/unlock')) {
+      assert.deepEqual(JSON.parse(options.body),{code:'012345'})
+      return Response.json(ticket)
+    }
     if (url.endsWith('/public/state')) return Response.json({status:'idle'})
     return new Response(null,{status:403})
   })
@@ -432,7 +572,8 @@ test('白板验证旧票据前保持公开，锁定后丢弃迟到的导演状�
   state.resolve(Response.json({fault:{message:'不公开'}}))
   await assert.rejects(pending,/已退出遥控/)
   assert.deepEqual((await cloud.api('state')).links,{public:'public'})
-  await cloud.unlock('测试口令')
+  await assert.rejects(cloud.unlock('12345'),/6 位动态码/)
+  await cloud.unlock('012 345')
   await assert.rejects(cloud.api('replays/g?view=director'))
   assert.equal(locks,2)
   assert.equal(storage.size,0)
@@ -445,11 +586,18 @@ test('部署预演零请求、压缩包启动位和 TC3 请求通过检查，拒
   await writeFile(zip,await gatewayZip())
   const listing=execFileSync('unzip',['-Z','-l',zip],{encoding:'utf8'})
   assert.match(listing,/-rwxr-xr-x.*scf_bootstrap/)
+  assert.match(listing,/cloud\/totp\.js/)
   assert.doesNotMatch(listing,/\.env|server\/|node_modules|fixtures/)
   assert.doesNotMatch(execFileSync('unzip',['-p',zip,'scf_bootstrap'],{encoding:'utf8'}),/\r/)
   const env={TENCENT_APP_ID:'123456',TENCENT_SECRET_ID:randomUUID(),TENCENT_SECRET_KEY:randomUUID(),
-    TEACHER_PASSCODE:randomUUID(),SESSION_SECRET:randomUUID()}
+    TEACHER_TOTP_SECRET:generateTotpSecret(),SESSION_SECRET:randomUUID()}
   const noNetwork=()=>assert.fail('不得访问公网')
+  assert.equal(settings(env).region,'ap-chengdu')
+  assert.equal(settings({...env,TENCENT_REGION:'ap-test'}).region,'ap-test')
+  assert.equal(settings({...env,TENCENT_REGION:'ap-test',COS_REGION:'ap-other'}).region,'ap-other')
+  for (const secret of [undefined,'无效']) {
+    await assert.rejects(deploy({...env,TEACHER_TOTP_SECRET:secret},false,noNetwork,noNetwork),/动态码/)
+  }
   assert.equal((await deploy({},true,noNetwork)).Runtime,'Nodejs20.19')
   for (const name of ['beichen','nanming','aurum','jianwei','liandong','jingxu','other']) {
     await assert.rejects(deploy({...env,SCF_FUNCTION_NAME:name+'-unit'},true,noNetwork),/白名单/)
@@ -478,6 +626,10 @@ test('部署预演零请求、压缩包启动位和 TC3 请求通过检查，拒
     let result={}
     if (action==='GetFunction') result=actions.includes('CreateFunction')?{Status:'Active'}:{Error:{Code:'ResourceNotFound.Function'}}
     if (action==='CreateFunction') {
+      const vars=Object.fromEntries(data.Environment.Variables.map(({Key,Value})=>[Key,Value]))
+      assert.equal(vars.TEACHER_TOTP_SECRET,env.TEACHER_TOTP_SECRET)
+      assert.equal(vars.COS_REGION,'ap-chengdu')
+      assert.equal(vars.TEACHER_PASSCODE,undefined)
       assert.equal(data.MemorySize,128)
       assert.equal(data.Timeout,30)
       assert.equal(data.Type,'HTTP')
@@ -563,10 +715,11 @@ test('便携包按生产资源白名单复制，双启动器对齐路径、媒�
   assert.match(ps,/FileAttributes\]::ReparsePoint/)
   assert.match(ps,/Headers\['Host'\] -cne "127\.0\.0\.1:\$Port"/)
   const headers=Object.fromEntries([...ps.matchAll(/AddHeader\('([^']+)', '([^']+)'\)/g)].map(m=>m.slice(1)))
-  assert.equal(Object.keys(headers).length,5)
-  async function get(url,method='GET',host='127.0.0.1:4831') {
+  assert.equal(Object.keys(headers).length,6)
+  assert.equal(headers['Accept-Ranges'],'bytes')
+  async function get(url,method='GET',host='127.0.0.1:4831',range) {
     const res={writeHead(status,headers){Object.assign(this,{status,headers});return this},end(body){this.body=body}}
-    await serve({url,method,headers:{host},socket:{localPort:4831}},res)
+    await serve({url,method,headers:{host,range},socket:{localPort:4831}},res)
     return res
   }
   const assets=(await readdir(new URL('../../web/',import.meta.url),{recursive:true,withFileTypes:true}))
@@ -589,6 +742,46 @@ test('便携包按生产资源白名单复制，双启动器对齐路径、媒�
     for (const [key,value] of Object.entries(headers)) assert.equal(actual[key],value)
   }
   assert.equal((await get('/offline-media/audio/g/p-12.m4a')).headers['Content-Type'],'audio/mp4')
+  await t.test('白板单段读取支持定长、开放结尾和后缀范围，越界与多段返回 416',async()=>{
+    for (const file of ['offline-media/audio/g/p-12.m4a','assets/audio/judge-night.wav','index.html']) {
+      const bytes=await readFile(join(dir,file)),size=bytes.length
+      const read=(range,method)=>get('/'+file,method,undefined,range)
+      for (const [range,start,end] of [['bytes=0-0',0,0],['bytes=1-3',1,3],['bytes=2-',2,size-1],
+        ['bytes=-2',size-2,size-1],['bytes=-'+(size+1),0,size-1],['bytes=3-'+size,3,size-1]]) {
+        const {status,headers,body}=await read(range)
+        assert.equal(status,206)
+        assert.equal(headers['Accept-Ranges'],'bytes')
+        assert.equal(headers['Content-Length'],end-start+1)
+        assert.equal(headers['Content-Range'],'bytes '+start+'-'+end+'/'+size)
+        assert.deepEqual(body,bytes.subarray(start,end+1))
+        const head=await read(range,'HEAD')
+        assert.equal(head.status,206)
+        assert.deepEqual(head.headers,headers)
+        assert.equal(head.body,undefined)
+      }
+      for (const range of ['bytes='+size+'-','bytes=4-2','bytes=-0','bytes=-','bytes=0-1,4-5','items=0-1','bytes=x-','']) {
+        const {status,headers,body}=await read(range)
+        assert.equal(status,416,range)
+        assert.equal(headers['Accept-Ranges'],'bytes')
+        assert.equal(headers['Content-Range'],'bytes */'+size)
+        assert.equal(headers['Content-Length'],0)
+        assert.equal(body,undefined)
+      }
+    }
+    await writeFile(join(dir,'offline-media/audio/g/2-0.m4a'),'')
+    const empty=await get('/offline-media/audio/g/2-0.m4a','GET',undefined,'bytes=0-')
+    assert.equal(empty.status,416)
+    assert.equal(empty.headers['Content-Range'],'bytes */0')
+  })
+  await t.test('PowerShell 白板按相同范围契约定位并限定输出字节数',()=>{
+    assert.match(ps,/\$req\.Headers\['Range'\]/)
+    assert.ok(ps.includes('^bytes=([0-9]*)-([0-9]*)\\z'))
+    assert.match(ps,/StatusCode = 206\s+\$res.AddHeader\('Content-Range', "bytes \$start-\$end\/\$size"\)/)
+    assert.match(ps,/StatusCode = 416\s+\$res.AddHeader\('Content-Range', "bytes \*\/\$size"\)/)
+    assert.match(ps,/\$remaining = \$end - \$start \+ 1\s+\$res.ContentLength64 = \$remaining/)
+    assert.match(ps,/\$stream.Position = \$start[\s\S]+\$stream.Read\([\s\S]+\$remaining -= \$count/)
+    assert.doesNotMatch(ps,/ReadAllBytes/)
+  })
   assert.equal((await get('/','POST')).status,403)
   assert.equal((await get('/','GET','127.0.0.1:9000')).status,403)
   for (const bad of ['//index.html','/js/../index.html','/%2e%2e/index.html','/js%5cmain.js','/js/Main.JS','/.env.cloud.local',
@@ -631,7 +824,7 @@ test('白板指令经网关和桥接器回到裁判，九席专场、步进、�
     return Response.json(data,{status})
   })
   await assert.rejects(cloud.api('games',{data:{}}),/解锁/)
-  await cloud.unlock(keys.teacherPasscode)
+  await cloud.unlock(currentTotp(keys.teacherTotpSecret).code)
   const config={...preset(9),sheriff:true,focus:true}
   config.seats.forEach((seat,i)=>{seat.model=GPT_MODELS[i]})
   const start=await cloud.api('games',{data:{config,human:0,pace:'manual',speed:1,voice:false,
@@ -685,7 +878,7 @@ test('直播公开发言、夜行重听与终局连播逐路径取签名，过�
   })
   const cloud=createCloudTransport(gatewayUrl)
   t.after(cloud.lock)
-  await cloud.unlock(keys.teacherPasscode)
+  await cloud.unlock(currentTotp(keys.teacherTotpSecret).code)
   const ready=Promise.withResolvers(),received=[]
   const source=cloud.connect('director',f=>{received.push(f);if(f.seq===3)ready.resolve()},()=>{},null,
     {game:'g',links:{director:'director'},directorSeq:1})
@@ -722,7 +915,7 @@ test('只带离线目录也能观演，网关断开不丢合集，缺少映射�
   })
   const offline=await detectCloud(new URLSearchParams())
   assert.equal(offline.gateway,'')
-  assert.doesNotMatch(hall(offline),/老师遥控|自由组局/)
+  assert.doesNotMatch(hall(offline),/老师动态码解锁|自由组局/)
   for (const transport of [offline,createCloudTransport(gatewayUrl,index)]) {
     assert.deepEqual(await transport.api('series'),index.series)
     assert.deepEqual(await transport.api('replays'),index.replays)

@@ -4,7 +4,7 @@ import {constellationGraph,voteBars,factionRings,seatRadar,matchRatings,profileR
   finaleNights,finaleTurns,finaleTimeline,finaleAwards,face,mentions,
   seriesTrend,seriesPodium,seriesLeaderboard,percent} from './charts.js'
 import {idlePose} from './stage.js'
-import {accordion,toggle,teacherButton} from './controls.js'
+import {accordion,toggle,teacherButton,teacherForm} from './controls.js'
 import {finaleTime} from './sfx.js'
 
 export {safe}
@@ -133,6 +133,7 @@ export function hall(cloud) {
   return corners+`<div class="sheet-title">${stamp('setup')}<h2>剧场大厅</h2>
     <div class="tabs" role="tablist" aria-label="剧场大厅">${tabs.map(([key,name])=>
       `<button id="tab-${key}" role="tab" data-hall="${key}" aria-controls="hall-body">${icon(key)}${name}</button>`).join('')}</div>${cloud?.gateway?teacherButton(cloud.unlocked):''}${closeButton}</div>
+    ${cloud?.gateway && !cloud.unlocked?`<template id="teacher-prompt">${teacherForm(cloud.gateway)}</template>`:''}
     <div id="hall-body" role="tabpanel"></div>`
 }
 

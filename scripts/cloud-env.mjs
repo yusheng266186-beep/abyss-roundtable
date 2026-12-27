@@ -18,7 +18,7 @@ export async function cloudEnv() {
 export function settings(env, dry = false) {
   const appId = env.TENCENT_APP_ID || env.COS_APP_ID || env.COS_BUCKET?.match(/^werewolf-arena-(\d+)$/)?.[1] || (dry ? '0' : '')
   const bucket = env.COS_BUCKET || 'werewolf-arena-' + appId
-  const region = env.COS_REGION || env.TENCENT_REGION || 'ap-guangzhou'
+  const region = env.COS_REGION || env.TENCENT_REGION || 'ap-chengdu'
   const name = env.SCF_FUNCTION_NAME || env.SCF_FUNCTION || relayName
   if (!/^\d+$/.test(appId) || bucket !== 'werewolf-arena-' + appId ||
       name !== relayName || !/^[a-z]+-[a-z0-9-]+$/.test(region)) throw Error('拒绝操作白名单外的资源')

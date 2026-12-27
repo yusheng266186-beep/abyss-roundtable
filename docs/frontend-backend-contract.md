@@ -551,25 +551,28 @@ data: {"speed":1,"paused":false}
 
 本机裁判负责发牌、模型 CLI、Ming-3.0 语音、复盘和录像。桥接器只向独立私有 COS 桶推送已发布快照、转码原声、录像和系列赛统计，并处理遥控队列。SCF 没有模型调用、语音推理、任意 URL 转发、文件浏览或执行脚本的接口。白板向 SCF 取状态、增量和授权，直接向 COS 取大文件。模型凭据、个人决定、私屏、本机导演链接及 WAV 原档均留在本机。
 
-本机仍可使用 `npm start`。未配置云地址时，原导演入口、同源会话、SSE、真人接管和 WAV 回放遵循第 7 节。便携页优先读 `?cloud=<网关源>`，其次读同目录 `cloud-config.json` 的唯一字段 `gatewayUrl`。本机裁判在该路径返回 `{}` 表示本机模式。仅携带 `offline-media/index.json` 和对应媒体时，缺少白板配置也能进入离线放映。网关使用 HTTPS，本机仿真允许回环 HTTP。解锁前应核对口令栏显示的网关域名。
+本机仍可使用 `npm start`。未配置云地址时，原导演入口、同源会话、SSE、真人接管和 WAV 回放遵循第 7 节。便携页优先读 `?cloud=<网关源>`，其次读同目录 `cloud-config.json` 的唯一字段 `gatewayUrl`。本机裁判在该路径返回 `{}` 表示本机模式。仅携带 `offline-media/index.json` 和对应媒体时，缺少白板配置也能进入离线放映。网关使用 HTTPS，本机仿真允许回环 HTTP。解锁前应核对动态码栏显示的网关域名。
 
-配置保存在仓库根目录的 `.env.cloud.local`，同名进程环境变量优先。该文件、构建目录和压缩缓存均不入 Git。请使用独立凭据，避免在命令行、网页地址或日志中填写口令。
+配置保存在仓库根目录的 `.env.cloud.local`，同名进程环境变量优先。该文件、构建目录和压缩缓存均不入 Git。请使用独立凭据，避免在命令行参数、网页地址或日志中填写密钥或动态码。
 
 | 配置项 | 用途 |
 | --- | --- |
-| `TENCENT_APP_ID`、`COS_REGION` | 独立桶名为 `werewolf-arena-<APPID>`，地域默认 `ap-guangzhou` |
+| `TENCENT_APP_ID`、`COS_REGION`、`TENCENT_REGION` | 独立桶名为 `werewolf-arena-<APPID>`，地域依次取 `COS_REGION`、`TENCENT_REGION`、`ap-chengdu` |
 | `TENCENT_SECRET_ID`、`TENCENT_SECRET_KEY` | 部署身份，只授予本项目需要的资源权限 |
 | `COS_SECRET_ID`、`COS_SECRET_KEY` | 可单独指定对象存储身份，未指定时沿用部署身份。建议限制到独立桶 |
-| `TEACHER_PASSCODE`、`SESSION_SECRET` | 老师口令与独立随机签发密钥，部署时注入函数环境 |
+| `TEACHER_TOTP_SECRET`、`SESSION_SECRET` | 老师动态码的 Base32 密钥与独立随机签发密钥，部署时注入函数环境。前者去空白和短横线后转大写，至少 16 个字符，只含 A–Z 和 2–7 |
 | `ALLOWED_ORIGINS` | 逗号分隔的白板来源，可含局域网主机和端口。默认已允许 `http://127.0.0.1:*` 和 `http://localhost:*` |
 | `ARENA_DEPLOY_ID`、`GATEWAY_URL` | 部署器记录的归属标识和公网入口。更新前同时核验函数描述及桶内 `arena/deployment.json`，不认领已有同名资源 |
 | `PORT`、`CLOUD_BRIDGE`、`CLOUD_OPEN_BROWSER` | 主机端口默认 3900，仅监听回环。后两项设为 0 可分别关闭中继和自动打开本机导演页 |
 | `WEREWOLF_REPLAY_ROOT`、`WEREWOLF_TTS_DISABLED`、`WEREWOLF_TTS_TEMPO` | 录像根目录、禁用配音开关和本机语音速度。推流主机默认启用本机 MLX，语速 0.90 |
 
+- `cloud/totp.js` 的 `generateTotpSecret()` 用 20 个随机字节生成 32 字符密钥。在主机配置后，运行 `node scripts/totp-code.mjs --uri` 获取含密钥的绑定链接，仅在老师自己的终端使用。默认运行 `npm run totp` 只显示本组动态码与剩余有效秒数。手机、主机与网关应保持时钟同步。
 - `node scripts/deploy-cloud.mjs --dry-run` 校验白名单并在本机打包，不发请求。只有去掉预演参数才部署。目标固定为 `default` 下的 `werewolf-arena-relay`，Nodejs20.19 HTTP 函数，128 MB、30 秒，不设置预置并发。启动文件在压缩包根目录，使用 LF 和 0755 权限。
 - `node scripts/cloud-sync.mjs` 增量同步已结束录像和完整合集。桥接器与脚本共用本机 `ffmpeg`，优先使用 `aac_at`，失败后用 `aac`，单声道 64 kbps。缓存位于录像根目录的 `.cloud-cache/<局号>/`。只统计本次上传的压缩前后体积。
 - `node scripts/cloud-host.mjs` 启动本机导演台与单个桥接器。云端导演轨接入即视为已透视，盲猜是白板初始视角。云端开局不提供真人接管。真人局只推公开直播。
 - `node scripts/pack-whiteboard.mjs --with-offline-series gpt9-evolution-10games` 生成 `dist/whiteboard/`。省略合集参数可只带网页。将整个目录复制到白板。Windows 双击 `启动教室白板.bat`，优先运行 Node.js，未安装时自动使用系统 PowerShell。macOS 需安装 Node.js 22 或更高版本，双击 `启动教室白板.command`。临时静态服务只监听回环随机端口，不提供测试或说明文件。离线包只带公开轨、公开原声、赛后复盘和榜单。未部署时网关地址可留空，仍可离线放映。录像馆先显示离线索引，在线再合并同局号去重的云端目录。合集详情与公开录像优先从包内读取。
+
+打包后的 `serve.mjs` 与 `serve.ps1` 对白名单内的静态文件返回 `Accept-Ranges: bytes`。无范围时返回 200。单段 `bytes=start-end`、`bytes=start-`、`bytes=-suffix` 返回 206，端点含首尾，超出文件末尾的部分截断。响应含 `Content-Range: bytes start-end/size` 和本段字节数 `Content-Length`。格式错误、多段、空范围或起点越界时返回 416 和 `Content-Range: bytes */size`。HEAD 只返回对应响应头。
 
 ### 8.2 COS 对象与提交顺序
 
@@ -585,6 +588,9 @@ data: {"speed":1,"paused":false}
 | `replays/<game>/manifest.json` | `{meta,audio}`，其中 audio 是已发布 WAV 逻辑路径的去重列表。网关按局号、文件名和权限重新推导对象键，不接受客户端指定 COS 路径 |
 | `catalog/replays.json`、`catalog/series.json`、`catalog/series/<id>.json` | 已结束录像摘要、完整合集摘要和聚合详情 |
 | `control/commands/<cmdId>.json`、`control/acks/<cmdId>.json` | 白名单指令及回执，仅供桥接器和老师接口使用 |
+| `control/totp/<counter>.json` | 网关独占的消费记录 `{counter,usedAt,expiresAt}`，不含动态码或密钥。过期时间为该步起点后 130 秒，供实例清理内存占位，COS 对象不会按该字段自动删除 |
+
+动态码命中后，网关先在实例内占位，再检查对象是否存在。最终使用带 `If-None-Match: *` 和 `x-cos-forbid-overwrite: true` 的条件写入，写入成功才能签发票据。按 [COS 禁止覆盖规则](https://cloud.tencent.com/document/product/436/7749)，本部署使用未开启版本控制的桶。并发写入遇到 [409 FileAlreadyExists 或 412 PreconditionFailed](https://cloud.tencent.com/document/api/436/7730) 时按已使用处理。存储异常或写入返回版本号时拒绝签发。
 
 每幕按原声、帧、状态的顺序提交。缺帧时保留断点，心跳或下一幕续传。复盘完成并落盘后自动归档本局，再更新目录。直播每 10 秒、空闲每 20 秒刷新心跳。停止时等待在途任务并发布 `online:false`。超过 45 秒没有心跳也判为离线。
 
@@ -595,7 +601,7 @@ data: {"speed":1,"paused":false}
 | 方法与路径 | 返回与约束 |
 | --- | --- |
 | GET `/health` | `{ok,service,ts}`，仅表示中继可用 |
-| POST `/teacher/unlock` | 提交 `{passcode}`，成功返回 `{token,expiresAt}`。HMAC-SHA256 票据有效 12 小时，时间戳为毫秒。单实例内同一来源连续失败 5 次后限流 30 秒 |
+| POST `/teacher/unlock` | 提交 `{code}`，兼容读取 `code ?? passcode`。去空白和短横线后须为 6 位数字字符串。成功返回 `{token,expiresAt}`。HMAC-SHA256 票据有效 12 小时，时间戳为毫秒 |
 | GET `/teacher/session` | `{unlocked:true,expiresAt}`。除解锁与预检外，老师接口缺少合法票据均返回 403 |
 | GET `/public/state`、`/teacher/state` | 公开仅含 `online,status,game,day,phase,pace,publicSeq,heartbeatAt`，省略预演进度。老师可见导演序号、体检和故障 |
 | GET `/public/series`、`/public/series/:id`、`/public/replays` | 公开合集列表、排行榜和单局列表，结构沿用第 7 节。公开榜单 `lesson` 留空，单局终局仍展示已公开的复盘与心得 |
@@ -603,6 +609,8 @@ data: {"speed":1,"paused":false}
 | GET `/public/live/poll?game=<id>&after=<seq>`、`/teacher/live/poll?game=<id>&after=<seq>&view=director` | 返回 `{state,frames,audioUrls}`，从 after 后一帧开始，单次最多连续 12 帧，局号不符返回空帧。白板每 1.5 秒轮询，隐藏时改为 10 秒。老师两类取轨接口也接受 `view=public` |
 | POST `/teacher/command` | 校验后返回 202 和 `{cmdId,status:"queued"}`。桥接器按时间顺序读取，先删再执行，避免重复开局 |
 | GET `/teacher/command/:cmdId` | `status` 为 `pending`、`ok` 或 `error`，可附同步统计或错误说明。执行后重新读取状态 |
+
+动态码采用 [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238.html) 的 HMAC-SHA1，步长 30 秒。本项目从当前步向过去逐步检查，接受区间为 `[counter × 30000, counter × 30000 + 100000)` 毫秒，拒绝未来步。每步仅可消费一次。格式错误、无效、过期或重复均返回 403，重复时提示「该组动态码已使用，请等待下一组」。单实例内同一来源连续失败 5 次后冷却 30 秒，期间返回 429 和 `Retry-After: 30`。
 
 白板把 `frame.audio`、授权轨的 `frame.observer.audio` 和 `frame.postgame[].audio` 视为逻辑键。直播、重听与赛后连播都按原帧的 `audioUrls` 取签名 M4A，直链过期时从原局原轨重取本幕映射。录像优先用 `offlineUrls`，缺失时可取云端映射。映射不可用时保留字幕，白板不向本地请求 `/voice/`。静态法官 WAV 仍取自 `assets/audio/`。
 

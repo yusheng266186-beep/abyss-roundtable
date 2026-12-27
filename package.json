@@ -7,6 +7,7 @@
     "start": "node server/index.js",
     "test": "node --test web/tests/rules.mjs server/tests/*.mjs",
     "test:cloud": "node --test server/tests/cloud.mjs",
+    "totp": "node scripts/totp-code.mjs",
     "cloud:host": "node scripts/cloud-host.mjs",
     "cloud:sync": "node scripts/cloud-sync.mjs",
     "cloud:dry-run": "node scripts/deploy-cloud.mjs --dry-run",

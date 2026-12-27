@@ -3,6 +3,7 @@ import { createHash, createHmac, timingSafeEqual, randomUUID } from 'node:crypto
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 import { createCosClient } from '../cos-v5.js'
+import { base32Decode, matchingTotpCounter, TOTP_STEP_MS, TOTP_REPLAY_TTL_MS } from '../totp.js'
 import { audioKey, audioPaths, commandData, origins, pick, publicFrame, publicMeta, publicSeries, validId } from './contract.js'
 
 const digest = text => createHash('sha256').update(text).digest()
@@ -28,7 +29,7 @@ async function body(req) {
   try {
     const data = JSON.parse(Buffer.concat(chunks))
     if (data && typeof data === 'object' && !Array.isArray(data)) return data
-  } catch { /* 不回显口令或请求原文 */ }
+  } catch { /* 不回显动态码或请求原文 */ }
   fail(400, '请求格式无效')
 }
 
@@ -38,21 +39,45 @@ function allowed(origin, rules) {
   return rules.some(rule => rule === origin || rule.endsWith(':*') && rule.slice(0,-2) === origin.replace(/:\d+$/, ''))
 }
 
-export function createCloudGateway({ cos, teacherPasscode, sessionSecret, allowedOrigins = origins([]),
+export function createCloudGateway({ cos, env = process.env, teacherTotpSecret = env.TEACHER_TOTP_SECRET,
+  sessionSecret, allowedOrigins = origins([]),
   prefix = 'arena/', now = Date.now }) {
-  if (!cos || !teacherPasscode || !sessionSecret) throw Error('中继配置不完整')
+  if (!cos || !teacherTotpSecret || !sessionSecret) throw Error('中继配置不完整')
+  base32Decode(teacherTotpSecret)
   const sign = payload => createHmac('sha256', sessionSecret).update(payload).digest('base64url')
   const failures = new Map()
+  const consumedCounters = new Map()
   const read = key => cos.getJson(prefix + key)
-  function unlock(passcode, address) {
+  async function consume(counter, time) {
+    for (const [step, expiry] of consumedCounters) {
+      if (expiry <= time) consumedCounters.delete(step)
+    }
+    if (consumedCounters.has(counter)) return false
+    const key = prefix + 'control/totp/' + counter + '.json'
+    const expiresAt = counter * TOTP_STEP_MS + TOTP_REPLAY_TTL_MS
+    // 首次异步读取前先占位。不同实例可能同时读到空值，最终由条件写入裁决。
+    consumedCounters.set(counter, expiresAt)
+    try {
+      if (await cos.headObject(key)) return false
+      await cos.putJson(key, { counter, usedAt: time, expiresAt }, { ifNoneMatch: '*' })
+      return true
+    } catch (error) {
+      if (error.statusCode === 412 || error.code === 'PreconditionFailed' || error.code === 'FileAlreadyExists') return false
+      consumedCounters.delete(counter)
+      fail(502, '中继服务暂时不可用')
+    }
+  }
+  async function unlock(code, address) {
     const time = now()
-    const attempt = failures.get(address)
-    if (attempt?.until > time) fail(429, '请稍后再试')
-    if (typeof passcode !== 'string' || !equal(passcode, teacherPasscode)) {
+    if (failures.get(address)?.until > time) fail(429, '请稍后再试')
+    const cleanCode = typeof code === 'string' ? code.replace(/[\s-]/g, '') : ''
+    const counter = matchingTotpCounter(cleanCode, teacherTotpSecret, time)
+    if (counter === null || !await consume(counter, time)) {
+      const attempt = failures.get(address)
       const count = attempt && !attempt.until ? attempt.count + 1 : 1
-      if (failures.size >= 4096) failures.delete(failures.keys().next().value)
+      if (!attempt && failures.size >= 4096) failures.delete(failures.keys().next().value)
       failures.set(address, { count, until: count >= 5 ? time + 30000 : 0 })
-      fail(403, '老师口令无效')
+      fail(403, counter === null ? '老师动态码无效或已过期' : '该组动态码已使用，请等待下一组')
     }
     failures.delete(address)
     const expiresAt = time + lifetime
@@ -126,7 +151,8 @@ export function createCloudGateway({ cos, teacherPasscode, sessionSecret, allowe
       const get = method === 'GET'
       if (get && path === '/health') return send({ ok: true, service: 'werewolf-arena-relay', ts: now() })
       if (path === '/teacher/unlock' && method === 'POST') {
-        return send(unlock((await body(req)).passcode, req.socket?.remoteAddress || 'local'))
+        const data = await body(req)
+        return send(await unlock(data.code ?? data.passcode, req.socket?.remoteAddress || 'local'))
       }
       const teacher = path.startsWith('/teacher/')
       const expiresAt = teacher && verify(headers.authorization)
@@ -177,7 +203,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const env = process.env
   const cos = createCosClient({ secretId: env.COS_SECRET_ID, secretKey: env.COS_SECRET_KEY,
     bucket: env.COS_BUCKET, region: env.COS_REGION })
-  createServer(createCloudGateway({ cos, teacherPasscode: env.TEACHER_PASSCODE, sessionSecret: env.SESSION_SECRET,
+  createServer(createCloudGateway({ cos, teacherTotpSecret: env.TEACHER_TOTP_SECRET, sessionSecret: env.SESSION_SECRET,
     allowedOrigins: origins((env.ALLOWED_ORIGINS || '').split(',').filter(Boolean)) }))
     .listen(Number(env.PORT || 9000), '0.0.0.0')
 }

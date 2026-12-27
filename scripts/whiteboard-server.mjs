@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
-import { realpath, readFile } from 'node:fs/promises'
+import { open, realpath } from 'node:fs/promises'
+import { buffer } from 'node:stream/consumers'
 import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -14,6 +15,7 @@ export const webResource = /^(?:index\.html|salt-lake\.css|js\/[A-Za-z0-9_-]+\.j
 const portableResource = /^(?:cloud-config\.json|offline-media\/(?:index\.json|(?:series|replays)\/[A-Za-z0-9_-]{1,100}\.json|audio\/[A-Za-z0-9_-]{1,100}\/(?:p-(?:[1-9]|1[0-2])|[1-9][0-9]*-(?:[0-9]|1[0-2]))\.m4a))$/
 
 export async function serve(req, res) {
+  let handle
   try {
     if (!['GET','HEAD'].includes(req.method) || !/^127\.0\.0\.1:\d+$/.test(req.headers.host) ||
         req.socket && req.headers.host !== '127.0.0.1:' + req.socket.localPort) return res.writeHead(403).end()
@@ -23,12 +25,34 @@ export async function serve(req, res) {
     if (!webResource.test(file) && !portableResource.test(file)) return res.writeHead(404).end()
     const path = await realpath(join(directory, file))
     if (path !== directory + sep + file.split('/').join(sep)) return res.writeHead(403).end()
-    const bytes = await readFile(path)
-    res.writeHead(200, { 'Content-Type':types[extname(path)], 'Content-Length':bytes.length,
+    handle = await open(path, 'r')
+    const stat = await handle.stat()
+    if (!stat.isFile()) return res.writeHead(404).end()
+    const { size } = stat
+    const headers = { 'Content-Type':types[extname(path)], 'Accept-Ranges':'bytes',
       'Cache-Control':'no-cache', 'X-Content-Type-Options':'nosniff', 'Referrer-Policy':'no-referrer',
-      'Cross-Origin-Resource-Policy':'same-origin', 'X-Frame-Options':'DENY' })
-    res.end(req.method === 'GET' ? bytes : undefined)
+      'Cross-Origin-Resource-Policy':'same-origin', 'X-Frame-Options':'DENY' }
+    let start = 0, end = size - 1, status = 200
+    if (req.headers.range !== undefined) {
+      const match = /^bytes=(\d*)-(\d*)$/i.exec(req.headers.range)
+      if (!match || !(match[1] || match[2])) start = size
+      else if (!match[1]) start = Math.max(0, size - Number(match[2]))
+      else {
+        start = Number(match[1])
+        if (match[2]) end = Math.min(end, Number(match[2]))
+      }
+      if (start > end) {
+        return res.writeHead(416, { ...headers, 'Content-Range':'bytes */' + size, 'Content-Length':0 }).end()
+      }
+      status = 206
+      headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + size
+    }
+    const bytes = req.method === 'HEAD' ? undefined : status === 200 ? await handle.readFile() :
+      await buffer(handle.createReadStream({ start, end, autoClose:false }))
+    res.writeHead(status, { ...headers, 'Content-Length':end - start + 1 })
+    res.end(bytes)
   } catch { res.writeHead(404).end() }
+  finally { await handle?.close() }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

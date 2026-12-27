@@ -1139,20 +1139,23 @@ th {color:var(--gold);font-weight:500}
 .series-match button[data-watch=public] {color:var(--jade)}
 .series-match [data-result] {font-weight:500}
 
-/* 白板的口令和远程节奏沿用剧场的薄雾、宋体与心跳灯。 */
+/* 白板的动态码和远程节奏沿用剧场的薄雾、宋体与心跳灯。 */
 #sheet.hall:has(.teacher) .tabs {width:6.6rem}
 #sheet .teacher,#teacher-access button,.remote-pace button {
   font:400 .23rem/1.4 var(--song);padding:.07rem .14rem;color:var(--gold);min-height:44px
 }
 #sheet .teacher {white-space:nowrap}
 .teacher svg {margin-right:.09rem}
-#teacher-access,#teacher-access label,.remote-pace {display:flex;align-items:center;gap:.14rem}
+#teacher-access,.remote-pace {display:flex;align-items:center;gap:.14rem;flex-wrap:wrap}
 #teacher-access {justify-content:center;padding:.14rem;color:var(--paper);font:400 .24rem var(--song)}
+#teacher-title {margin-right:.16rem;color:var(--gold)}
+#teacher-hint {display:block;margin-top:.05rem}
 #teacher-access input {
-  width:3.5rem;min-height:44px;padding:.06rem .18rem;border:0;border-radius:.3rem;
-  background:var(--soft);font:400 .26rem var(--sans);color:inherit
+  width:2.45rem;min-height:44px;padding:.06rem .18rem;border:0;border-radius:.3rem;
+  background:var(--soft);font:400 .28rem var(--display);color:inherit;text-align:center;
+  font-variant-numeric:tabular-nums;letter-spacing:.15em
 }
-.remote-pace {flex-wrap:wrap}
+#teacher-access input::placeholder {color:var(--muted);font:400 .23rem var(--sans);letter-spacing:.04em}
 .remote-pace [aria-pressed=true] {color:var(--jade);background:var(--selected);border-radius:.3rem}
 /* 远程席位只读，模型名和声线仍需在教室后排清晰可见。 */
 #sheet.hall:has(.teacher) #cast-list button:disabled {opacity:1;cursor:default;color:var(--paper)}
