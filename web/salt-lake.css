@@ -1153,27 +1153,48 @@ th {color:var(--gold);font-weight:500}
 
 /* 白板的动态码和远程节奏沿用剧场的薄雾、宋体与心跳灯。 */
 #sheet.hall:has(.teacher) .tabs {width:6.6rem}
-#sheet .teacher,#teacher-access button,.remote-pace button {
+#sheet .teacher,.remote-pace button {
   font:400 .23rem/1.4 var(--song);padding:.07rem .14rem;color:var(--gold);min-height:44px
 }
 #sheet .teacher {white-space:nowrap}
 .teacher svg {margin-right:.09rem}
-#teacher-access,.remote-pace {display:flex;align-items:center;gap:.14rem;flex-wrap:wrap}
-#teacher-access {justify-content:center;gap:max(6px,.12rem);padding:.13rem 0;color:var(--paper);flex:none;
-  font:400 max(16px,.24rem)/1.35 var(--song)}
-#teacher-title {color:var(--gold);letter-spacing:.06em}
-#teacher-hint {display:block;margin-top:.025rem}
-#teacher-code {
-  width:max(130px,2.1rem);min-height:40px;padding:.07rem .12rem;border:0;border-radius:.12rem;
-  background:var(--layer);font:400 max(18px,.27rem)/1.5 var(--sans);color:inherit;text-align:center;
-  font-variant-numeric:tabular-nums;letter-spacing:.15em;transition:background-color .2s,box-shadow .2s
+.remote-pace {display:flex;align-items:center;gap:.14rem;flex-wrap:wrap}
+#teacher-access {
+  display:flex;align-items:center;justify-content:space-between;gap:max(12px,.24rem);flex-wrap:wrap;flex:none;
+  margin:0 0 .12rem;padding:.15rem .22rem;border-radius:.1rem;color:var(--paper);
+  background:linear-gradient(90deg,rgba(239,214,168,.065),rgba(255,255,255,.022) 55%,rgba(255,255,255,.01));
+  border-top:1px solid rgba(239,214,168,.15);border-bottom:1px solid rgba(255,255,255,.07)
 }
-#teacher-code:focus {outline:none;background:var(--soft);box-shadow:0 0 0 1px #f1d7a94d,0 0 .18rem #e8c17b15}
-#teacher-code::placeholder {color:var(--muted);font:400 max(14px,.205rem) var(--sans);letter-spacing:.04em}
-#teacher-access button {font-size:max(15px,.22rem);padding-inline:.15rem;white-space:nowrap}
-#teacher-access [type=submit] {background:var(--selected);border-radius:.32rem}
-#teacher-access [data-do=cancelTeacher] {color:var(--muted)}
+.teacher-copy {display:grid;gap:.03rem}
+#teacher-title {display:inline-flex;align-items:center;font:400 max(16px,.24rem)/1.3 var(--song);color:var(--gold);letter-spacing:.08em}
+#teacher-title .etch {opacity:.82}
+#teacher-hint {display:block;font:400 max(12px,.18rem)/1.35 var(--sans);color:rgba(206,224,227,.64);letter-spacing:.02em}
+.teacher-controls {display:flex;align-items:center;gap:max(10px,.18rem);flex-wrap:wrap;margin-left:auto}
+#teacher-code {
+  width:max(152px,2.25rem);height:max(40px,.46rem);padding:0 .06rem .04rem .26em;border:0;border-radius:0;
+  border-bottom:1px solid rgba(239,214,168,.34);background:transparent;
+  font:400 max(20px,.29rem)/1.2 var(--display);color:#fff6e4;text-align:center;
+  font-variant-numeric:tabular-nums;letter-spacing:.26em;caret-color:var(--gold);
+  transition:border-color .22s,box-shadow .22s
+}
+#teacher-code:focus {outline:none;border-bottom-color:var(--gold);box-shadow:0 8px 14px -11px rgba(239,214,168,.8)}
+#teacher-code::placeholder {color:rgba(206,224,227,.4);font:400 max(13px,.19rem)/1.2 var(--sans);letter-spacing:.08em;transition:opacity .18s}
+#teacher-code:focus::placeholder {opacity:.18}
+#teacher-access button {
+  min-height:max(38px,.44rem);font:400 max(15px,.22rem)/1.35 var(--song);white-space:nowrap;letter-spacing:.07em
+}
+#teacher-access [type=submit] {
+  padding:.06rem .22rem;border-radius:.08rem;color:#ffe7b8;
+  border:1px solid rgba(239,214,168,.34);
+  background:linear-gradient(120deg,rgba(242,211,161,.16),rgba(242,211,161,.05))
+}
+#teacher-access [type=submit]:is(:hover,:focus-visible):not(:disabled) {
+  border-color:rgba(239,214,168,.68);color:#fff4d8;
+  background:linear-gradient(120deg,rgba(242,211,161,.26),rgba(242,211,161,.1));
+  box-shadow:0 0 .18rem rgba(239,214,168,.18)
+}
+#teacher-access [data-do=cancelTeacher] {padding:.06rem .1rem;color:rgba(206,224,227,.56)}
+#teacher-access [data-do=cancelTeacher]:is(:hover,:focus-visible) {color:var(--paper)}
 .remote-pace [aria-pressed=true] {color:var(--jade);background:var(--selected);border-radius:.3rem}
 /* 远程席位只读，模型名和声线仍需在教室后排清晰可见。 */
 #sheet.hall:has(.teacher) #cast-list button:disabled {opacity:1;cursor:default;color:var(--paper)}
-#teacher-access small {font:400 max(12px,.185rem)/1.4 var(--sans);color:var(--muted)}
