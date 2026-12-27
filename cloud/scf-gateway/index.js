@@ -4,11 +4,12 @@ import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 import { createCosClient } from '../cos-v5.js'
 import { base32Decode, matchingTotpCounter, TOTP_STEP_MS, TOTP_REPLAY_TTL_MS } from '../totp.js'
-import { audioKey, audioPaths, commandData, origins, pick, publicFrame, publicMeta, publicSeries, validId } from './contract.js'
+import { audioKey, audioPaths, commandData, origins, pick, publicFrame, publicMeta, publicSeries, staticAssetKey, validId } from './contract.js'
 
 const digest = text => createHash('sha256').update(text).digest()
 const equal = (a, b) => timingSafeEqual(digest(a), digest(b))
 const lifetime = 12 * 3600000
+const assetTtl = 43200
 
 function fail(status, message) { throw Object.assign(Error(message), { status }) }
 function id(value) {
@@ -106,6 +107,17 @@ export function createCloudGateway({ cos, env = process.env, teacherTotpSecret =
     }
     return urls
   }
+  async function staticAssets() {
+    const index = await read('static-assets/index.json')
+    if (!index) fail(404, '静态素材尚未同步')
+    if (index.version !== 1 || !Array.isArray(index.files) ||
+        index.files.some(file => !file?.key || file.key !== staticAssetKey(file.path))) {
+      fail(502, '静态素材索引无效')
+    }
+    const expiresAt = now() + assetTtl * 1000
+    const assets = Object.fromEntries(index.files.map(({ path, key }) => [path, cos.presignGet(prefix + key, assetTtl)]))
+    return { assets, expiresAt }
+  }
   async function poll(teacher, view, params) {
     const game = id(params.get('game'))
     const after = Number(params.get('after') ?? 0)
@@ -138,8 +150,9 @@ export function createCloudGateway({ cos, env = process.env, teacherTotpSecret =
     res.setHeader('Vary', 'Origin')
     try {
       const { method, headers } = req
-      if (!allowed(headers.origin, allowedOrigins)) fail(403, '来源未获准')
-      if (headers.origin) res.setHeader('Access-Control-Allow-Origin', headers.origin)
+      const fileOrigin = headers.origin === 'null'
+      if (fileOrigin ? env.ALLOW_FILE_ORIGIN === '0' : !allowed(headers.origin, allowedOrigins)) fail(403, '来源未获准')
+      if (headers.origin) res.setHeader('Access-Control-Allow-Origin', fileOrigin ? '*' : headers.origin)
       if (method === 'OPTIONS') {
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type')
@@ -160,6 +173,7 @@ export function createCloudGateway({ cos, env = process.env, teacherTotpSecret =
       if (!teacher && (view !== 'public' || path.startsWith('/public/command') || method !== 'GET')) fail(403, '仅限老师')
       if (!['director','public'].includes(view)) fail(400, '视角无效')
       if (get && path === '/teacher/session') return send({ unlocked: true, expiresAt })
+      if (get && path === '/public/assets') return send(await staticAssets())
       if (get && path === '/public/series') return send(await read('catalog/series.json') || [])
       if (get && path.startsWith('/public/series/')) {
         const detail = await read('catalog/series/' + id(path.slice('/public/series/'.length)) + '.json')

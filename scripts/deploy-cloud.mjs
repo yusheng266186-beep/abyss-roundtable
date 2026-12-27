@@ -48,8 +48,10 @@ export async function gatewayZip() {
 }
 
 function cors(extra) {
-  const rules = origins(extra).map(origin => {
-    if (!/^https?:\/\/[\w.-]+(?::(?:\d{1,5}|\*))?$/.test(origin)) throw Error('来源无效')
+  const sites = origins(extra)
+  if (sites.some(origin => !/^https?:\/\/[\w.-]+(?::(?:\d{1,5}|\*))?$/.test(origin))) throw Error('来源无效')
+  // 本地文件没有可列举的站点。跨域读取仍须通过私有桶的对象签名校验。
+  const rules = [...sites, '*'].map(origin => {
     // COS 根据读方法自动响应预检，OPTIONS 不能列入 AllowedMethod 枚举。
     return '<CORSRule><AllowedOrigin>' + origin + '</AllowedOrigin><AllowedMethod>GET</AllowedMethod>' +
       '<AllowedMethod>HEAD</AllowedMethod><AllowedHeader>Range</AllowedHeader><MaxAgeSeconds>600</MaxAgeSeconds></CORSRule>'
@@ -107,7 +109,7 @@ export async function deploy(env, dry = false, request = fetch, persist = save) 
   await cos.setCors(xml)
   const variables = { COS_BUCKET: config.bucket, COS_REGION: config.region, COS_SECRET_ID: config.secretId,
     COS_SECRET_KEY: config.secretKey, TEACHER_TOTP_SECRET: env.TEACHER_TOTP_SECRET, SESSION_SECRET: env.SESSION_SECRET,
-    ALLOWED_ORIGINS: extra.join(',') }
+    ALLOWED_ORIGINS: extra.join(','), ALLOW_FILE_ORIGIN: env.ALLOW_FILE_ORIGIN === '0' ? '0' : '1' }
   const options = { MemorySize: 128, Timeout: 30, Description: relayName + '/' + id,
     Environment: { Variables: Object.entries(variables).map(([Key, Value]) => ({ Key, Value })) } }
   async function ready() {
@@ -165,7 +167,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     const args = process.argv.slice(2)
     if (args.some(arg => arg !== '--dry-run')) throw Error('部署参数无效')
-    const result = await deploy(await cloudEnv(), args.includes('--dry-run'))
+    const dry = args.includes('--dry-run')
+    const result = await deploy(dry ? process.env : await cloudEnv(), dry)
     console.log(result.url ? '部署完成，已写入网关地址。' : '部署预演通过，未发起网络请求。' + JSON.stringify(result))
   } catch (error) {
     console.error('部署未完成，' + deploymentSummary(error))

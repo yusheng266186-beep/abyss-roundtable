@@ -1,4 +1,5 @@
 import {judgeClip} from './cues.js'
+import {fetchAsset} from './assets.js'
 
 export async function mappedAudio(recording,path,signal) {
   const direct=path===(recording.audio || recording.observer?.audio) && recording.audioUrl
@@ -71,7 +72,7 @@ export class ReplayDirector {
           blob=await mappedAudio(this,path,signal)
         } else if (!privateAudio || this.replayKey && /^\/voice\/[\w-]+\/d-\d+-0\.wav$/.test(path)) {
           const headers=privateAudio?{'X-Replay-Session':this.replayKey}:{}
-          const response=await fetch(path,{signal,headers,redirect:'error'}).catch(()=>null)
+          const response=await fetchAsset(path,signal,headers).catch(()=>null)
           if (response?.ok) blob=await response.blob().catch(()=>null)
         }
         signal.throwIfAborted()

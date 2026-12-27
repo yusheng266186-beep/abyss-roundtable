@@ -10,8 +10,10 @@
     "totp": "node scripts/totp-code.mjs",
     "cloud:host": "node scripts/cloud-host.mjs",
     "cloud:sync": "node scripts/cloud-sync.mjs",
+    "cloud:sync-assets": "node scripts/cloud-sync.mjs --assets-only",
     "cloud:dry-run": "node scripts/deploy-cloud.mjs --dry-run",
     "pack:whiteboard": "node scripts/pack-whiteboard.mjs",
+    "pack:html": "node scripts/pack-single-html.mjs",
     "test:tts": "node server/tests/smoke-tts.js",
     "test:web": "node --test web/tests/rules.mjs",
     "test:server": "node --test server/tests/*.mjs"

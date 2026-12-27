@@ -1,4 +1,5 @@
 import {mappedAudio} from './replay-director.js'
+import {fetchAsset} from './assets.js'
 import {project} from './protocol.js'
 import {icon,safe} from './icons.js'
 import {speeds,toggle} from './controls.js'
@@ -21,7 +22,7 @@ export async function replayAudio(director,path,frame,observer,signal) {
   if ((director.audioUrls || director.offlineUrls) && path.startsWith('/voice/')) {
     blob=await mappedAudio(director,path,signal)
   } else {
-    const response=await fetch(path,{headers,signal,redirect:'error',mode:'same-origin'})
+    const response=await fetchAsset(path,signal,headers)
     if (!response.ok) return
     blob=await response.blob()
   }

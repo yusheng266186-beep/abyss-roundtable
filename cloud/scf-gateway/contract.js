@@ -4,6 +4,13 @@ export const validId = id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id)
 export const origins = extra => ['http://127.0.0.1:*', 'http://localhost:*', ...extra]
 export const pick = (data, keys) => Object.fromEntries(keys.filter(key => data?.[key] !== undefined).map(key => [key, data[key]]))
 
+// 同步和签名共用同一条路径规则。桶内键必须与公开索引里的逻辑路径逐字对应。
+export function staticAssetKey(path) {
+  if (typeof path === 'string' && /^assets\/(?:art|fx|audio)\/[\w.-]+\.(?:json|webp|wav)$/.test(path)) {
+    return 'static-' + path
+  }
+}
+
 export function audioKey(game, path, director = false) {
   if (!validId(game) || typeof path !== 'string' || !path.startsWith('/voice/' + game + '/')) return
   const file = path.slice(('/voice/' + game + '/').length)

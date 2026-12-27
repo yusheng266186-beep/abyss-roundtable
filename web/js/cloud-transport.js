@@ -1,3 +1,5 @@
+import {singleHtml} from './assets.js'
+
 // 白板只携带老师会话。对象直链、本地素材和中继分别发起请求，互不转发凭据。
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 const local=async(path,signal)=>{
@@ -5,11 +7,16 @@ const local=async(path,signal)=>{
   if (res.ok) return res.json()
 }
 export async function detectCloud(query) {
-  if (!query.has('cloud') && ['boot','stream','s'].some(key=>query.has(key))) return
-  const config=query.has('cloud')?{gatewayUrl:query.get('cloud')}:await local('./cloud-config.json').catch(()=>null)
-  if (config && typeof config.gatewayUrl!=='string') return
-  const offline=await local('./offline-media/index.json').catch(()=>null)
-  if (!config && !offline) return
+  let config=query.has('cloud')?{gatewayUrl:query.get('cloud')}:null
+  let offline
+  if (singleHtml()) config??=globalThis.__ARENA_SINGLE_HTML__
+  else {
+    if (!config && ['boot','stream','s'].some(key=>query.has(key))) return
+    config??=await local('./cloud-config.json').catch(()=>null)
+    if (config && typeof config.gatewayUrl!=='string') return
+    offline=await local('./offline-media/index.json').catch(()=>null)
+    if (!config && !offline) return
+  }
   try {return createCloudTransport(config?.gatewayUrl,offline)}
   catch {return createCloudTransport('',offline)}
 }
@@ -67,6 +74,7 @@ export function createCloudTransport(address,offline) {
       return true
     } catch {session=null;return false}
   }
+  const loadAssets=signal=>request('/public/assets',undefined,signal)
   async function unlock(code) {
     code=code.replace(/[\s-]/g,'')
     if (!/^\d{6}$/.test(code)) throw Error('请输入验证器 6 位动态码')
@@ -184,5 +192,5 @@ export function createCloudTransport(address,offline) {
     send.close=()=>{clearTimeout(timer);controller.abort()}
     return send
   }
-  return {api,connect,restore,unlock,lock,get unlocked(){return !locked()},gateway,offline}
+  return {api,connect,restore,unlock,lock,loadAssets,get unlocked(){return !locked()},gateway,offline}
 }

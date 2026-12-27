@@ -4,6 +4,7 @@ import {constellationGraph,voteBars,factionRings,seatRadar,matchRatings,profileR
   finaleNights,finaleTurns,finaleTimeline,finaleAwards,face,mentions,
   seriesTrend,seriesPodium,seriesLeaderboard,percent} from './charts.js'
 import {idlePose} from './stage.js'
+import {assetUrl} from './assets.js'
 import {accordion,toggle,teacherButton,teacherForm} from './controls.js'
 import {finaleTime} from './sfx.js'
 
@@ -47,7 +48,10 @@ function record(f,h,line=h.line,person=h.speaker) {
 const thread=list=>'<div class="thread">'+list.join('')+'</div>'
 export function watermark(role,id,view) {
   const name=role?spirit[role]:idlePose(id,view).asset
-  return `<img class="watermark ${role?'spirit':'coat'}" alt="" src="assets/art/${name}.webp">`
+  const url=assetUrl('assets/art/'+name+'.webp')
+  if (!url) return ''
+  const remote=url.startsWith('https://')?' crossorigin="anonymous" referrerpolicy="no-referrer"':''
+  return `<img class="watermark ${role?'spirit':'coat'}" alt=""${remote} src="${safe(url)}">`
 }
 export function profile(f,id,canJoin) {
   const seat=f.config.seats[id-1],gone=f.history.find(h=>h.gone?.includes(id))

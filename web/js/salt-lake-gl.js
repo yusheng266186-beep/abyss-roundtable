@@ -1,4 +1,5 @@
 import {beat,clamp,ease,feedback,cadence,canPlayFx} from './cues.js'
+import {assetUrl,fetchAsset} from './assets.js'
 import {flipTime} from './sfx.js'
 import {paintLake,gunLine,tearHeight,linkActive} from './lake-fx.js'
 import {layout,viewport,idlePose,poseFor,cameraGoal,baseHeight,raisedHeight,spriteBounds} from './stage.js'
@@ -946,11 +947,19 @@ function flatRenderer(ctx,art) {
 }
 
 async function loadArt(folder) {
-  const manifest=await (await fetch(folder+'manifest.json')).json()
+  const response=await fetchAsset(folder+'manifest.json')
+  if (!response.ok) throw Error('原画清单无法读取')
+  const manifest=await response.json()
   const art={}
   await Promise.all(manifest.map(async entry=>{
     const img=new Image()
-    img.src=folder+entry.file
+    const url=assetUrl(folder+entry.file)
+    if (!url) throw Error('原画清单缺少素材直链')
+    if (url.startsWith('https://')) {
+      img.crossOrigin='anonymous'
+      img.referrerPolicy='no-referrer'
+    }
+    img.src=url
     await img.decode().catch(()=>{throw Error('原画无法读取 · '+entry.file)})
     if (img.naturalWidth!==entry.width || img.naturalHeight!==entry.height) throw Error('原画尺寸不符 '+entry.file)
     art[entry.file.replace('.webp','')]={...entry,img}

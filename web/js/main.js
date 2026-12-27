@@ -1,4 +1,5 @@
 import {detectCloud} from './cloud-transport.js'
+import {assetUrl,fetchAsset,registerAssets,singleHtml} from './assets.js'
 import {preset,validate,ids,project,isSpeech,label,connect,totals,MODELS,GPT_MODELS} from './protocol.js'
 import {transport,replayAudio,replaySteps,nearestStep,previewStep,updateReplayTransport} from './replay-transport.js'
 import {ReplayDirector,mappedAudio} from './replay-director.js'
@@ -39,7 +40,7 @@ let lake,sessionEpoch=0,remotePaused=false,seatCount=7,connection=''
 const drafts=new Map()
 const unlockBar=$('#unlock')
 const broadcast={pace:'manual',voice:true,memory:true}
-let liveStream,state={status:'idle',links:{}},shareOrigin=location.origin
+let liveStream,state={status:'idle',links:{}},shareOrigin=cloud?'':location.origin
 const pendingLive=[]
 let stateVersion=0,refreshing,changing=false,probing=false,checking=false,loading,archiveVersion=0
 const probes={}
@@ -479,7 +480,7 @@ function prepareVoice(path,judge=false,review) {
       const key=new URL(liveStream.url,location.href).searchParams.get('s')
       source=path+'?s='+encodeURIComponent(key)
     }
-    const response=await fetch(source,{signal,redirect:'error',mode:'same-origin'})
+    const response=await fetchAsset(source,signal)
     if (response.ok) return response.blob()
   }
   next.ready=loadClip().then(blob=>{
@@ -924,6 +925,21 @@ function enterIdle(message=admin || cloud?'':stream?'已退出观演，可重新
 async function mountArt() {
   const error=$('#art-error')
   error.hidden=true
+  if (singleHtml()) {
+    try {
+      const {assets}=await cloud.loadAssets()
+      registerAssets(assets)
+      document.documentElement.style.setProperty('--lake-bg','url("'+assetUrl('assets/art/lake.webp')+'")')
+    } catch (err) {
+      error.firstChild.textContent='无法加载云端素材表 · '+(err.message.startsWith('静态素材')?err.message:'请检查网关地址和网络连接')
+      error.hidden=false
+      return
+    }
+  }
+  // 直播可以在图片解码时接入，此时首幕的法官语音已经有了签名。
+  drawLake(error)
+}
+async function drawLake(error) {
   try {
     lake=await mountLake($('#lake'),$('#mist'),sound.level)
     lake.changeRate(speed)
@@ -933,7 +949,8 @@ async function mountArt() {
     lake.toggleReflections(prefs.showReflections)
     lake.pause(paused)
   } catch (err) {
-    error.firstChild.textContent='盐湖原画加载失败，请检查网络与本机素材。'+(err.message.startsWith('原画')?err.message:'')
+    const tip=singleHtml()?'请检查网络并重新载入。':'请检查网络与本机素材。'
+    error.firstChild.textContent='盐湖原画加载失败，'+tip+(err.message.startsWith('原画')?err.message:'')
     error.hidden=false
   }
 }
@@ -1562,7 +1579,7 @@ async function reconnect() {
 function applyState(next) {
   const previous=state
   state={lanOrigins:previous.lanOrigins,...next}
-  if (shareOrigin!==location.origin && !state.lanOrigins?.includes(shareOrigin)) shareOrigin=location.origin
+  if (!cloud && shareOrigin!==location.origin && !state.lanOrigins?.includes(shareOrigin)) shareOrigin=location.origin
   if ((state.status==='stopped' && previous.status==='running') || (liveStream && state.status==='idle')) {
     enterIdle()
     return notice('本局已终止 · 录像已归档')
@@ -2002,6 +2019,7 @@ if (cloud) {
   enterIdle()
   admin=await cloud.restore(lockedOut)
   drawTeacher()
+  if (singleHtml()) await mountArt()
   setInterval(()=>{
     if (panel==='live' && refreshing!==stateVersion && !document.hidden && (!liveStream || state.status!=='running')) refreshState()
   },3000)
@@ -2012,7 +2030,7 @@ if (cloud) {
   if (admin || stream) reconnect()
   else enterIdle()
 }
-mountArt()
+if (!singleHtml()) mountArt()
 if (admin && !cloud) {
   setInterval(()=>{
     if (admin && (panel==='live' || liveStream && state.status==='running')) refreshState()

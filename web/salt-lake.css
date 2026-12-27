@@ -41,7 +41,7 @@ h1,h2,h3,p {margin:0}
 .night .lit .etch {color:#91efcd}
 .night .lit .etch[data-icon=毒药] {color:#d7acf9}
 .spent {opacity:.54}
-#stage {position:fixed;inset:0;width:100vw;height:100vh;overflow:clip;background:#fff6ea url(assets/art/lake.webp) 50% 51.111%/cover;user-select:none}
+#stage {position:fixed;inset:0;width:100vw;height:100vh;overflow:clip;background:#fff6ea var(--lake-bg, url(assets/art/lake.webp)) 50% 51.111%/cover;user-select:none}
 canvas {position:absolute;inset:0;pointer-events:none;width:100%;height:100%}
 #summary,#surface,#below,#seats {font-weight:400;transition:color .84s ease,opacity .5s}
 .night #summary,.night #surface,.night #seats,.night #parts {color:var(--paper)}
@@ -1027,7 +1027,7 @@ th {color:var(--gold);font-weight:500}
 
 /* 系列赛封面沿用盐湖远山，赛程和原录像共用两条回放通道。 */
 .series-cover {padding:.18rem .23rem;margin-bottom:.15rem;border-radius:.16rem;
-  background:linear-gradient(100deg,#092837f7 4%,#153c49dc 60%,#12303db5),url(assets/art/lake.webp) center 47%/cover;
+  background:linear-gradient(100deg,#092837f7 4%,#153c49dc 60%,#12303db5),var(--lake-bg, url(assets/art/lake.webp)) center 47%/cover;
   font-size:.23rem;font-variant-numeric:tabular-nums}
 .series-cover header {font:400 .32rem/1.35 var(--song);letter-spacing:.055em;color:var(--gold)}
 #sheet .series-cover p {font-size:.207rem;margin:.055rem 0 .12rem;color:#d3e3e7}

@@ -7,20 +7,24 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { createContext, Script } from 'node:vm'
 import { createCosClient, createMemoryCos } from '../../cloud/cos-v5.js'
 import { base32Decode, generateTotpSecret, currentTotp, totpCode, totpUri, matchingTotpCounter,
   TOTP_STEP_MS, TOTP_VALIDITY_MS, TOTP_REPLAY_TTL_MS } from '../../cloud/totp.js'
 import { settings } from '../../scripts/cloud-env.mjs'
 import { createCloudGateway } from '../../cloud/scf-gateway/index.js'
-import { createCloudBridge, syncCatalogToCloud, transcodeAudioToM4a } from '../cloud-bridge.js'
+import { createCloudBridge, syncCatalogToCloud, syncStaticAssetsToCloud, transcodeAudioToM4a } from '../cloud-bridge.js'
 import { createApp } from '../index.js'
 import { GPT_MODELS, preset, project } from '../../web/js/protocol.js'
 import { createCloudTransport, detectCloud } from '../../web/js/cloud-transport.js'
+import { assetUrl, registerAssets } from '../../web/js/assets.js'
+import { judgeClip } from '../../web/js/cues.js'
 import { mappedAudio, ReplayDirector } from '../../web/js/replay-director.js'
 import { replayAudio } from '../../web/js/replay-transport.js'
-import { hall, livePanel, cloudSession, setupPanel, replayCards, seriesPanel } from '../../web/js/panels.js'
+import { hall, livePanel, cloudSession, setupPanel, replayCards, seriesPanel, watermark } from '../../web/js/panels.js'
 import { deploy, gatewayZip, tc3 } from '../../scripts/deploy-cloud.mjs'
 import { packWhiteboard } from '../../scripts/pack-whiteboard.mjs'
+import { packSingleHtml } from '../../scripts/pack-single-html.mjs'
 
 const origin = 'http://127.0.0.1:4831'
 const gatewayUrl = 'https://gateway.invalid'
@@ -611,13 +615,15 @@ test('部署预演零请求、压缩包启动位和 TC3 请求通过检查，拒
     return Response.json({Response:{Description:'其他部署'}})
   },noNetwork),/不属于/)
   const actions=[],saved={}
-  await deploy(env,false,async (url,options)=>{
+  await deploy({...env,ALLOW_FILE_ORIGIN:'0'},false,async (url,options)=>{
     const action=options.headers['X-TC-Action']
     if (!action) {
       if (options.method==='HEAD') return new Response(null,{status:404})
       if (url.includes('?cors')) {
-        assert.match(options.body,/<AllowedMethod>HEAD/)
+        assert.match(options.body,/<AllowedOrigin>\*<\/AllowedOrigin><AllowedMethod>GET<\/AllowedMethod><AllowedMethod>HEAD<\/AllowedMethod><AllowedHeader>Range<\/AllowedHeader>/)
         assert.doesNotMatch(options.body,/PUT|DELETE|POST/)
+      } else if (new URL(url).pathname==='/') {
+        assert.equal(options.headers['x-cos-acl'],'private')
       }
       return new Response(null,{status:200})
     }
@@ -629,6 +635,7 @@ test('部署预演零请求、压缩包启动位和 TC3 请求通过检查，拒
       const vars=Object.fromEntries(data.Environment.Variables.map(({Key,Value})=>[Key,Value]))
       assert.equal(vars.TEACHER_TOTP_SECRET,env.TEACHER_TOTP_SECRET)
       assert.equal(vars.COS_REGION,'ap-chengdu')
+      assert.equal(vars.ALLOW_FILE_ORIGIN,'0')
       assert.equal(vars.TEACHER_PASSCODE,undefined)
       assert.equal(data.MemorySize,128)
       assert.equal(data.Timeout,30)
@@ -931,4 +938,299 @@ test('只带离线目录也能观演，网关断开不丢合集，缺少映射�
   assert.ok(!calls.some(p=>p.startsWith('/voice/')))
   data.frames[0].observer={role:'狼人'}
   await assert.rejects(offline.api('replays/g?view=public'))
+})
+
+test('静态素材按内容增量同步，补回缺失对象，上传失败不发布索引',async t=>{
+  const webRoot=await temporary(t),cos=createMemoryCos(),prefix='test/'
+  const paths=['assets/art/lake.webp','assets/audio/judge-night.wav','assets/fx/manifest.json']
+  const key=path=>prefix+'static-'+path
+  const index=prefix+'static-assets/index.json'
+  for (const path of [...paths,'assets/art/ignore.txt','assets/fx/.secret.json','assets/other/file.wav']) {
+    await mkdir(join(webRoot,path,'..'),{recursive:true})
+    await writeFile(join(webRoot,path),path)
+  }
+  const events=[]
+  const sync=()=>syncStaticAssetsToCloud({cos,webRoot,prefix,onProgress:event=>events.push(event)})
+  assert.deepEqual(await sync(),{uploaded:3,skipped:0})
+  assert.deepEqual(events.map(item=>item.path),paths)
+  const first=await cos.getJson(index)
+  assert.equal(first.version,1)
+  assert.ok(Date.parse(first.updatedAt))
+  assert.deepEqual(first.files,paths.map(path=>({path,key:'static-'+path,size:path.length,
+    sha256:createHash('sha256').update(path).digest('hex')})))
+  assert.deepEqual(await cos.listObjects(prefix),[...paths.map(key),index].sort())
+  const types=await Promise.all(paths.map(async path=>(await cos.headObject(key(path))).contentType))
+  assert.deepEqual(types,['image/webp','audio/wav','application/json; charset=utf-8'])
+  const puts=t.mock.method(cos,'putJson')
+  assert.deepEqual(await sync(),{uploaded:0,skipped:3})
+  assert.equal(puts.mock.callCount(),0)
+  await writeFile(join(webRoot,paths[0]),paths[0].toUpperCase())
+  await cos.deleteObject(key(paths[1]))
+  const upload=t.mock.method(cos,'putObject',async()=>{throw Error('断网')})
+  await assert.rejects(sync(),/断网/)
+  assert.deepEqual(await cos.getJson(index),first)
+  upload.mock.restore()
+  assert.deepEqual(await sync(),{uploaded:2,skipped:1})
+  assert.equal((await cos.getObject(key(paths[0]))).toString(),paths[0].toUpperCase())
+  assert.equal((await cos.getObject(key(paths[1]))).toString(),paths[1])
+  await rm(join(webRoot,paths[2]))
+  assert.deepEqual(await sync(),{uploaded:0,skipped:2})
+  assert.deepEqual((await cos.getJson(index)).files.map(f=>f.path),paths.slice(0,2))
+})
+
+test('素材同步拒绝根目录、子目录和单文件符号链接及越界前缀',async t=>{
+  const dir=await temporary(t),cos=createMemoryCos()
+  const webRoot=join(dir,'web'),art=join(webRoot,'assets/art')
+  await mkdir(art,{recursive:true})
+  await writeFile(join(art,'lake.webp'),'原画')
+  await writeFile(join(dir,'private'),'保密')
+  const sync=options=>syncStaticAssetsToCloud({cos,webRoot,...options})
+  for (const prefix of ['../','arena/../../','/arena/','arena\\']) await assert.rejects(sync({prefix}),/前缀/)
+  for (const [target,link] of [[webRoot,join(dir,'alias')],[dir,join(webRoot,'assets/fx')],[join(dir,'private'),join(art,'test.webp')]]) {
+    await symlink(target,link)
+    await assert.rejects(sync({webRoot:target===webRoot?link:webRoot}),/符号链接/)
+    await rm(link)
+  }
+  assert.deepEqual(await cos.listObjects(),[])
+})
+
+test('网关只给合法且匹配的静态素材签发十二小时读链，缺失和污染索引均不签名',async t=>{
+  const {request,cos}=relay({now:()=>123456789})
+  const sign=t.mock.method(cos,'presignGet')
+  const get=()=>request('/public/assets',{headers:{origin:'null'}})
+  const missing=await get()
+  assert.equal(missing.status,404)
+  assert.equal(missing.data.error,'静态素材尚未同步')
+  const path='assets/art/lake.webp',key='static-'+path
+  const put=files=>cos.putJson('arena/static-assets/index.json',{version:1,files})
+  for (const bad of [{path,key:'audio-director/g/d-1-0.wav'},{path,key:'static-assets/fx/a.webp'},
+    {path:'assets/art/../lake.webp',key},{path:'assets/art/lake.webp?x',key},{path:'__proto__',key},
+    {path:'assets/audio/test.m4a',key:'static-assets/audio/test.m4a'},null]) {
+    await put([{path,key},bad])
+    assert.equal((await get()).status,502)
+  }
+  assert.equal(sign.mock.callCount(),0)
+  await put([{path,key}])
+  const {data,status,headers}=await get()
+  assert.equal(headers['access-control-allow-origin'],'*')
+  assert.equal(headers['cache-control'],'no-store')
+  assert.equal(status,200)
+  assert.deepEqual(sign.mock.calls[0].arguments,['arena/'+key,43200])
+  assert.deepEqual(data,{assets:{[path]:'https://memory.invalid/arena/'+key+'?q-sign-algorithm=sha1&expires=43200'},
+    expiresAt:123456789+43200000})
+  assert.equal((await request('/public/assets?view=director')).status,403)
+  assert.equal((await request('/public/assets',{method:'POST'})).status,403)
+})
+
+test('本地文件跨域只放行空来源，预检和实际遥控仍隔离动态码与票据',async()=>{
+  const env={TEACHER_TOTP_SECRET:standardSecret}
+  const now=()=>90000
+  const {request}=relay({env,now})
+  const headers={origin:'null'}
+  const preflight=await request('/teacher/command',{headers,method:'OPTIONS'})
+  assert.equal(preflight.status,204)
+  assert.equal(preflight.headers['access-control-allow-origin'],'*')
+  assert.equal(preflight.headers['access-control-allow-credentials'],undefined)
+  assert.equal(preflight.headers['access-control-allow-headers'],'Authorization, Content-Type')
+  for (const origin of ['https://evil.example','http://evil.example','null.evil.example']) {
+    const denied=await request('/public/assets',{headers:{origin}})
+    assert.equal(denied.status,403)
+    assert.equal(denied.headers['access-control-allow-origin'],undefined)
+  }
+  const disabled=relay({env:{...env,ALLOW_FILE_ORIGIN:'0'}})
+  assert.equal((await disabled.request('/health',{headers})).status,403)
+  assert.equal((await disabled.request('/health',{headers,method:'OPTIONS'})).status,403)
+  assert.equal((await disabled.request('/health')).status,200)
+  const unlock=()=>request('/teacher/unlock',{headers,body:JSON.stringify({code:currentTotp(standardSecret,now()).code})})
+  assert.equal((await request('/teacher/state',{headers})).status,403)
+  const result=await unlock()
+  assert.equal(result.status,200)
+  assert.equal((await unlock()).status,403)
+  const command=authorization=>request('/teacher/command',{headers:{...headers,authorization},body:'{"type":"probe"}'})
+  assert.equal((await command('Bearer invalid')).status,403)
+  assert.equal((await command('Bearer '+result.data.token)).status,202)
+})
+
+test('单文件优先查询网关，禁用存储时仍能解锁，法官预取和补取只读签名且保留逻辑键',async t=>{
+  const frame={phase:'night',fx:'night',game:'g'}
+  const path=judgeClip(frame,true)
+  assert.equal(path,'assets/audio/judge-night.wav')
+  assert.equal(assetUrl(path),path)
+  const url='https://memory.invalid/arena/static-assets/audio/judge-night.wav?q-sign-time=1%3B2&x=3'
+  const assets={[path]:url,'assets/art/lake.webp':'https://memory.invalid/lake.webp',
+    'assets/art/wolf.webp':'https://memory.invalid/wolf.webp?a=1&b=2'}
+  const calls=[]
+  t.mock.method(globalThis,'fetch',async (target,options)=>{
+    calls.push({target,options})
+    if (target===gatewayUrl+'/teacher/unlock') return Response.json({token:'测试票据',expiresAt:Date.now()+60000})
+    if (target===gatewayUrl+'/public/assets') return Response.json({assets,expiresAt:Date.now()+43200000})
+    if (target===url) return new Response(voice)
+    return new Response(null,{status:404})
+  })
+  Object.defineProperty(globalThis,'sessionStorage',{configurable:true,get(){throw Error('禁用存储')}})
+  globalThis.location=new URL('file:///board.html')
+  t.after(()=>{
+    delete globalThis.location
+    delete globalThis.__ARENA_SINGLE_HTML__
+    delete globalThis.sessionStorage
+  })
+  const detect=params=>detectCloud(new URLSearchParams(params))
+  assert.equal((await detect({cloud:gatewayUrl})).gateway,gatewayUrl)
+  assert.equal((await detect({boot:'忽略'})).gateway,'')
+  globalThis.__ARENA_SINGLE_HTML__={gatewayUrl}
+  delete globalThis.location
+  assert.equal((await detect({cloud:'https://other.invalid'})).gateway,'https://other.invalid')
+  const cloud=await detect()
+  t.after(cloud.lock)
+  assert.equal(cloud.gateway,gatewayUrl)
+  assert.equal(await cloud.restore(),false)
+  assert.equal(calls.length,0)
+  await cloud.unlock('012345')
+  assert.equal(cloud.unlocked,true)
+  const {signal}=new AbortController()
+  registerAssets((await cloud.loadAssets(signal)).assets)
+  assert.equal(assetUrl(path),url)
+  assert.equal(assetUrl('/voice/g/1-0.wav'),'/voice/g/1-0.wav')
+  assert.match(watermark('狼人'),/crossorigin="anonymous" referrerpolicy="no-referrer" src="https:\/\/memory.invalid\/wolf.webp\?a=1&amp;b=2"/)
+  assert.throws(()=>registerAssets({'assets/art/lake.webp':'file:///lake.webp'}),/直链无效/)
+  const replay=new ReplayDirector({frames:[frame],audioUrls:{}})
+  assert.equal(await replay.preload(signal),0)
+  assert.equal(replay.audio.get(path).size,voice.length)
+  replay.audio.clear()
+  assert.equal((await replayAudio(replay,path,frame,false,signal)).size,voice.length)
+  assert.deepEqual(calls.map(c=>c.target),[gatewayUrl+'/teacher/unlock',gatewayUrl+'/public/assets',url,url])
+  for (const {options} of calls) {
+    assert.equal(options.mode,'cors')
+    assert.equal(options.credentials,'omit')
+    assert.equal(options.redirect,'error')
+    assert.equal(options.referrerPolicy,'no-referrer')
+    assert.equal(options.headers?.Authorization,undefined)
+    assert.equal(options.headers?.['X-Replay-Session'],undefined)
+  }
+  cloud.lock()
+  assert.equal(cloud.unlocked,false)
+  delete globalThis.__ARENA_SINGLE_HTML__
+  assert.equal(assetUrl(path),path)
+})
+
+test('独立白板内联入口离线执行，首次缺索引后点击重试，全部原画按匿名跨域送入纹理',async t=>{
+  const destination=join(await temporary(t),'白板.html')
+  const {bytes}=await packSingleHtml({gatewayUrl,destination})
+  const html=await readFile(destination,'utf8')
+  assert.equal(bytes,Buffer.byteLength(html))
+  assert.ok(bytes<1_000_000)
+  assert.doesNotMatch(html,/<link\b[^>]*stylesheet|<script\b[^>]*src=|type="module"|TEACHER_TOTP_SECRET|COS_SECRET_KEY|tests\/fixtures/)
+  assert.equal(html.match(/var\(--lake-bg, url\(assets\/art\/lake.webp\)\)/g).length,2)
+  assert.match(html,/:root\{--lake-bg:none\}/)
+  assert.equal(html.match(/^modules\["[\w-]+\.js"\] =/gm).length,16)
+  const scripts=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m=>new Script(m[1]))
+  assert.equal(scripts.length,2)
+  const {cos,request}=relay()
+  const calls=[],textures=[],images=[],sizes=new Map(),nodes=new Map()
+  const noop=()=>{}
+  const gl=new Proxy({drawingBufferWidth:1920,drawingBufferHeight:1080,LINK_STATUS:1,ACTIVE_UNIFORMS:2,
+    getShaderParameter:()=>true,getProgramParameter:(_,what)=>what===1,
+    texImage2D(...args){if (args.length===6) textures.push(args.at(-1).url)}
+  },{get:(obj,name)=>obj[name]??noop})
+  function element(id) {
+    if (nodes.has(id)) return nodes.get(id)
+    const el={dataset:{},firstChild:{},children:[],events:{},parentElement:{querySelectorAll:()=>[]},
+      style:{setProperty(k,v){this[k]=v},removeProperty:noop},classList:{add:noop,remove:noop,toggle:noop},
+      replaceChildren(...children){this.children=children},addEventListener(name,fn){this.events[name]=fn},
+      querySelector:element,querySelectorAll:()=>[],getContext:type=>type==='webgl2'?gl:{canvas:el,setTransform:noop},
+      matches:()=>false,getAttribute:noop,setAttribute:noop,removeAttribute:noop,insertAdjacentHTML:noop,remove:noop,pause:noop}
+    nodes.set(id,el)
+    return el
+  }
+  const ctx=createContext({URL,URLSearchParams,AbortSignal,AbortController,performance,location:pathToFileURL(destination),
+    innerWidth:1920,innerHeight:1080,devicePixelRatio:1,setInterval:noop,clearTimeout:noop,addEventListener:noop,
+    requestAnimationFrame:noop,cancelAnimationFrame:noop,
+    document:{documentElement:element('html'),querySelector:element,createElement:()=>element(Symbol()),addEventListener:noop},
+    Image:class {
+      set src(url) {
+        images.push([url,this.crossOrigin,this.referrerPolicy])
+        this.url=url
+      }
+      async decode() {
+        const size=sizes.get(new URL(this.url).pathname.split('/').at(-1))
+        this.naturalWidth=size.width
+        this.naturalHeight=size.height
+      }
+    },
+    async fetch(url,options) {
+      calls.push({url,options})
+      const target=new URL(url)
+      if (target.origin===gatewayUrl) {
+        const {data,status}=await request(target.pathname,{headers:{origin:'null'}})
+        return Response.json(data,{status})
+      }
+      const manifest=await cos.getJson(target.pathname.slice(1))
+      for (const item of manifest) sizes.set(item.file,item)
+      return Response.json(manifest)
+    }})
+  ctx.window=ctx
+  for (const key of ['sessionStorage','localStorage']) Object.defineProperty(ctx,key,{get(){throw Error('本机存储不可用')}})
+  for (const script of scripts) await script.runInContext(ctx)
+  assert.equal(ctx.__ARENA_SINGLE_HTML__.gatewayUrl,gatewayUrl)
+  const error=element('#art-error')
+  assert.equal(error.hidden,false)
+  assert.match(error.firstChild.textContent,/静态素材尚未同步/)
+  assert.equal(images.length,0)
+  const webRoot=join(process.cwd(),'web')
+  assert.deepEqual(await syncStaticAssetsToCloud({cos,webRoot}),{uploaded:64,skipped:0})
+  element('#stage').events.click({target:{closest:()=>({dataset:{do:'retryArt'}})}})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(error.hidden,true,error.firstChild.textContent)
+  assert.match(element('html').style['--lake-bg'],/^url\("https:\/\/memory.invalid\/arena\/static-assets\/art\/lake.webp\?/)
+  assert.equal(element('#lake').dataset.renderer,'webgl2')
+  assert.equal(element('#seats').children.length,7)
+  assert.equal(textures.length,48)
+  assert.deepEqual(textures.sort(),images.map(([url])=>url).sort())
+  for (const [url,crossOrigin,referrer] of images) {
+    assert.match(url,/^https:\/\/memory.invalid\/arena\/static-assets\/(?:art|fx)\/[\w-]+\.webp\?.*expires=43200$/)
+    assert.equal(crossOrigin,'anonymous')
+    assert.equal(referrer,'no-referrer')
+  }
+  assert.deepEqual(calls.map(({url})=>new URL(url).pathname).sort(),[
+    '/arena/static-assets/art/manifest.json','/arena/static-assets/fx/manifest.json','/public/assets','/public/assets','/public/state'])
+  for (const {options} of calls) {
+    assert.equal(options.mode,'cors')
+    assert.equal(options.credentials,'omit')
+    assert.equal(options.redirect,'error')
+    assert.equal(options.referrerPolicy,'no-referrer')
+  }
+})
+
+test('单文件打包隔离局部变量、转义闭合标签，依赖成环或脚本出错时保留原文件',async t=>{
+  const dir=await temporary(t)
+  for (const file of ['package.json','cloud/cos-v5.js','scripts/cloud-env.mjs','scripts/pack-single-html.mjs','web/index.html']) {
+    await mkdir(join(dir,file,'..'),{recursive:true})
+    await copyFile(new URL('../../'+file,import.meta.url),join(dir,file))
+  }
+  const packer=join(dir,'scripts/pack-single-html.mjs')
+  const {packSingleHtml:pack}=await import(pathToFileURL(packer))
+  const js=join(dir,'web/js')
+  await mkdir(js)
+  await writeFile(join(dir,'web/salt-lake.css'),'/* </STYLE> */')
+  await writeFile(join(js,'main.js'),"import {value} from './dep.js'\nconst modules='</ScRiPt>'\nwindow.result=await value+modules")
+  const dep=join(js,'dep.js')
+  await writeFile(dep,"const modules='盐湖'\nexport const value=modules")
+  const destination=join(dir,'dist/深渊圆桌-教室白板.html')
+  await writeFile(join(dir,'.env.cloud.local'),'GATEWAY_URL="'+gatewayUrl+'"\n')
+  execFileSync(process.execPath,['scripts/pack-single-html.mjs'],{cwd:dir,env:{}})
+  const valid=await readFile(destination,'utf8')
+  assert.ok(valid.includes('<\\/STYLE>') && valid.includes('<\\/ScRiPt>'))
+  const ctx=createContext({window:{}})
+  for (const [,script] of valid.matchAll(/<script>([\s\S]*?)<\/script>/g)) await new Script(script).runInContext(ctx)
+  assert.equal(ctx.window.__ARENA_SINGLE_HTML__.gatewayUrl,gatewayUrl)
+  assert.equal(ctx.window.result,'盐湖</ScRiPt>')
+  await assert.rejects(pack({gatewayUrl:'https://user:password@evil.invalid'}),/网关地址/)
+  await writeFile(dep,"import {value} from './main.js'\nexport {value}")
+  await assert.rejects(pack({gatewayUrl}),/循环依赖/)
+  await writeFile(dep,'export const value=(')
+  await assert.rejects(pack({gatewayUrl}),SyntaxError)
+  await writeFile(dep,'export const value=1\n//'+'图'.repeat(340000))
+  await assert.rejects(pack({gatewayUrl}),/体积超限/)
+  assert.equal(await readFile(destination,'utf8'),valid)
+  assert.deepEqual(await readdir(join(dir,'dist')),['深渊圆桌-教室白板.html'])
 })

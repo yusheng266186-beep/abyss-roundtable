@@ -1,12 +1,62 @@
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, rename, rm } from 'node:fs/promises'
-import { join, basename, dirname } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { lstat, mkdir, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
+import { join, basename, dirname, extname } from 'node:path'
 import { promisify } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createReplayStore, rejectLink, validId } from './recorder.js'
 import { createSeriesStore } from './series-store.js'
-import { audioKey, audioPaths, commandData, pick, publicFrame, publicMeta, publicSeries } from '../cloud/scf-gateway/contract.js'
+import { audioKey, audioPaths, commandData, pick, publicFrame, publicMeta, publicSeries, staticAssetKey } from '../cloud/scf-gateway/contract.js'
+
+const assetTypes = { '.json': 'application/json; charset=utf-8', '.webp': 'image/webp', '.wav': 'audio/wav' }
+
+export async function syncStaticAssetsToCloud({ cos, webRoot, prefix = 'arena/', onProgress }) {
+  if (!/^(?:[\w-][\w.-]*\/)*$/.test(prefix)) throw RangeError('静态素材前缀无效')
+  if ((await lstat(webRoot)).isSymbolicLink()) throw RangeError('静态素材目录不能是符号链接')
+  const root = await realpath(webRoot)
+  const paths = []
+  async function scan(dir) {
+    const parent = join(root, dir)
+    if ((await realpath(parent)) !== parent) throw RangeError('静态素材目录越界或包含符号链接')
+    for (const entry of await readdir(parent, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) throw RangeError('静态素材不能包含符号链接')
+      const path = dir + '/' + entry.name
+      if (entry.isDirectory()) await scan(path)
+      else if (entry.isFile() && !entry.name.startsWith('.') && staticAssetKey(path)) paths.push(path)
+    }
+  }
+  await scan('assets')
+  if (!paths.length) throw Error('未找到静态素材')
+
+  const folder = prefix + 'static-assets/', index = folder + 'index.json'
+  const [previous, objects] = await Promise.all([cos.getJson(index), cos.listObjects(folder)])
+  const existing = new Set(objects)
+  const old = previous?.version === 1 && Array.isArray(previous.files) ? previous.files : []
+  const byPath = new Map(old.map(file => [file.path, file]))
+  const stats = { uploaded: 0, skipped: 0 }
+  const files = []
+  for (const path of paths.sort()) {
+    const file = join(root, path)
+    if ((await realpath(file)) !== file) throw RangeError('静态素材路径越界或包含符号链接')
+    const body = await readFile(file)
+    const key = staticAssetKey(path), size = body.length
+    const sha256 = createHash('sha256').update(body).digest('hex')
+    const prior = byPath.get(path)
+    if (prior?.key === key && prior.size === size && prior.sha256 === sha256 && existing.has(prefix + key)) {
+      stats.skipped++
+    } else {
+      await cos.putObject(prefix + key, body, { contentType: assetTypes[extname(path)] })
+      stats.uploaded++
+    }
+    files.push({ path, key, size, sha256 })
+    onProgress?.({ ...stats, path })
+  }
+  // 所有对象就绪后才发布索引。仅删除本地素材时也要撤下对应的签名入口。
+  if (stats.uploaded || old.length !== files.length) {
+    await cos.putJson(index, { version: 1, updatedAt: new Date().toISOString(), files })
+  }
+  return stats
+}
 
 const run = promisify(execFile)
 export async function transcodeAudioToM4a(wavPath, m4aPath) {
