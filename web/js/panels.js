@@ -4,7 +4,7 @@ import {constellationGraph,voteBars,factionRings,seatRadar,matchRatings,profileR
   finaleNights,finaleTurns,finaleTimeline,finaleAwards,face,mentions,
   seriesTrend,seriesPodium,seriesLeaderboard,percent} from './charts.js'
 import {idlePose} from './stage.js'
-import {accordion,toggle} from './controls.js'
+import {accordion,toggle,teacherButton} from './controls.js'
 import {finaleTime} from './sfx.js'
 
 export {safe}
@@ -128,10 +128,10 @@ export function logPanel(f,tab=1) {
 }
 
 export const hallTabs=[['setup','自由组局'],['live','真实对局与录像']]
-export function hall() {
+export function hall(cloud) {
   return corners+`<div class="sheet-title">${stamp('setup')}<h2>剧场大厅</h2>
     <div class="tabs" role="tablist" aria-label="剧场大厅">${hallTabs.map(([key,name])=>
-      `<button id="tab-${key}" role="tab" data-hall="${key}" aria-controls="hall-body">${icon(key)}${name}</button>`).join('')}</div>${closeButton}</div>
+      `<button id="tab-${key}" role="tab" data-hall="${key}" aria-controls="hall-body">${icon(key)}${name}</button>`).join('')}</div>${cloud?teacherButton(cloud.unlocked):''}${closeButton}</div>
     <div id="hall-body" role="tabpanel"></div>`
 }
 
@@ -157,8 +157,10 @@ function stepper(key,label,n,max) {
     ${step(-1,'减少','减')}<output>${n}</output>${step(1,'增加','加')}</div>`
 }
 export function setupPanel(d,assigned,perspective='god',online) {
+  const remote=online?.remote
   const locked='真人对局默认共屏，身份倒影已为公平锁定'
   const opt=(key,v,selected,text=v)=>`<button class="${selected?'selected':''}" data-key="${key}" data-value="${v}" aria-pressed="${selected}"
+    ${remote && key==='seat'?'disabled':''}
     ${key==='perspective' && assigned?'aria-disabled="true" title="'+locked+'"':''}>${text}</button>`
   const skills=['逐夜查验','救治与毒杀','离场反击','守护一席']
   const see=!assigned && perspective==='god'
@@ -173,10 +175,10 @@ export function setupPanel(d,assigned,perspective='god',online) {
       <div class="row"><strong>女巫自救</strong><div class="segments">${SELF.map(x=>opt('self',x,d.self===x)).join('')}</div>
       ${toggle('focus','焦点对质',d.focus,true)}${toggle('sheriff','警长',d.sheriff,true)}</div>
       <div class="row"><strong>开局视角</strong><div class="segments">${opt('perspective','god',see,'上帝透视')}${opt('perspective','blind',!see,'盲猜观战')}</div>
-        <small class="view-hint">${assigned?icon('锁定')+locked:'盲猜观战支持中途点人接管'}</small></div>
+        <small class="view-hint">${remote?'远程开局仅限 AI 席位':assigned?icon('锁定')+locked:'盲猜观战支持中途点人接管'}</small></div>
       <div id="balance">${balance(d)}</div></div>
       <div class="altars">${GODS.map((x,i)=>opt('gods',x,d.gods.includes(x),watermark(x)+icon(x)+'<b>'+x+'</b><small>'+skills[i]+'</small>')).join('')}</div></div>
-      <div class="cast-title"><strong>${icon('真人')}真人接管</strong>${opt('seat','random',assigned==='random','随机入席')}<small>再点取消 · 模型与性别分别抽签，声线和背影按性别匹配</small>
+      <div class="cast-title"><strong>${remote?'模型阵容':icon('真人')+'真人接管'}</strong>${remote?'':opt('seat','random',assigned==='random','随机入席')}<small>${remote?'':'再点取消 · '}模型与性别分别抽签，声线和背影按性别匹配</small>
         ${d.n===GPT_MODELS.length?opt('gpt','nine',GPT_MODELS.every(name=>d.seats.some(s=>s.model===name)),'GPT 专场'):''}
         <small>法官 · ${safe(d.judgeVoice || JUDGE_VOICE)}</small></div>
       <div id="cast-list">${d.seats.map(({id,model,voice})=>opt('seat',id,assigned===id,
@@ -228,13 +230,14 @@ export function ceremony(f) {
 export const finalDelay=f=>finaleTime(f.config.n,f.result)+'s'
 
 // 联机演播台各区独立更新，体检和轮次变化不打断录像馆滚动。
-export function livePanel() {
-  return `<section class="diagnosis"><div class="row">
-    <h3>${icon('审计')}系统体检</h3><small>常规检查读取本机状态，主动探活会实际调用模型</small>
+export function livePanel(cloud) {
+  const diagnosis=cloud && !cloud.unlocked?'':`<section class="diagnosis"><div class="row">
+    <h3>${icon('审计')}系统体检</h3><small>${cloud?'由家里主机检查模型和语音':'常规检查读取本机状态，主动探活会实际调用模型'}</small>
+    ${cloud?'<button class="secondary" data-do="cloudSync">同步录像与合集</button>':''}
     <button class="secondary" data-do="probe">${icon('live')}主动探活</button></div>
-    <div id="lamps">正在读取本机状态…</div></section>
-    <div class="broadcast-desk"><section><h3>${icon('live')}联机演播台</h3><div id="session"></div>
-      ${accordion(icon('密录')+'模型跨局经验库','<div id="model-memory">展开查看个人经验</div>','memory-library')}</section>
+    <div id="lamps">${cloud?'点击主动探活查看状态':'正在读取本机状态…'}</div></section>`
+  return diagnosis+`<div class="broadcast-desk"><section><h3>${icon('live')}联机演播台</h3><div id="session"></div>
+      ${cloud?'':accordion(icon('密录')+'模型跨局经验库','<div id="model-memory">展开查看个人经验</div>','memory-library')}</section>
     <section><h3>${icon('recording')}历史真实录像馆<button data-do="reload">${icon('replay')}刷新</button></h3>
     <div id="archive">正在读取录像…</div></section></div>`
 }
@@ -244,7 +247,7 @@ export function healthLamps({cli,tts},probes={}) {
   const lamp=(name,ok,status,detail)=>`<div class="lamp ${ok?'lit':'dim'}">
     <b><i></i>${name}</b><span>${safe(status)}</span><small>${safe(detail)}</small></div>`
   const models=Object.entries(providers).map(([key,name])=>{
-    const {pool,authMarker,executable,probe=probes[key]}=cli[key]
+    const {pool,authMarker,executable,probe=probes[key]}=cli[key] || {}
     const ready=executable && (pool?pool.script && pool.available>0:authMarker)
     const status=!executable?'未安装':probe!==undefined?(probe?'探活通过':'探活失败'):ready?'就绪':'待检查'
     const detail=pool?'独立槽位 '+(pool.available??'—')+' / '+(pool.slots??'—')+' · '+(pool.busy?'锁占用':'锁空闲'):
@@ -299,13 +302,13 @@ export function memoryPanel(data) {
     </article>`).join('')
 }
 
-function watchButtons(game,running=false) {
+function watchButtons(game,running=false,cloud) {
   const id=safe(game)
-  return (running?'':`<button data-watch="director" data-game="${id}">${icon('view')}全知回放</button>`)+
+  return (running || cloud && !cloud.unlocked?'':`<button data-watch="director" data-game="${id}">${icon('view')}全知回放</button>`)+
     `<button data-watch="public" data-game="${id}">${icon('auto')}公开回放</button>`
 }
 
-function recordings(rows) {
+function recordings(rows,cloud) {
   return rows.map(({game,createdAt,config:c,result,status,frames,audioCount,human,hasHuman=!!human,postgameCount=0})=>{
     const id=safe(game),running=status==='running'
     const aiCount=c.n-(hasHuman?1:0)
@@ -316,9 +319,9 @@ function recordings(rows) {
         <b class="outcome ${result==='狼人胜'?'danger':''}">${safe(result || gameStatus[status])}</b></div>
       <p>${c.n} 人 · ${c.wolves} 狼 · ${safe(c.gods.join('、') || '无神职')} · ${c.villagers} 民${c.sheriff?' · 警长':''}${c.focus?' · 对质':''}${hasHuman?' · 含真人':''}</p>
       <div class="row"><small>${frames.director??frames.public} 幕 · ${audioCount} 段原声${postgameCount?' · '+postgameCount+' 席复盘':''}</small>
-        ${status==='ended' && postgameCount<aiCount?`<button data-backfill="${id}">${icon('voice')}${backfill}</button>`:''}
-        ${watchButtons(game,running)}
-        <button data-remove="${id}" class="danger" ${running?'disabled':''}>删除</button></div></article>`
+        ${!cloud && status==='ended' && postgameCount<aiCount?`<button data-backfill="${id}">${icon('voice')}${backfill}</button>`:''}
+        ${watchButtons(game,running,cloud)}
+        ${cloud?'':`<button data-remove="${id}" class="danger" ${running?'disabled':''}>删除</button>`}</div></article>`
   }).join('')
 }
 
@@ -335,11 +338,11 @@ export function seriesCards(seriesList) {
     </article>`).join('')
 }
 
-export function replayCards(rows,seriesList=[]) {
+export function replayCards(rows,seriesList=[],cloud) {
   const packed=new Set(seriesList.flatMap(s=>s.gameIds))
   const included=rows.filter(row=>packed.has(row.game))
-  return seriesCards(seriesList)+recordings(rows.filter(row=>!packed.has(row.game)))+
-    (included.length?accordion(`已打包进合集的单局录像（${included.length} 局）`,recordings(included),'series-fold'):'') ||
+  return seriesCards(seriesList)+recordings(rows.filter(row=>!packed.has(row.game)),cloud)+
+    (included.length?accordion(`已打包进合集的单局录像（${included.length} 局）`,recordings(included,cloud),'series-fold'):'') ||
     empty('尚无真实录像，开局后自动归档。')
 }
 
@@ -377,14 +380,14 @@ function seriesReview({overview:o,matches,meta,records}) {
   </section>`
 }
 
-function seriesSchedule(matches) {
+function seriesSchedule(matches,cloud) {
   const winner=(title,seat)=>`<span><b class="series-${title.toLowerCase()}">${title}</b> ${seat?
     `${safe(seat.model)} <small>${safe(seat.role)} · ${seat.score} 分</small>`:'—'}</span>`
   return `<section id="series-schedule"><h3>${icon('recording')}${countText(matches.length)}局赛程与回放</h3>
     ${matches.map(m=>`<article class="series-match">
       <strong>第 ${m.matchNo} 局</strong><span data-result="${safe(m.result)}">${safe(m.result)}</span>
       <small>${m.days} 轮 · ${m.audioCount} 段原声</small>
-      ${winner('MVP',m.mvp)}${winner('SVP',m.svp)}${watchButtons(m.gameId)}
+      ${winner('MVP',m.mvp)}${winner('SVP',m.svp)}${watchButtons(m.gameId,false,cloud)}
     </article>`).join('')}</section>`
 }
 
@@ -406,7 +409,7 @@ function scoringRules() {
   </details>`
 }
 
-export function seriesPanel(detail) {
+export function seriesPanel(detail,cloud) {
   const {meta,overview,leaderboard,matches}=detail
   const nav=[['start','总览'],['ranking','排行榜'],['review','总结复盘'],['schedule','赛程回放']]
   return `<div class="sheet-title">${stamp('冠')}<h2>${safe(meta.title)}</h2>
@@ -420,6 +423,24 @@ export function seriesPanel(detail) {
           <small>阵营胜率旁为<span class="camp-count">胜局 / 出场局数</span><span class="camp-avg">该阵营原始均分</span></small></h3>
           ${scoringRules()}</div>
         ${seriesLeaderboard(leaderboard)}</section>
-      ${seriesReview(detail)}${seriesSchedule(matches)}
+      ${seriesReview(detail)}${seriesSchedule(matches,cloud)}
     </div>`
+}
+
+export function cloudSession(state,watching,cloud) {
+  const {online,status,pace,fault,day}=state
+  const running=online && status==='running'
+  const label=!cloud.gateway?'离线放映':online?'家里主机在线':'家里主机当前离线'
+  const control=(action,name)=>`<button class="secondary" data-remote="${action}">${name}</button>`
+  const remote=running && cloud.unlocked?`<div class="row remote-pace">
+    ${control(pace.paused?'resume':'pause',pace.paused?'继续':'暂停')}${control('step','下一幕')}
+    ${control(pace.mode==='auto'?'manual':'auto',pace.mode==='auto'?'手动步进':'自动演播')}
+    ${[.5,1,2].map(speed=>`<button data-remote="speed" data-rate="${speed}" aria-pressed="${speed===pace.speed}">${speed}×</button>`).join('')}
+    ${fault?.retryable?control('retry','断点重试'):''}<button class="danger" data-do="terminate">终止本局</button></div>`:''
+  return `<div class="lamp ${online?'lit':'dim'}"><span><i></i>${label}</span>
+    <small>${running?`第 ${day || 1} 轮 · ${pace.paused?'已暂停':pace.mode==='auto'?'自动演播':'手动步进'} · ${pace.speed}×`:online?'等待新局':'可以继续观看已载入的录像'}</small></div>
+    ${fault?`<p class="danger">${safe(fault.message)}</p>`:''}
+    <div class="row live-actions">
+    ${running?`<button class="secondary" data-do="resumeLive">${icon('live')}${watching?'返回直播':'观看直播'}</button>`:''}
+    ${online && cloud.unlocked?'<button class="secondary" data-hall="setup">自由组局</button>':''}</div>${remote}`
 }

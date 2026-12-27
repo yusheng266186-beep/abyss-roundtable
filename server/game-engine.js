@@ -1,7 +1,7 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto'
-import { ACTIONS, COATS_BY_GENDER, GODS, JUDGE_VOICE, MODELS, VOICES_BY_GENDER, around, choices, dawn,
-  defaultCoat, defaultVoice, describeBallot, hasLastWords, ids, isSpeech, knifeResult, label, mutual, numbers, preset, project,
-  stripVoiceTags, tally, totals, validate, verdict, voiceGender } from '../web/js/protocol.js'
+import { ACTIONS, COATS_BY_GENDER, GODS, JUDGE_VOICE, normalizeConfig, VOICES_BY_GENDER, around, choices, dawn,
+  describeBallot, hasLastWords, ids, isSpeech, knifeResult, label, mutual, numbers, project,
+  stripVoiceTags, tally, totals, validate, verdict } from '../web/js/protocol.js'
 import { rateMatch } from '../web/js/scoring.js'
 import { invoke, runBatch } from './cli/router.js'
 import { buildSeatContext } from './memory-barrier.js'
@@ -13,39 +13,7 @@ import { recordAudio, resolveAudioPath } from './recorder.js'
 import { createModelMemory, generalLessons } from './model-memory.js'
 import { collectPostgame, rememberPostgame } from './postgame-backfill.js'
 
-export function normalizeConfig(input = {}) {
-  const { n = 7 } = input
-  if (!Number.isInteger(n) || n < 5 || n > 12) throw new RangeError('人数应为 5 至 12')
-  const defaults = preset(n)
-  const { wolves = defaults.wolves, gods = defaults.gods, villagers = n - wolves - gods?.length,
-    self = defaults.self, sheriff = false, focus = false, judgeVoice = defaults.judgeVoice, seats = [] } = input
-  if (!Array.isArray(gods) || !Array.isArray(seats) || seats.length > n ||
-      typeof sheriff !== 'boolean' || typeof focus !== 'boolean' || typeof judgeVoice !== 'string') {
-    throw new RangeError('板子格式无效')
-  }
-  const assigned = new Map()
-  for (const [i, item] of seats.entries()) {
-    const id = item?.id ?? i + 1
-    if (!ids(n).includes(id) || assigned.has(id) || !item || typeof item !== 'object') throw new RangeError('席位无效')
-    assigned.set(id, item)
-  }
-  const config = { n, wolves, gods: [...gods], villagers, self, sheriff, focus, judgeVoice,
-    seats: defaults.seats.map(seat => {
-      const { id } = seat
-      const item = assigned.get(id) || {}
-      const { model = seat.model } = item
-      if (!MODELS.includes(model) || (item.voice !== undefined && typeof item.voice !== 'string')) throw new RangeError('模型或声线无效')
-      const { gender = voiceGender(item.voice ?? seat.voice) } = item
-      if (gender !== 'male' && gender !== 'female') throw new RangeError('席位性别无效')
-      const { voice = defaultVoice(gender, id), coat = defaultCoat(gender, id) } = item
-      if (item.gender !== undefined && !VOICES_BY_GENDER[gender].includes(voice)) throw new RangeError('声线与席位性别不符')
-      if (!COATS_BY_GENDER[gender].includes(coat)) throw new RangeError('背影与席位性别不符')
-      return { id, model, voice, gender, coat }
-    }) }
-  const { errors } = validate(config)
-  if (errors.length) throw new RangeError(errors.join('，'))
-  return config
-}
+export { normalizeConfig }
 
 // 无种子时每次独立等概率抽签。有种子的演练复现全部抽签，局号和授权仍独立生成。
 export function dealCards(config, seed) {

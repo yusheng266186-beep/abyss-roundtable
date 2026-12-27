@@ -1,0 +1,174 @@
+// 白板只携带老师会话。对象直链、本地素材和中继分别发起请求，互不转发凭据。
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+const local=async(path,signal)=>{
+  const res=await fetch(path,{signal,mode:'same-origin',credentials:'omit',redirect:'error',cache:'no-store'})
+  if (res.ok) return res.json()
+}
+export async function detectCloud(query) {
+  if (!query.has('cloud') && ['boot','stream','s'].some(key=>query.has(key))) return
+  const config=query.has('cloud')?{gatewayUrl:query.get('cloud')}:await local('./cloud-config.json').catch(()=>null)
+  if (typeof config?.gatewayUrl!=='string') return
+  const offline=await local('./offline-media/index.json').catch(()=>null)
+  try {return createCloudTransport(config.gatewayUrl,offline)}
+  catch {return createCloudTransport('',offline)}
+}
+
+export function createCloudTransport(address,offline) {
+  let gateway=''
+  if (address) {
+    const url=new URL(address)
+    if (url.protocol!=='https:' && !(url.protocol==='http:' && ['localhost','127.0.0.1'].includes(url.hostname)) ||
+        url.username || url.password || url.search || url.hash || url.pathname!=='/') throw Error('网关地址无效')
+    gateway=url.origin
+  }
+  const key='arena.teacher.'+gateway
+  let session,expiry,generation=0,onLock,lastState
+  const locked=()=>!session || session.expiresAt<=Date.now()
+  function lock() {
+    clearTimeout(expiry)
+    generation++
+    session=lastState=null
+    try {sessionStorage.removeItem(key)} catch { /* 存储不可用 */ }
+    onLock?.()
+  }
+  function save(value) {
+    session=value
+    try {sessionStorage.setItem(key,JSON.stringify(session))} catch { /* 仅当前页面生效 */ }
+    clearTimeout(expiry)
+    expiry=setTimeout(lock,Math.max(0,value.expiresAt-Date.now()))
+  }
+  async function request(path,data,signal) {
+    const auth=path.startsWith('/teacher/') && path!=='/teacher/unlock'
+    if (auth && locked()) throw Error('请先解锁老师遥控')
+    if (!gateway) throw Error('未配置中继网关')
+    const version=generation
+    const timeout=AbortSignal.timeout(15000)
+    const res=await fetch(gateway+path,{method:data?'POST':'GET',mode:'cors',credentials:'omit',redirect:'error',
+      referrerPolicy:'no-referrer',signal:signal?AbortSignal.any([timeout,signal]):timeout,
+      headers:{...(auth && {Authorization:'Bearer '+session.token}),...(data && {'Content-Type':'application/json'})},
+      body:data && JSON.stringify(data)}).catch(()=>{throw Error('暂时无法连接云中继')})
+    const value=await res.json()
+    if (version!==generation) throw Error('已退出遥控')
+    if (auth && res.status===403) lock()
+    if (!res.ok) throw Error(value.error || '中继请求失败')
+    return value
+  }
+  async function restore(callback) {
+    onLock=callback
+    try {
+      const value=JSON.parse(sessionStorage.getItem(key))
+      if (!value?.token || value.expiresAt<=Date.now()) {
+        sessionStorage.removeItem(key)
+        return false
+      }
+      session=value
+      const {expiresAt}=await request('/teacher/session')
+      save({token:value.token,expiresAt})
+      return true
+    } catch {session=null;return false}
+  }
+  async function unlock(passcode) {
+    const value=await request('/teacher/unlock',{passcode})
+    save(value)
+  }
+  function decorate(state) {
+    const links={public:'public'}
+    if (!locked() && !state.human) links.director='director'
+    lastState={...state,links}
+    return lastState
+  }
+  const scope=()=>locked()?'/public/':'/teacher/'
+  async function current(signal) {
+    if (!gateway) return decorate({status:'idle',online:false})
+    return decorate(await request(scope()+'state',undefined,signal))
+  }
+  async function command(type,data,signal) {
+    if (locked()) throw Error('请先解锁老师遥控')
+    if (!(await current(signal)).online) throw Error('家里主机当前离线')
+    const {cmdId}=await request('/teacher/command',{...data,type},signal)
+    const end=Date.now()+(type==='sync'?1800000:90000)
+    for (let i=0;Date.now()<end;i++) {
+      await pause(i<5?750:3000)
+      const ack=await request('/teacher/command/'+cmdId,undefined,signal)
+      if (ack.status==='pending') continue
+      if (ack.status!=='ok') throw Error(ack.error || '遥控未执行')
+      const state=await current(signal)
+      return type==='probe'?state.health:type==='sync'?ack.result:state
+    }
+    throw Error('回执尚未到达，请刷新主机状态')
+  }
+  async function api(path,{data,signal}={}) {
+    if (path==='state') return current(signal)
+    if (path==='games') return command('start',data,signal)
+    if (path==='director/control') return command('control',data,signal)
+    if (path==='health/probe') return command('probe',{},signal)
+    if (path==='sync') return command('sync',{},signal)
+    if (['series','replays'].includes(path)) {
+      const items=offline?.[path] || []
+      try {
+        const remote=await request('/public/'+path,undefined,signal)
+        const key=path==='series'?'id':'game'
+        return [...remote,...items.filter(item=>!remote.some(row=>row[key]===item[key]))]
+      } catch (error) {if (!items.length) throw error;return items}
+    }
+    const id=path.match(/^series\/([\w-]+)$/)?.[1]
+    if (id) {
+      if (offline?.series.some(item=>item.id===id)) return local('./offline-media/series/'+id+'.json',signal)
+      return request('/public/'+path,undefined,signal)
+    }
+    const replay=path.match(/^replays\/([\w-]+)\?view=(public|director)$/)
+    if (!replay) throw Error('白板不支持此操作')
+    const [,game,track]=replay
+    const stored=offline?.replays.some(item=>item.game===game) &&
+      await local('./offline-media/replays/'+game+'.json',signal).catch(()=>null)
+    if (track==='public' && stored) {
+      // 便携包完整时无需取签名，缺少本地文件才统一请求一次音频映射。
+      let links
+      if (gateway) stored.fallbackUrls=()=>links??=request('/public/'+path,undefined,signal).then(value=>value.audioUrls)
+      return stored
+    }
+    const {meta,trackUrl,audioUrls}=await request((track==='public'?'/public/':'/teacher/')+path,undefined,signal)
+    const response=await fetch(trackUrl,{signal,mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'})
+    if (!response.ok) throw Error('录像直链已失效，请重新载入')
+    const frames=await response.json()
+    if (frames.some(f=>f.game!==game || f.seat || track==='public' && f.observer)) throw Error('录像轨道无效')
+    return {meta,frames,audioUrls,offlineUrls:stored?.offlineUrls}
+  }
+
+  function connect(view,onFrame,onStatus,onPace,state=lastState,onState) {
+    if (!state?.game || !state.links[view]) throw Error('请先接入获准的直播轨道')
+    const controller=new AbortController()
+    const {signal}=controller
+    const {game}=state
+    let timer,after=Math.max(0,(state[view+'Seq'] || 0)-1)
+    const path=scope()+'live/poll?game='+game+'&view='+view+'&after='
+    async function poll() {
+      try {
+        const batch=await request(path+after,undefined,signal)
+        if (signal.aborted) return
+        const next=decorate(batch.state)
+        onState?.(next)
+        if (signal.aborted || next.game!==game) return
+        onStatus(next.online?'connected':'reconnecting')
+        if (next.pace) onPace?.(next.pace)
+        for (const frame of batch.frames) {
+          if (signal.aborted) return
+          if ((frame.v??frame.version)!==2 || frame.game!==game || frame.seq!==after+1 ||
+              frame.seat || view==='public' && frame.observer) throw Error('直播轨道无效')
+          after=frame.seq
+          frame.audioUrls=batch.audioUrls
+          frame.audioUrl=batch.audioUrls[frame.audio || frame.observer?.audio]
+          onFrame(frame)
+        }
+        if (next.status==='ended' && after>=next[view+'Seq']) return
+      } catch {if (!signal.aborted) onStatus('reconnecting')}
+      if (!signal.aborted) timer=setTimeout(poll,document.hidden?10000:1500)
+    }
+    onStatus('connecting')
+    poll()
+    const send=async()=>{throw Error('白板不支持真人接管')}
+    send.close=()=>{clearTimeout(timer);controller.abort()}
+    return send
+  }
+  return {api,connect,restore,unlock,lock,get unlocked(){return !locked()},gateway}
+}

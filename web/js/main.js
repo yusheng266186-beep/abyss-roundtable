@@ -1,7 +1,8 @@
+import {detectCloud} from './cloud-transport.js'
 import {preset,validate,ids,project,isSpeech,label,connect,totals,MODELS,GPT_MODELS} from './protocol.js'
 import {transport,replayAudio,replaySteps,nearestStep,previewStep,updateReplayTransport} from './replay-transport.js'
-import {ReplayDirector} from './replay-director.js'
-import {settings,lock,locks,bindRounds,entryMode,clearAdmin,liveAddress,shareAddress,loadPrefs,savePrefs} from './controls.js'
+import {ReplayDirector,mappedAudio} from './replay-director.js'
+import {teacherButton,teacherForm,settings,lock,locks,bindRounds,entryMode,clearAdmin,liveAddress,shareAddress,loadPrefs,savePrefs} from './controls.js'
 import {mountLake} from './salt-lake-gl.js'
 import {layout,captionBreaks,pages,publicTrail,speechScript,readingMs} from './stage.js'
 import {icon,bottles,astrolabe,corners} from './icons.js'
@@ -9,7 +10,7 @@ import {constellationGraph,modelShort} from './charts.js'
 import {soundStage,flipTime} from './sfx.js'
 import {judgeClip,extractStance,thoughtTags,formatSpeechHtml} from './cues.js'
 import {safe,changes,seatVote,profile,journal,watermark,logPanel,hall,hallTabs,setupPanel,balance,validText,report,ceremony,finalDelay,museum,
-  heading,livePanel,healthLamps,sessionPanel,sharePanel,replayCards,seriesPanel,reviewSection,memoryPanel} from './panels.js'
+  heading,livePanel,cloudSession,healthLamps,sessionPanel,sharePanel,replayCards,seriesPanel,reviewSection,memoryPanel} from './panels.js'
 
 const $=selector=>document.querySelector(selector)
 const stage=$('#stage'),sheet=$('#sheet'),voice=$('#voice'),human=$('#human'),bar=$('#bar')
@@ -31,7 +32,9 @@ sound.muteEffects(prefs.effectsMuted)
 stage.classList.toggle('bright-board',prefs.brightBoard)
 stage.dataset.speechMode=prefs.speechMode
 stage.dataset.speechScale=prefs.speechScale
-let {admin,stream,csrfToken}=await entryMode(query)
+const cloud=await detectCloud(query)
+let {admin,stream,csrfToken}=cloud?{}:await entryMode(query)
+const publicLive=()=>cloud && !admin && !!liveStream
 let lake,sessionEpoch=0,remotePaused=false,seatCount=7,connection=''
 const drafts=new Map()
 const unlockBar=$('#unlock')
@@ -310,7 +313,12 @@ function controls() {
     popover.innerHTML=settings(stream,!director)
   }
   btn('logout').hidden=!admin
+  if (cloud) {
+    btn('logout').textContent='已解锁遥控 · 锁定退出'
+    for (const b of popover.querySelectorAll('[data-speed]')) b.disabled=!!publicLive()
+  }
   for (const name of ['auto','back','next','view','log']) btn(name).hidden=!frame || !!stream && ['auto','back','next'].includes(name)
+  if (publicLive()) btn('auto').hidden=btn('next').hidden=true
   btn('setup').hidden=!!stream && !!frame
   btn('replay').disabled=!frame
   switches('voice',!voice.muted)
@@ -320,6 +328,7 @@ function controls() {
   for (const b of popover.querySelectorAll('[data-speech-mode],[data-speech-scale]'))
     b.setAttribute('aria-pressed',b.dataset.speechMode===prefs.speechMode || b.dataset.speechScale===prefs.speechScale)
   const reason=locks(frame || {},god,stream)
+  if (cloud && admin && liveStream && !state.human && state.status==='running') reason.view=''
   for (const [name,enabled,title] of [['reflection',prefs.showReflections,'身份倒影'],['thoughts',prefs.showThoughts,'导演心声']]) {
     for (const b of stage.querySelectorAll('[data-do="'+name+'"]')) {
       b.hidden=!frame && bar.contains(b)
@@ -464,6 +473,10 @@ function prepareVoice(path,judge=false,review) {
   async function loadClip() {
     const {signal}=next.controller
     if (director) return replayAudio(director,path,frame,observing(),signal)
+    if (cloud && path.startsWith('/voice/')) {
+      if (path===frame.observer?.audio && !observing()) return
+      return mappedAudio(frame,path,signal)
+    }
     let source=path
     if (path===frame.observer?.audio) {
       if (!observing() || !/^\/voice\/[\w-]+\/d-\d+-0\.wav$/.test(path) || path.split('/')[2]!==frame.game) return
@@ -723,7 +736,7 @@ function seats(f) {
     const role=f.roles?.[id]
     const seat=f.config.seats[i],{total,tally,state}=seatVote(f,id)
     const legal=options.filter(c=>c.target===id)
-    const tip=f.phase==='setup'?(assigned===id?'取消接管':'接管 '+id+' 号'):legal.length?'点击'+legal.map(c=>actionName[c.action]||c.action).join('或')+' '+id+' 号':
+    const tip=f.phase==='setup' && cloud?id+' 号 AI 席位':f.phase==='setup'?(assigned===id?'取消接管':'接管 '+id+' 号'):legal.length?'点击'+legal.map(c=>actionName[c.action]||c.action).join('或')+' '+id+' 号':
       options.some(c=>c.target)?'不可选 · 点击查看原因':'查看 '+id+' 号档案'
     node.type='button'
     node.dataset.id=id
@@ -904,7 +917,7 @@ function leaveStage() {
   clearProjection()
   controls()
 }
-function enterIdle(message=admin?'':stream?'已退出观演，可重新连接本局':unauthorized) {
+function enterIdle(message=admin || cloud?'':stream?'已退出观演，可重新连接本局':unauthorized) {
   leaveStage()
   bar.hidden=false
   $('#unfold').hidden=true
@@ -971,7 +984,7 @@ function setupOptions() {
   const open=$('.rule-preview')?.open
   const body=$('#hall-body')
   const top=body.scrollTop
-  body.innerHTML=setupPanel(draft,assigned,perspective,admin?broadcast:null)
+  body.innerHTML=setupPanel(draft,assigned,perspective,admin?{...broadcast,remote:!!cloud}:null)
   if (open) $('.rule-preview').open=true
   body.scrollTop=top
 }
@@ -1010,17 +1023,20 @@ function switchHall(name) {
   }
   const body=$('#hall-body')
   body.setAttribute('aria-labelledby','tab-'+name)
-  if (name==='setup') setup()
+  if (name==='setup' && cloud && !admin) {
+    body.innerHTML='<p class="empty">老师解锁后可远程开局。公开直播与回放可在「真实对局与录像」观看。</p>'
+    showTeacher()
+  } else if (name==='setup') setup()
   else if (name==='live') {
-    if (!admin) {
+    if (!admin && !cloud) {
       body.innerHTML='<p class="empty">'+unauthorized+'</p><button class="secondary" data-do="reconnect">重新连接</button>'
       return
     }
-    body.innerHTML=livePanel()
-    $('.memory-library').ontoggle=refreshMemory
+    body.innerHTML=livePanel(cloud)
+    if (!cloud) $('.memory-library').ontoggle=refreshMemory
     paintSession()
     refreshState()
-    health()
+    if (!cloud) health()
     archives()
   }
   body.scrollTop=0
@@ -1046,7 +1062,7 @@ function openPanel(name,id=0) {
     assigned=0
     perspective='god'
     btn('setup').setAttribute('aria-expanded',true)
-    sheet.innerHTML=hall()
+    sheet.innerHTML=hall(cloud)
     return switchHall(name)
   }
   panel=name
@@ -1115,7 +1131,10 @@ sheet.onclick=e=>{
   const b=e.target.closest('button')
   if (!b) return
   if (b.getAttribute('aria-disabled')==='true') return notice(b.title)
-  if (admin) {
+  if (cloud && admin && b.dataset.remote) {
+    return command(b.dataset.remote,b.dataset.rate?+b.dataset.rate:undefined)
+  }
+  if (admin || cloud) {
     if (b.dataset.origin) {
       shareOrigin=b.dataset.origin
       return panel==='invite'?refreshPanel():paintSession()
@@ -1306,6 +1325,7 @@ $('#seats').onclick=e=>{
   const id=+e.target.closest('.seat')?.dataset.id
   if (!id) return
   if (panel==='setup') {
+    if (cloud) return
     assigned=assigned===id?0:id
     return setup()
   }
@@ -1345,8 +1365,62 @@ async function decide() {
     }
   }
 }
-// 同源控制面只更新导演状态。台上的每一幕都从独立的 SSE 连接进入。
+// 白板口令仅在本次提交时读取，锁定退出同步撤下全知投影。
+function drawTeacher() {
+  $('#idle .teacher')?.remove()
+  $('#idle .entrances').insertAdjacentHTML('beforeend',teacherButton(admin))
+}
+function showTeacher() {
+  if (admin) return cloud.lock()
+  if (!cloud.gateway) return notice('未配置中继网关 · 当前仅支持离线放映')
+  if (!inHall(panel)) openPanel('live')
+  if (!$('#teacher-access')) $('#hall-body').insertAdjacentHTML('beforebegin',teacherForm(cloud.gateway))
+  $('#teacher-access input').focus()
+}
+sheet.addEventListener('submit',async event=>{
+  if (event.target.id!=='teacher-access') return
+  event.preventDefault()
+  const form=event.target,input=form.querySelector('input'),button=form.querySelector('[type=submit]')
+  button.disabled=true
+  const attempt=cloud.unlock(input.value)
+  input.value=''
+  try {
+    await attempt
+    if (!form.isConnected || !inHall(panel)) return cloud.lock()
+    admin=true
+    const page=panel
+    enterIdle()
+    drawTeacher()
+    openPanel(page)
+    if (page==='setup') refreshState()
+    notice('老师遥控已解锁')
+  } catch (error) {notice(error.message)}
+  finally {button.disabled=false}
+})
+function lockedOut() {
+  admin=false
+  state={status:'idle',links:{}}
+  for (const name of Object.keys(probes)) delete probes[name]
+  enterIdle()
+  drawTeacher()
+  notice('遥控已锁定 · 已退出全知视角')
+}
+async function syncCloud() {
+  const button=$('[data-do=cloudSync]')
+  button.disabled=true
+  const epoch=sessionEpoch
+  notice('正在同步家里主机的录像与合集')
+  try {
+    const result=await api('sync',{data:{}})
+    if (epoch!==sessionEpoch) return
+    notice('已同步 '+result.games+' 局录像 · '+result.series+' 个合集')
+    if (panel==='live') archives()
+  } catch (error) {if (epoch===sessionEpoch) notice(error.message)}
+  finally {button.disabled=false}
+}
+
 function logout(message='已退出导演台 · 重新授权请使用新的导演入口') {
+  if (cloud) return cloud.lock()
   clearAdmin()
   admin=false
   csrfToken=null
@@ -1355,6 +1429,7 @@ function logout(message='已退出导演台 · 重新授权请使用新的导演
 }
 async function api(path,{data,method=data?'POST':'GET',signal}={}) {
   const epoch=sessionEpoch
+  if (cloud) return cloud.api(path,{data,signal})
   if (!admin) throw Error('仅本机导演可操作')
   const res=await fetch('/api/'+path,{method,signal,credentials:'same-origin',
     headers:{'X-Admin-Session':csrfToken,...(data && {'Content-Type':'application/json'})},
@@ -1375,7 +1450,12 @@ async function api(path,{data,method=data?'POST':'GET',signal}={}) {
 function paintSession() {
   if (panel!=='live') return
   const target=$('#session')
-  const html=sessionPanel(state,!!liveStream,shareOrigin)
+  const html=cloud?cloudSession(state,!!liveStream,cloud):sessionPanel(state,!!liveStream,shareOrigin)
+  if (cloud && admin && state.health && !probing) {
+    const lamps=$('#lamps')
+    const report=healthLamps(state.health,probes)
+    if (lamps.content!==report) {lamps.innerHTML=report;lamps.content=report}
+  }
   if (target.content!==html) {
     target.innerHTML=html
     target.content=html
@@ -1433,17 +1513,21 @@ function listen(url,game) {
       pendingLive.push(f)
       drainLive()
     }
-    if (game) refreshState()
+    if (game && !cloud) refreshState()
   }
+  if (cloud) return cloud.connect(url,receive,status,null,state,next=>{
+    if (epoch===sessionEpoch && !changing) applyState(next)
+  })
   const source=connect(url,receive,status,pace=>{
     if (epoch===sessionEpoch) syncPace(pace)
   })
   return source
 }
-function watchLive() {
+function watchLive(track) {
   if (state.status!=='running') return
   const {game,links,pace}=state
-  const url=liveAddress(state)
+  const chosen=track || (liveStream?.game===game && liveStream.url)
+  const url=cloud?(links[chosen] || liveAddress(state) || links.public):liveAddress(state)
   if (liveStream?.url===url && connection==='connected') return closeSheet()
   enterIdle()
   god=url===links.director
@@ -1461,14 +1545,14 @@ async function reconnect() {
     } catch { enterIdle('观演链接无效，请向导演索取本局链接') }
     return
   }
-  if (!admin) {
+  if (!admin && !cloud) {
     enterIdle(unauthorized)
     return notice('请使用启动器提供的本机导演入口')
   }
   enterIdle(connectionText.connecting)
   const epoch=sessionEpoch
   if (!await refreshState() || epoch!==sessionEpoch) return
-  if (state.status==='running') watchLive()
+  if (state.status==='running' && (!cloud || state.online)) watchLive()
   else statusLine('')
 }
 function applyState(next) {
@@ -1480,7 +1564,12 @@ function applyState(next) {
     return notice('本局已终止 · 录像已归档')
   }
   if (liveStream) {
-    if (state.game!==liveStream.game || liveAddress(state)!==liveStream.url && state.status==='running') watchLive()
+    if (cloud && (state.game!==liveStream.game || liveStream.url==='director' && !state.links.director)) {
+      enterIdle()
+      if (state.status==='running' && state.online) watchLive()
+      return
+    }
+    if (!cloud && (state.game!==liveStream.game || liveAddress(state)!==liveStream.url && state.status==='running')) watchLive()
     else if (state.status==='failed') {
       enterIdle('本局故障停局 · 请在真实对局与录像中查看详情')
     } else {
@@ -1497,7 +1586,7 @@ function applyState(next) {
   if (panel==='live' && (previous.status!==state.status || previous.game!==state.game)) archives()
 }
 async function refreshState() {
-  if (!admin || changing) return
+  if ((!admin && !cloud) || changing) return
   const version=++stateVersion,epoch=sessionEpoch
   try {
     const next=await api('state')
@@ -1506,6 +1595,14 @@ async function refreshState() {
     return true
   } catch {
     if (epoch!==sessionEpoch || version!==stateVersion) return
+    if (cloud) {
+      if (panel==='live') {
+        $('#session').content=''
+        $('#session').innerHTML='<p>暂时无法连接家里主机，请检查网络。</p>'
+      }
+      if (!frame) statusLine('')
+      return
+    }
     if (panel==='live') $('#session').innerHTML='<p>无法连接本机裁判</p><button data-do="reconnect">重新连接</button>'
     if (!frame) statusLine('无法连接本机裁判 · 请检查服务是否正在运行')
     else notice('暂时无法连接本机裁判')
@@ -1523,12 +1620,15 @@ async function changeState(path,data) {
     return next
   } catch (error) {
     if (epoch!==sessionEpoch) return
-    if (!frame) statusLine(error.message)
-    else notice(error.message)
+    if (!frame && !panel) statusLine(error.message)
+    if (cloud || frame) notice(error.message)
   } finally { if (changing===epoch) changing=false }
 }
-function command(action,value) {
-  return changeState('director/control',{action,speed:value})
+async function command(action,value) {
+  const result=await changeState('director/control',{action,speed:value})
+  if (cloud && result) notice(({pause:'已暂停',resume:'已继续',step:'已请求下一幕',auto:'已切换自动演播',
+    manual:'已切换手动步进',speed:'演播倍速 '+value+'×',retry:'已从断点重试',stop:'已终止本局'})[action])
+  return result
 }
 function confirmAction(button,label,warning) {
   if (button.dataset.confirm) return true
@@ -1547,6 +1647,7 @@ async function launch() {
     pace:broadcast.pace,speed,voice:broadcast.voice,memory:broadcast.memory})
   if (!next) return
   if (liveStream?.game!==next.game) watchLive()
+  if (cloud) notice('家里主机已开赛')
   if (next.human && liveStream) openPanel('invite')
 }
 async function takeover(seat) {
@@ -1576,10 +1677,11 @@ async function health(active=false) {
   try {
     const status=await api(active?'health/probe':'health',active?{data:{}}:{})
     if (epoch!==sessionEpoch) return
+    if (cloud) notice('家里主机已完成体检')
     if (active) for (const [key,value] of Object.entries(status.cli)) probes[key]=value.probe
     if (panel==='live' && (active || !probing)) $('#lamps').innerHTML=healthLamps(status,probes)
   } catch {
-    if (epoch===sessionEpoch && panel==='live') $('#lamps').textContent='体检未完成，请检查本机裁判连接'
+    if (epoch===sessionEpoch && panel==='live') $('#lamps').textContent=cloud?'体检未完成，请检查家里主机连接':'体检未完成，请检查本机裁判连接'
   } finally {
     if (active) {
       probing=false
@@ -1629,12 +1731,12 @@ async function backfillRecording(button) {
   }
 }
 async function archives() {
-  refreshMemory()
+  if (!cloud) refreshMemory()
   const version=++archiveVersion
   try {
     const [rows,series]=await Promise.all([api('replays'),api('series').catch(()=>null)])
     if (panel!=='live' || version!==archiveVersion) return
-    $('#archive').innerHTML=replayCards(rows,series || [])
+    $('#archive').innerHTML=replayCards(rows,series || [],cloud)
     if (!series) notice('合集读取失败，已显示全部单局录像')
   } catch {
     if (version===archiveVersion && panel==='live') $('#archive').textContent='录像读取失败，请刷新重试'
@@ -1654,7 +1756,7 @@ async function openSeries(button) {
   try {
     const detail=await api('series/'+encodeURIComponent(button.dataset.series))
     if (panel!=='live' || version!==archiveVersion || !button.isConnected) return
-    const html=seriesPanel(detail)
+    const html=seriesPanel(detail,cloud)
     openPanel('series')
     sheet.innerHTML=html
   } catch (error) {
@@ -1729,6 +1831,7 @@ function refreshProjection(next) {
   if (auto && !due && voice.ended) schedule(320)
 }
 const actions={
+  teacher:showTeacher,cancelTeacher:()=>$('#teacher-access')?.remove(),cloudSync:syncCloud,
   idle:()=>enterIdle(),reconnect,logout:()=>logout(),retryArt:mountArt,
   unlock:()=>{
     sound.unlock()
@@ -1768,7 +1871,7 @@ const actions={
   },
   replay:()=>{if (!panel) {showSettings(false);render(frame,true)}},
   settings:()=>{if (panel) closeSheet();showSettings(popover.hidden)},
-  hall:()=>{if (!stream && panel!=='setup') openPanel(liveStream?'live':'setup')},
+  hall:()=>{if (!stream && panel!=='setup') openPanel(liveStream || cloud && !admin?'live':'setup')},
   voice:()=>{
     sound.muteVoice(!voice.muted)
     prefer({voiceMuted:voice.muted})
@@ -1821,6 +1924,9 @@ const actions={
     notice('导演心声 · '+(prefs.showThoughts?'开':'关'))
   },
   view:()=>{
+    if (cloud && liveStream && admin && state.status==='running' && !state.human) {
+      return watchLive(god?'public':'director')
+    }
     if (frame.seat) privateSeat=!privateSeat
     else god=!god
     const next=project(frame,observing(),privateSeat)
@@ -1835,7 +1941,7 @@ const actions={
     notice(frame.seat?(privateSeat?'本席私屏 · 请勿共屏':'共屏 · 仅公开信息'):god?'上帝透视':'学生盲猜')
     drainLive()
   },
-  setup:()=>{if (!stream || !frame) openPanel('setup')},log:()=>openPanel('log'),matrix:()=>openPanel('log',1),close:()=>closeSheet(),
+  setup:()=>{if (!stream || !frame) openPanel(cloud && !admin?'live':'setup')},log:()=>openPanel('log'),matrix:()=>openPanel('log',1),close:()=>closeSheet(),
   own:()=>openPanel('journal'),thread:()=>openPanel('log','thread'),
   recap:()=>{
     const open=$('#report').classList.toggle('expanded')
@@ -1871,7 +1977,7 @@ stage.addEventListener('click',e=>{
   else if (b?.dataset.profile) openPanel('profile',+b.dataset.profile)
   else if (b?.dataset.speechMode && b.dataset.speechMode!==prefs.speechMode) changeReading({speechMode:b.dataset.speechMode})
   else if (b?.dataset.speechScale) changeReading({speechScale:b.dataset.speechScale})
-  else if (b?.dataset.speed && !stream) {
+  else if (b?.dataset.speed && !stream && !publicLive()) {
     if (liveStream && !view?.result) command('speed',+b.dataset.speed)
     else changeSpeed(+b.dataset.speed)
   }
@@ -1880,10 +1986,17 @@ stage.addEventListener('click',e=>{
   else if (!b && panel && !e.target.closest('#sheet')) closeSheet()
 })
 if (stream) bar.classList.add('live')
-if (admin || stream) reconnect()
+if (cloud) {
+  admin=await cloud.restore(lockedOut)
+  drawTeacher()
+  setInterval(()=>{
+    if (panel==='live' && !document.hidden && (!liveStream || state.status!=='running')) refreshState()
+  },3000)
+}
+if (admin || stream || cloud) reconnect()
 else enterIdle()
 mountArt()
-if (admin) {
+if (admin && !cloud) {
   setInterval(()=>{
     if (admin && (panel==='live' || liveStream && state.status==='running')) refreshState()
   },2000)

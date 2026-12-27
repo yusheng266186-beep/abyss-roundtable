@@ -157,3 +157,17 @@ export function bindRounds(sheet,choose) {
     }
   })
 }
+
+export function teacherButton(unlocked) {
+  return '<button class="teacher" data-do="teacher">'+icon(unlocked?'live':'锁定')+
+    (unlocked?'已解锁遥控 · 锁定退出':'老师遥控解锁')+'</button>'
+}
+
+export function teacherForm(gateway) {
+  return `<form id="teacher-access" autocomplete="off">
+    <small>${safe(new URL(gateway).hostname)}</small>
+    <label>老师口令<input type="password" required maxlength="256" autocomplete="off"></label>
+    <button type="submit" class="secondary">解锁遥控</button>
+    <button type="button" data-do="cancelTeacher">取消</button>
+  </form>`
+}

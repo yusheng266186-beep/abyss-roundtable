@@ -1,5 +1,22 @@
 import {judgeClip} from './cues.js'
 
+export async function mappedAudio(recording,path,signal) {
+  const direct=path===(recording.audio || recording.observer?.audio) && recording.audioUrl
+  for (const source of ['offline','remote']) {
+    let url=source==='offline'?recording.offlineUrls?.[path]:recording.audioUrls?.[path] || direct
+    if (!url && source==='remote' && recording.fallbackUrls) {
+      const links=await recording.fallbackUrls().catch(()=>null)
+      url=links?.[path]
+    }
+    if (!url) continue
+    signal.throwIfAborted()
+    const response=await fetch(url,{signal,mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'}).catch(()=>null)
+    if (!response?.ok) continue
+    const blob=await response.blob().catch(()=>null)
+    if (blob?.size) return blob
+  }
+}
+
 // 每次只装入获准的一轨，原声留在本页，切幕与拖动不再访问网络。
 export class ReplayDirector {
   constructor(recording) {
@@ -14,6 +31,9 @@ export class ReplayDirector {
     this.index=0
     this.audio=new Map()
     this.replayKey=recording.replayKey
+    this.audioUrls=recording.audioUrls
+    this.offlineUrls=recording.offlineUrls
+    this.fallbackUrls=recording.fallbackUrls
   }
   get frame() {return this.frames[this.index]}
   seek(index) {
@@ -34,9 +54,12 @@ export class ReplayDirector {
     const load=async()=>{
       for (const [path,privateAudio] of files) {
         signal.throwIfAborted()
+        if (this.audio.get(path)?.size) continue
         let blob=null
         // 全知授权只发往本机的导演录音路由。
-        if (!privateAudio || this.replayKey && /^\/voice\/[\w-]+\/d-\d+-0\.wav$/.test(path)) {
+        if ((this.audioUrls || this.offlineUrls) && path.startsWith('/voice/')) {
+          blob=await mappedAudio(this,path,signal)
+        } else if (!privateAudio || this.replayKey && /^\/voice\/[\w-]+\/d-\d+-0\.wav$/.test(path)) {
           const headers=privateAudio?{'X-Replay-Session':this.replayKey}:{}
           const response=await fetch(path,{signal,headers,redirect:'error'}).catch(()=>null)
           if (response?.ok) blob=await response.blob().catch(()=>null)

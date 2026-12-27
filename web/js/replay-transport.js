@@ -1,3 +1,4 @@
+import {mappedAudio} from './replay-director.js'
 import {project} from './protocol.js'
 import {icon,safe} from './icons.js'
 import {speeds,toggle} from './controls.js'
@@ -10,17 +11,22 @@ const speeches={speak:'发言',focus:'对质',pk:'平票对决',campaign:'竞选
 export async function replayAudio(director,path,frame,observer,signal) {
   const headers={}
   if (path===frame.observer?.audio || /\/d-\d+-0\.wav$/.test(path)) {
-    if (!observer || frame.phase!=='night' || path!==frame.observer?.audio || !director.replayKey ||
+    if (!observer || frame.phase!=='night' || path!==frame.observer?.audio || !(director.replayKey || director.audioUrls?.[path]) ||
         !/^\/voice\/[\w-]+\/d-\d+-0\.wav$/.test(path) || path.split('/')[2]!==frame.game) return
     headers['X-Replay-Session']=director.replayKey
   }
   const cached=director.audio.get(path)
   if (cached?.size) return cached
-  const response=await fetch(path,{headers,signal,redirect:'error',mode:'same-origin'})
-  if (!response.ok) return
-  const blob=await response.blob()
+  let blob
+  if ((director.audioUrls || director.offlineUrls) && path.startsWith('/voice/')) {
+    blob=await mappedAudio(director,path,signal)
+  } else {
+    const response=await fetch(path,{headers,signal,redirect:'error',mode:'same-origin'})
+    if (!response.ok) return
+    blob=await response.blob()
+  }
   signal.throwIfAborted()
-  if (!blob.size) return
+  if (!blob?.size) return
   director.audio.set(path,blob)
   return blob
 }

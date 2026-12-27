@@ -76,6 +76,40 @@ export function validate(c) {
   return {errors, goal:g>=3 && m>=3?'屠边':'屠城'}
 }
 
+export function normalizeConfig(input = {}) {
+  const { n = 7 } = input
+  if (!Number.isInteger(n) || n < 5 || n > 12) throw new RangeError('人数应为 5 至 12')
+  const defaults = preset(n)
+  const { wolves = defaults.wolves, gods = defaults.gods, villagers = n - wolves - gods?.length,
+    self = defaults.self, sheriff = false, focus = false, judgeVoice = defaults.judgeVoice, seats = [] } = input
+  if (!Array.isArray(gods) || !Array.isArray(seats) || seats.length > n ||
+      typeof sheriff !== 'boolean' || typeof focus !== 'boolean' || typeof judgeVoice !== 'string') {
+    throw new RangeError('板子格式无效')
+  }
+  const assigned = new Map()
+  for (const [i, item] of seats.entries()) {
+    const id = item?.id ?? i + 1
+    if (!ids(n).includes(id) || assigned.has(id) || !item || typeof item !== 'object') throw new RangeError('席位无效')
+    assigned.set(id, item)
+  }
+  const config = { n, wolves, gods: [...gods], villagers, self, sheriff, focus, judgeVoice,
+    seats: defaults.seats.map(seat => {
+      const { id } = seat
+      const item = assigned.get(id) || {}
+      const { model = seat.model } = item
+      if (!MODELS.includes(model) || (item.voice !== undefined && typeof item.voice !== 'string')) throw new RangeError('模型或声线无效')
+      const { gender = voiceGender(item.voice ?? seat.voice) } = item
+      if (gender !== 'male' && gender !== 'female') throw new RangeError('席位性别无效')
+      const { voice = defaultVoice(gender, id), coat = defaultCoat(gender, id) } = item
+      if (item.gender !== undefined && !VOICES_BY_GENDER[gender].includes(voice)) throw new RangeError('声线与席位性别不符')
+      if (!COATS_BY_GENDER[gender].includes(coat)) throw new RangeError('背影与席位性别不符')
+      return { id, model, voice, gender, coat }
+    }) }
+  const { errors } = validate(config)
+  if (errors.length) throw new RangeError(errors.join('，'))
+  return config
+}
+
 // 同一张表生成提交栏和第三次非法的唯一兜底。动作与正文分离。
 export const ACTIONS = {
   plot:['密谋','过'], knife:['刀票','弃票','刀'], guard:['守护','空守','守'],

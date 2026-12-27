@@ -6,6 +6,11 @@
   "scripts": {
     "start": "node server/index.js",
     "test": "node --test web/tests/rules.mjs server/tests/*.mjs",
+    "test:cloud": "node --test server/tests/cloud.mjs",
+    "cloud:host": "node scripts/cloud-host.mjs",
+    "cloud:sync": "node scripts/cloud-sync.mjs",
+    "cloud:dry-run": "node scripts/deploy-cloud.mjs --dry-run",
+    "pack:whiteboard": "node scripts/pack-whiteboard.mjs",
     "test:tts": "node server/tests/smoke-tts.js",
     "test:web": "node --test web/tests/rules.mjs",
     "test:server": "node --test server/tests/*.mjs"

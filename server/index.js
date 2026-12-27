@@ -136,6 +136,19 @@ export function createApp(options = {}) {
   const probe = options.healthCheck || cli.healthCheck
   const lifetime = new AbortController()
   const probes = new Set()
+  const listeners = new Set()
+  function observe(listener) {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  }
+  async function health(activeProbe = false) {
+    const checking = probe({ activeProbe, signal: lifetime.signal })
+    probes.add(checking)
+    try {
+      const [providers, voice] = await Promise.all([checking, tts.health()])
+      return { cli: providers, tts: { model: 'Ming-3.0', ...voice } }
+    } finally { probes.delete(checking) }
+  }
   const ready = store.recover()
   let active, closed = false, queue = ready.catch(() => {})
   function serial(work) {
@@ -188,18 +201,23 @@ export function createApp(options = {}) {
       voice: data.voice, pace, ttsClient: tts, invoke: options.invoke,
       memory: data.memory, postgame: data.postgame, modelMemory,
       archiveDecisions: decisions => recorder.archiveDecisions(decisions),
-      audioPath: store.resolveAudioPath, onFrame: (view, frame) => recorder.record(view, frame) })
+      audioPath: store.resolveAudioPath, onFrame: (view, frame) => {
+        recorder.record(view, frame)
+        for (const listener of listeners) listener.frame(view, frame)
+      } })
     recorder = await store.start({ game: engine.game, config: engine.config, human: engine.hub.human, memory: engine.useMemory })
     try { await stop() } catch (error) {
       await recorder.finish('failed')
       throw error
     }
     const session = active = { engine, recorder, status: 'running', blindStart: !!data.blindStart }
+    for (const listener of listeners) listener.started(engine)
     session.done = engine.run().then(async frame => {
       if (!frame) return
       if (frame.phase !== 'end') throw new Error('对局未完成')
       await recorder.finish('ended')
       session.status = 'ended'
+      for (const listener of listeners) listener.ended(engine.game)
     }).catch(async () => {
       session.failure = '对局或录像服务发生异常'
       await engine.stop()
@@ -295,12 +313,7 @@ export function createApp(options = {}) {
       if (path === '/api/state' && get) return send(res, 200, { ...state(), lanOrigins: lanOrigins(req, url) })
       if (path === '/api/health' && get || path === '/api/health/probe' && post) {
         if (post) await body(req)
-        const checking = probe({ activeProbe: post, signal: lifetime.signal })
-        probes.add(checking)
-        let providers, voice
-        try { [providers, voice] = await Promise.all([checking, tts.health()]) }
-        finally { probes.delete(checking) }
-        return send(res, 200, { cli: providers, tts: { model: 'Ming-3.0', ...voice }, lanOrigins: lanOrigins(req, url),
+        return send(res, 200, { ...await health(post), lanOrigins: lanOrigins(req, url),
           active: active ? { game: active.engine.game, status: active.status } : null })
       }
       if (post && ['/api/games','/api/director/control','/api/takeover'].includes(path)) {
@@ -438,10 +451,16 @@ export function createApp(options = {}) {
     lifetime.abort()
     try { await serial(stop) } finally { await Promise.allSettled([...probes, ...backfills.values(), tts.stop?.()]) }
   }
-  return Object.assign(app, { handler: app, store, state, close, ready,
+  function managed(action, data) {
+    return serial(() => {
+      if ('expectedGame' in data && data.expectedGame !== (active?.engine.game ?? null)) error(409, '对局已变更')
+      return action(data)
+    })
+  }
+  return Object.assign(app, { handler: app, store, seriesStore, observe, health, state, close, ready,
     login: port => 'http://127.0.0.1:' + port + '/?boot=' + encodeURIComponent(bootstrapToken),
     warmup: () => tts.health(),
-    getActive: () => active, start: data => serial(() => start(data)), control: data => serial(() => control(data)) })
+    getActive: () => active, start: data => managed(start, data), control: data => managed(control, data) })
 }
 
 export function createServer(options = {}) {

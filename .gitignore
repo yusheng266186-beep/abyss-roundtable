@@ -6,3 +6,6 @@ __pycache__/
 !/replays/series/gpt9-evolution-10games.json
 .DS_Store
 memory/
+.env.cloud.local
+/dist/
+/replays/.cloud-cache/

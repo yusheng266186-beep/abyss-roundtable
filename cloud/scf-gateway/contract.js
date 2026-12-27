@@ -1,0 +1,90 @@
+import { normalizeConfig, project, JUDGE_VOICE, VOICES_BY_GENDER } from '../../web/js/protocol.js'
+
+export const validId = id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id)
+export const origins = extra => ['http://127.0.0.1:*', 'http://localhost:*', ...extra]
+export const pick = (data, keys) => Object.fromEntries(keys.filter(key => data?.[key] !== undefined).map(key => [key, data[key]]))
+
+export function audioKey(game, path, director = false) {
+  if (!validId(game) || typeof path !== 'string' || !path.startsWith('/voice/' + game + '/')) return
+  const file = path.slice(('/voice/' + game + '/').length)
+  const privateTrack = /^d-[1-9]\d*-0\.wav$/.test(file)
+  if (!(director && privateTrack) && !/^(?:p-(?:[1-9]|1[0-2])|[1-9]\d*-(?:[0-9]|1[0-2]))\.wav$/.test(file)) return
+  return (privateTrack ? 'audio-director/' : 'audio/') + game + '/' + file.slice(0, -4) + '.m4a'
+}
+
+export function audioPaths(frame, director) {
+  const paths = [frame.audio, ...(frame.phase === 'end' ? (frame.postgame || []).map(item => item.audio) : [])]
+    .filter(path => audioKey(frame.game, path))
+  if (director && audioKey(frame.game, frame.observer?.audio, true)) paths.push(frame.observer.audio)
+  return paths
+}
+
+const configKeys = ['n','wolves','gods','villagers','self','sheriff','focus','judgeVoice','seats']
+const seatKeys = ['id','model','voice','gender','coat']
+function board(config) {
+  if (!config) return
+  const fields = pick(config, configKeys)
+  if (fields.seats) fields.seats = fields.seats.map(seat => pick(seat, seatKeys))
+  return fields
+}
+
+export function publicMeta(meta) {
+  const row = pick(meta, ['game','status','result','createdAt','updatedAt','endedAt','audioCount','postgameCount','human','hasHuman','memory'])
+  if (meta.status !== 'ended') delete row.result
+  row.frames = pick(meta.frames, ['public'])
+  row.config = board(meta.config)
+  return row
+}
+
+// 在写入可直链访问的公开轨和读取直播时都执行投影，只有终局公告可以翻牌。
+export function publicFrame(frame) {
+  const { observer, reflectionRole, reflectionSeat, ...fields } = project(frame)
+  fields.config = board(frame.config)
+  if (!audioKey(frame.game, fields.audio)) {
+    delete fields.audio
+    delete fields.cues
+  }
+  if (fields.postgame) fields.postgame = fields.postgame.map(item => {
+    const entry = pick(item, ['id','model','role','speech','lessons'])
+    if (item.audio === '/voice/' + frame.game + '/p-' + item.id + '.wav' && audioKey(frame.game, item.audio)) {
+      Object.assign(entry, pick(item, ['audio','cues']))
+    }
+    return entry
+  })
+  return fields
+}
+
+function requireFields(data, keys) {
+  if (!data || typeof data !== 'object' || Array.isArray(data) ||
+      !Object.keys(data).every(key => keys.includes(key))) throw RangeError('指令字段无效')
+}
+
+export function commandData(data) {
+  const { type, action, speed, config, expectedGame } = data
+  const common = ['type', 'expectedGame']
+  if (expectedGame != null && !validId(expectedGame)) throw RangeError('局号无效')
+  if (speed !== undefined && ![0.5, 1, 2].includes(speed)) throw RangeError('倍速无效')
+  if (type === 'start') {
+    const flags = ['voice','memory','blindStart','postgame']
+    requireFields(data, [...common,'config','human','pace','speed', ...flags])
+    if (flags.some(key => data[key] !== undefined && typeof data[key] !== 'boolean') ||
+        data.pace !== undefined && !['auto','manual'].includes(data.pace)) throw RangeError('开局选项无效')
+    if (config !== undefined) {
+      requireFields(config, configKeys)
+      const normalized = normalizeConfig(config)
+      if (normalized.judgeVoice !== JUDGE_VOICE) throw RangeError('法官声线无效')
+      for (const seat of config.seats || []) {
+        requireFields(seat, seatKeys)
+        if (seat.voice && !Object.values(VOICES_BY_GENDER).flat().includes(seat.voice)) throw RangeError('声线无效')
+      }
+    }
+    return { ...data, human: 0 }
+  }
+  if (type === 'control') {
+    requireFields(data, [...common,'action','speed'])
+    if (!['pause','resume','step','auto','manual','speed','retry','stop'].includes(action) ||
+        action === 'speed' && speed === undefined) throw RangeError('遥控动作无效')
+  } else if (type === 'probe' || type === 'sync') requireFields(data, ['type'])
+  else throw RangeError('指令类型无效')
+  return data
+}
