@@ -1,10 +1,10 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto'
-import { ACTIONS, COATS_BY_GENDER, GODS, JUDGE_VOICE, normalizeConfig, VOICES_BY_GENDER, around, choices, dawn,
-  describeBallot, hasLastWords, ids, isSpeech, knifeResult, label, mutual, numbers, project,
+import { ACTIONS, COATS_BY_GENDER, GODS, JUDGE_VOICE, normalizeConfig, VOICES_BY_GENDER, around, dawn,
+  describeBallot, describeKnives, hasLastWords, ids, knifeResult, knifeVotes, label, mutual, numbers, plotRounds, project,
   stripVoiceTags, tally, totals, validate, verdict } from '../web/js/protocol.js'
 import { rateMatch } from '../web/js/scoring.js'
 import { invoke, runBatch } from './cli/router.js'
-import { buildSeatContext } from './memory-barrier.js'
+import { buildSeatContext, buildSeatTurn } from './memory-barrier.js'
 import { decide } from './quality-gate.js'
 import * as ttsClient from './tts-client.js'
 import { DirectorPace } from './director-pace.js'
@@ -234,7 +234,11 @@ export class GameEngine {
         rights += ' · 狼队顺序 ' + order
         brief.push('当前裁决序：' + order)
       }
-      if (s.nights.at(-1)?.pack.includes(id)) brief.push(...this.packBrief)
+      if (s.nights.at(-1)?.pack.includes(id)) {
+        // 私屏的摘要区可滚动，接话和重投时把最新定案放在首行。
+        if (turn?.kind === 'plot' || turn?.kind === 'knife') brief.unshift(...this.packBrief.toReversed())
+        else brief.push(...this.packBrief)
+      }
     } else if (role === '预言家') {
       brief = s.checks.map(c => '第' + c.day + '夜 ' + c.target + '号 ' + (c.result === '查杀' ? '狼人' : '好人'))
       if (!brief.length) brief.push('尚无查验结果')
@@ -336,9 +340,7 @@ export class GameEngine {
     const results = {}
     let pending
     if (actors.includes(human)) {
-      const audience = ['plot', 'knife'].includes(kind) ? '仅狼队' : isSpeech(kind) ? '全场' : '仅裁判'
-      const turn = { id: randomUUID(), kind, label: ACTIONS[kind][0], audience, choices: choices(kind, human, s) }
-      if (kind === 'guard' && s.guard) turn.reason = '上夜已守 ' + s.guard + ' 号，本夜不可连守。'
+      const turn = buildSeatTurn(s, human, { id: randomUUID(), kind })
       const base = this.night ? this.nightFrame() : this.frame('turn', this.title(kind), '请' + human + '号定案。')
       pending = this.hub.request(turn, base, (choice, note) => this.record(human, kind, choice, note))
     }
@@ -503,40 +505,64 @@ export class GameEngine {
     return true
   }
 
+  async plot(record, live) {
+    const { pack, plots } = record
+    const round = plots.length + 1
+    this.s.round = round
+    const title = pack.length === 1 ? '孤狼密谋' : round === 3 ? '密谋加时' : '密谋之' + (round === 1 ? '一' : '二')
+    const choices = {}, rawDialogue = [], emotions = {}, dialogue = [], lines = []
+    const briefIndex = this.packBrief.length
+    plots.push(choices)
+    // 前一席定案后才构造下一席的上下文。语气标签只随原声送入合成器。
+    for (const id of pack) {
+      const { results } = await this.ask('plot', [id])
+      const { choice, voice_emotion } = results[id]
+      const text = stripVoiceTags(label(choice))
+      choices[id] = choice.action === '发言' ? { action: '发言', text } : choice
+      rawDialogue.push({ id, text: label(choice) })
+      emotions[id] = voice_emotion
+      dialogue.push({ id, text })
+      lines.push(id + '号 · ' + text)
+      this.packBrief[briefIndex] = title + ' · ' + lines.join('　')
+    }
+    live.plots.push({ round, entries: dialogue })
+    for (const id of pack) this.remember(id, this.packBrief[briefIndex])
+    await this.show(this.nightFrame({ fx: 'plot', pack, pair: pack, dialogue, speaker: pack[0],
+      title: this.prefix + ' · ' + title, line: pack.length > 1 ? '狼队密谋。' : '孤狼密谋。',
+      quote: dialogue[0].text, detail: lines.slice(1).join('　') }), { emotions, rawDialogue })
+  }
+
   async wolves(live) {
     const s = this.s, pack = s.queue
     const record = { day: s.day, pack, plots: [] }
     s.nights.push(record)
-    for (s.round = 1; s.round <= 2; s.round++) {
-      const { answers, results } = await this.ask('plot', pack)
-      const rawDialogue = pack.map(id => ({ id, text: label(answers[id]) }))
-      const cleanAnswers = Object.fromEntries(pack.map(id => [id, answers[id].action === '发言'
-        ? { ...answers[id], text: stripVoiceTags(answers[id].text) || answers[id].text.trim() } : answers[id]]))
-      record.plots.push(cleanAnswers)
-      const dialogue = pack.map(id => ({ id, text: label(cleanAnswers[id]) }))
-      live.plots.push({ round: s.round, entries: dialogue })
-      const lines = dialogue.map(({ id, text }) => id + '号 · ' + text)
-      const summary = '密谋第' + s.round + '轮 · ' + lines.join('　')
-      this.packBrief.push(summary)
-      for (const id of pack) this.remember(id, summary)
-      await this.show(this.nightFrame({ fx: 'plot', pack, pair: pack, dialogue, speaker: pack[0],
-        title: this.prefix + ' · 密谋之' + (s.round === 1 ? '一' : '二'),
-        line: pack.length > 1 ? '狼队密谋。' : '孤狼密谋。', quote: dialogue[0].text, detail: lines.slice(1).join('　') }),
-        { emotions: Object.fromEntries(pack.map(id => [id, results[id].voice_emotion])), rawDialogue })
-    }
+    for (let i = 0; i < plotRounds(pack); i++) await this.plot(record, live)
+
     const { answers } = await this.ask('knife', pack)
-    record.knives = answers
-    const decision = knifeResult(pack, answers)
+    const { leaders } = tally('knife', pack, answers)
+    if (pack.length >= 2 && leaders.length > 1) {
+      record.firstKnives = answers
+      live.knifeFirstVotes = knifeVotes(pack, answers)
+      const split = '初票分歧 · ' + describeKnives(live.knifeFirstVotes) + '。并列最高 ' + numbers(leaders)
+      this.packBrief.push(split)
+      for (const id of pack) this.remember(id, split)
+      await this.plot(record, live)
+      record.knives = (await this.ask('knife', pack)).answers
+    } else record.knives = answers
+
+    const decision = knifeResult(pack, record.knives)
     s.queue = decision.queue
     s.knife = decision.target
-    const line = s.knife ? '刀落' + s.knife + '号。' : '空刀。'
-    const detail = Object.entries(answers).map(([id, choice]) => id + '号' + label(choice)).join('，') +
-      '。裁决顺序 ' + numbers(s.queue)
-    this.packBrief.unshift(line + detail)
-    for (const id of pack) this.remember(id, line + detail)
     const source = decision.judge || pack[0]
     live.knife = s.knife || 0
     live.knifeSource = source
+    live.knifeVotes = knifeVotes(pack, record.knives)
+    if (decision.judge) live.knifeDecider = decision.judge
+    const line = s.knife ? '刀落' + s.knife + '号。' : '空刀。'
+    const detail = (record.firstKnives ? '加时重投 · ' : '') + describeKnives(live.knifeVotes) +
+      (decision.judge ? '。仍平票，队序' + decision.judge + '号裁决' : '') + '。裁决顺序 ' + numbers(s.queue)
+    this.packBrief.unshift(line + detail)
+    for (const id of pack) this.remember(id, line + detail)
     if (pack.includes(this.hub.human)) this.hub.refreshNight(this.nightFrame())
     await this.show(this.nightFrame({ fx: 'knife', source, ...(s.knife && { target: s.knife }), pack: s.queue,
       title: this.prefix + ' · 狼队', line, detail, quote: '刀票已定。', speaker: source }))

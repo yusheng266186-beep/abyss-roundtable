@@ -1,4 +1,4 @@
-import { ACTIONS, choices, hasLastWords, ids, isSpeech, knifeResult, label, project,
+import { ACTIONS, choices, hasLastWords, ids, isSpeech, knifeResult, knifeVotes, label, plotRounds, project,
   tally, validate } from '../web/js/protocol.js'
 
 const nightRoles = { plot: '狼人', knife: '狼人', guard: '守卫', check: '预言家', medicine: '女巫' }
@@ -47,19 +47,34 @@ function publicView(s, kind) {
   return view
 }
 
-// nights[].pack 为入夜队序。plots 每轮按座号索引已定选择，knives 同理。
-// 必须全员齐备且本人在当夜队列里，才将该组按队序抄给本人。
+// 入夜队序固定。轮到本人时只抄连续定案的前序原话，刀票仍须全组齐备。
 function packHistory(s, id) {
   const records = []
-  for (const { day, pack, plots = [], knives } of s.nights || []) {
+  for (const { day, pack, plots = [], firstKnives, knives } of s.nights || []) {
     if (!pack?.includes(id) || day > s.day) continue
     const record = { day, plots: [] }
-    for (const round of plots.slice(0, 2)) {
-      if (!pack.every(wolf => round[wolf])) break
+    const complete = group => group && pack.every(wolf => group[wolf])
+    const regular = plotRounds(pack)
+    for (const round of plots) {
+      if (!complete(round)) break
       record.plots.push(pack.map(id => ({ id, text: label(round[id]) })))
     }
-    if (record.plots.length === 2 && knives && pack.every(wolf => knives[wolf])) {
-      record.votes = pack.map(id => ({ id, target: knives[id].target || 0 }))
+    const finished = record.plots.length
+    const current = plots[finished]
+    if (current && day === s.day && s.alive.includes(id)) {
+      const entries = []
+      for (const wolf of pack) {
+        if (wolf === id || !current[wolf]) break
+        entries.push({ id: wolf, text: label(current[wolf]) })
+      }
+      if (entries.length) record.plots.push(entries)
+    }
+    if (finished >= regular && complete(firstKnives)) {
+      record.firstVotes = knifeVotes(pack, firstKnives)
+      record.tiedTargets = tally('knife', pack, firstKnives).leaders
+    }
+    if (finished >= (firstKnives ? 3 : regular) && complete(knives)) {
+      record.votes = knifeVotes(pack, knives)
       record.knife = knifeResult(pack, knives).target || '空刀'
     }
     if (record.plots.length) records.push(record)
@@ -124,9 +139,8 @@ function eligible(s, id, kind) {
   return kind === 'speak' || kind === 'vote'
 }
 
-// state 沿用协议的 s，另由裁判提供 roles、已公告 history、已结清 nights 和本批 batch。
-// decisions 是 {id,day,kind,choice} 流水，private_monologue[座号] 只存 {day,kind,text}。
-export function buildSeatContext(state, seatId, turn) {
+// 私屏与模型共用同一份行动范围、轮次与标题。
+export function buildSeatTurn(state, seatId, turn) {
   const { kind } = turn
   if (!Object.hasOwn(ACTIONS, kind) || !ids(state.config.n).includes(seatId) || !state.roles[seatId]) {
     throw new Error('未知席位或环节')
@@ -134,12 +148,22 @@ export function buildSeatContext(state, seatId, turn) {
   if (turn.seat !== undefined && turn.seat !== seatId) throw new Error('回合与席位不符')
   const options = eligible(state, seatId, kind) ? choices(kind, seatId, state) : []
   const action = {
-    id: turn.id, seat: seatId, kind, label: ACTIONS[kind][0],
+    id: turn.id, kind, label: ACTIONS[kind][0],
     audience: ['plot', 'knife'].includes(kind) ? '仅狼队' : isSpeech(kind) ? '全场' : '仅裁判',
     choices: options
   }
   if (turn.attempts) action.attempts = turn.attempts
-  if (kind === 'plot') action.round = state.round
+  if (kind === 'plot' && options.length) {
+    action.round = state.round
+    action.label = state.queue.length === 1 ? '孤狼密谋' : state.round === 3 ? '密谋加时' : '密谋第' + state.round + '轮'
+  }
+  if (kind === 'knife' && options.length && state.nights?.at(-1)?.firstKnives) action.label = '最终刀票'
   if (kind === 'guard' && options.length && state.guard) action.reason = '上夜已守 ' + state.guard + ' 号，本夜不可连守。'
-  return { public: publicView(state, kind), private: personalView(state, seatId, kind), turn: action }
+  return action
+}
+
+export function buildSeatContext(state, seatId, turn) {
+  const action = buildSeatTurn(state, seatId, turn)
+  return { public: publicView(state, turn.kind), private: personalView(state, seatId, turn.kind),
+    turn: { ...action, seat: seatId } }
 }

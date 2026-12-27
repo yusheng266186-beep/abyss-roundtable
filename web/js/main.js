@@ -154,7 +154,7 @@ function buildPrompt() {
   const seal=phase==='night'?'仅导演':{last:'遗言',pk:'平票',focus:'对质',campaign:'竞选'}[phase] || (speaker?'公开':'公告')
   const model=speaker?config.seats[speaker-1].model:''
   const role=observing() && view.identities?.[speaker]
-  const who=view.dialogue?'狼队密谋':speaker?
+  const who=view.dialogue?(view.dialogue.length===1?'孤狼密谋':'狼队密谋'):speaker?
     '<b class="coin">'+safe(speaker)+'号</b><b class="speaker" title="'+safe(model)+'">'+safe(card?model:modelShort(model))+'</b>'+
     (role?'<span class="identity">'+icon(role)+safe(role)+'</span>':''):''
   const claims=speaker?extractStance(view.line,view):[]
@@ -1020,8 +1020,15 @@ function setup() {
 }
 // 旧直播只缓存已经演到的暗幕和结算幕。排队等待原声收尾的快照不参与回溯。
 function rememberNight(f) {
-  if (!observing(f) || privateSeat || f.observer.nights) {
+  if (!observing(f) || privateSeat) {
     liveDirectorFrames.length=0
+    return
+  }
+  // 带逐夜快照的旧版只缺刀票，保留落刀幕供卷宗补读。
+  if (f.observer.nights) {
+    const {fx,pack,target,detail}=f.observer
+    if (fx==='knife' && !f.observer.nights.at(-1)?.knifeVotes)
+      liveDirectorFrames.push({game:f.game,day:f.day,phase:f.phase,observer:{fx,pack,target,detail}})
     return
   }
   if (['night','dawn','end'].includes(f.phase)) {
@@ -1030,8 +1037,9 @@ function rememberNight(f) {
   }
 }
 function logView() {
-  if (!observing() || !view.identities || view.nights) return view
-  const nights=director?collectDirectorNights(director.frames,director.index):collectDirectorNights(liveDirectorFrames)
+  if (!observing() || !view.identities || view.nights?.every(n=>n.knife==null || n.knifeVotes)) return view
+  const nights=director?collectDirectorNights(director.frames,director.index):
+    collectDirectorNights(view.nights?[...liveDirectorFrames,frame]:liveDirectorFrames)
   return {...view,nights}
 }
 function filterGraph() {
@@ -1039,7 +1047,7 @@ function filterGraph() {
   for (const button of sheet.querySelectorAll('[data-filter]')) {
     const key=button.dataset.filter,on=graphFilters.has(key)
     button.setAttribute('aria-pressed',on)
-    if (on) active.push(key==='vote'?'.vote,.revote,.elect':'.'+key)
+    if (on) active.push(key==='vote'?'.vote,.revote':'.'+key)
   }
   const match=active.join(',') || ':not(.skill)'
   for (const arc of sheet.querySelectorAll('.flow')) arc.classList.toggle('filtered',!arc.matches(match))

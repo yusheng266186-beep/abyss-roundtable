@@ -130,7 +130,7 @@ test('六种身份物理隔离，只有本席私记，夜间全桌共用公开�
   assert.throws(() => compilePrompts(context(s, 8, 'medicine')), /无行动资格/)
 })
 
-test('狼队每轮齐交才可见，队序裁决平票，离场后不获新夜情报', () => {
+test('狼队只看队序连续定案的前序原话，刀票须齐交，离场后不获新夜情报', () => {
   const s = game()
   s.alive = s.alive.filter(x => x !== 3)
   const wolf = context(s, 1, 'knife').private
@@ -144,6 +144,36 @@ test('狼队每轮齐交才可见，队序裁决平票，离场后不获新夜�
   assert.doesNotMatch(JSON.stringify(wolf), /guard|check|heal|poison|偷藏/)
   s.nights[1].pack = [2,1]
   assert.equal(context(s, 3, 'transfer').private.nights.length, 1)
+})
+
+test('当轮接话不跨过缺席、不含同伴私记，加时交明初票和并列目标，重投齐备才结算', () => {
+  const s = game(), night = s.nights[1]
+  const visible = id => context(s, id, 'plot').private.nights.at(-1)
+  const second = night.plots[1]
+  assert.equal(visible(3).plots.length, 1)
+  delete second[1]
+  second[2] = { action: '发言', text: '刚说完', monologue: '偷藏' }
+  assert.deepEqual(visible(1).plots[1], [{ id: 2, text: '刚说完' }])
+  assert.equal(visible(2).plots.length, 1)
+  assert.doesNotMatch(JSON.stringify(context(s, 1, 'plot')), /偷藏|私记<2>/)
+  second[1] = second[3] = { action: '过' }
+  night.firstKnives = { 1: {target: 8}, 2: {target: 5} }
+  assert.ok(!visible(1).firstVotes)
+  night.firstKnives[3] = { action: '弃票' }
+  s.round = 3
+  night.plots.push({ 2: { text: '最后一次', note: '偷藏' } })
+  const extra = context(s, 1, 'plot')
+  assert.equal(extra.turn.round, 3)
+  assert.deepEqual(visible(1).firstVotes, [{ id: 2, target: 5 }, { id: 1, target: 8 }, { id: 3, target: 0 }])
+  assert.deepEqual(visible(1).tiedTargets, [5,8])
+  assert.deepEqual(visible(1).plots[2], [{ id: 2, text: '最后一次' }])
+  assert.match(compilePrompts(extra).systemPrompt, /初票.*并列.*说服.*重投一次/)
+  assert.doesNotMatch(JSON.stringify(context(s, 8, 'speak')), /刚说完|最后一次|firstVotes|tiedTargets/)
+  night.plots[2][1] = night.plots[2][3] = { action: '过' }
+  assert.ok(!visible(1).votes && !visible(1).knife)
+  night.knives[2] = night.knives[3] = { target: 8 }
+  assert.equal(visible(2).knife, 8)
+  assert.equal(visible(2).votes.length, 3)
 })
 
 test('守卫空守清禁，女巫不可自救仍见刀、无解药时连空刀也不见', () => {

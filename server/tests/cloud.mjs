@@ -64,6 +64,8 @@ test('夜行只在全组定案后追加至导演快照，黎明批量结清，�
   assert.deepEqual(two.plots.map(p=>p.round),[1,2])
   assert.ok(!('knife' in two) && !('guard' in knife) && !('check' in guard) && !('save' in check))
   assert.equal(knife.knife,a)
+  assert.deepEqual(knife.knifeVotes,game.deal.queue.map(id=>({id,target:a})))
+  assert.ok(!('knifeVotes' in two || 'knifeFirstVotes' in knife || 'knifeDecider' in knife))
   assert.equal(guard.guard,a)
   assert.deepEqual(check.check,{actor:seer,target:wolf,result:'查杀'})
   assert.equal(clash.save,a)
@@ -79,6 +81,7 @@ test('夜行只在全组定案后追加至导演快照，黎明批量结清，�
   assert.deepEqual(nights[0],dawn)
   assert.deepEqual(nights[1].deaths,[{id:b,cause:'刀死'},{id:c,cause:'毒死'}].sort((x,y)=>x.id-y.id))
   assert.equal(nights[2].knife,0)
+  assert.deepEqual(nights[2].knifeVotes,game.deal.queue.map(id=>({id,target:0})))
   assert.deepEqual(nights[2].deaths,[])
   assert.doesNotMatch(JSON.stringify(pub),/暗语|"observer"|"nights"|"plots"/)
   for (const f of director) {
@@ -114,7 +117,7 @@ test('单救先记录解药再由黎明确认平安，终局公开夜报不继�
   const pub=publicFrame(end)
   assert.equal(pub.finale.nights[0].save,1)
   assert.ok(!('nights' in pub) && !('observer' in pub))
-  assert.doesNotMatch(JSON.stringify(pub),/只在狼队可见|"plots"|"knifeSource"/)
+  assert.doesNotMatch(JSON.stringify(pub),/只在狼队可见|"plots"|"knifeSource"|knifeVotes|knifeFirstVotes|knifeDecider/)
 })
 
 async function temporary(t) {
@@ -1499,6 +1502,9 @@ test('独立白板内联入口离线执行，首次缺索引后点击重试，�
   assert.ok(bytes<1_000_000)
   assert.match(html,/全场赛后发言/)
   assert.match(html,/深度反思/)
+  assert.ok(html.includes(await readFile(new URL('../../web/salt-lake.css',import.meta.url),'utf8')))
+  assert.match(html,/加时重投/)
+  assert.match(html,/初票分歧/)
   assert.doesNotMatch(html,/<link\b[^>]*stylesheet|<script\b[^>]*src=|type="module"|TEACHER_TOTP_SECRET|COS_SECRET_KEY|tests\/fixtures/)
   assert.equal(html.match(/var\(--lake-bg, url\(assets\/art\/lake.webp\)\)/g).length,2)
   assert.match(html,/:root\{--lake-bg:none\}/)
@@ -1551,6 +1557,26 @@ test('独立白板内联入口离线执行，首次缺索引后点击重试，�
   ctx.window=ctx
   for (const key of ['sessionStorage','localStorage']) Object.defineProperty(ctx,key,{get(){throw Error('本机存储不可用')}})
   for (const script of scripts) await script.runInContext(ctx)
+  // 通过白板实际点击处理器核对提交给 SVG 的选择器和多选状态。
+  const sheet=element('#sheet'),pressed=new Set()
+  const buttons=['vote','elect','knife','changed'].map(filter=>({
+    dataset:{filter},getAttribute:noop,
+    setAttribute(name,on){assert.equal(name,'aria-pressed');if(on) pressed.add(filter);else pressed.delete(filter)}
+  }))
+  let selector
+  const arc={matches:value=>{selector=value;return true},classList:{toggle:noop}}
+  sheet.querySelectorAll=key=>key==='[data-filter]'?buttons:key==='.flow'?[arc]:[]
+  const tap=(key,expected,active)=>{
+    sheet.onclick({target:{closest:s=>s==='button'?buttons.find(b=>b.dataset.filter===key):null}})
+    assert.equal(selector,expected)
+    assert.deepEqual(pressed,new Set(active))
+  }
+  tap('vote','.vote,.revote',['vote'])
+  tap('elect','.vote,.revote,.elect',['vote','elect'])
+  tap('vote','.elect',['elect'])
+  tap('knife','.elect,.knife',['elect','knife'])
+  tap('elect','.knife',['knife'])
+  tap('knife',':not(.skill)',[])
   assert.equal(ctx.__ARENA_SINGLE_HTML__.gatewayUrl,gatewayUrl)
   const error=element('#art-error')
   assert.equal(error.hidden,false)

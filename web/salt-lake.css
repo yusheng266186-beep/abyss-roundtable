@@ -458,8 +458,9 @@ input[type=range]:focus-visible::-moz-range-thumb {box-shadow:0 0 0 .06rem rgba(
 .chips {flex-wrap:wrap;gap:.07rem}
 .chips span,.entry em,#balance em,.join {display:inline-flex;align-items:center;font:400 .21rem/1.5 var(--sans);
   padding:.02rem .12rem;color:var(--gold);background:var(--layer);border-radius:.3rem}
-.chips .change,.chips .doubt {color:var(--red)}
-.chips .support {color:var(--gold)}
+.chips .change {color:var(--red)}
+.chips .support {color:#57deb2}
+.chips .doubt {color:#f7c96b}
 :is(#sheet,#human) .lit .etch {color:var(--jade);fill:#3affac24}
 :is(#sheet,#human) .lit .etch[data-icon=毒药] {color:#dfb9ff;fill:#c584ff26}
 :is(#sheet,#human) .bottle {font-size:.2rem}
@@ -525,7 +526,9 @@ input[type=range]:focus-visible::-moz-range-thumb {box-shadow:0 0 0 .06rem rgba(
 .atlas {display:grid;grid-template-columns:54% minmax(0,1fr);gap:.36rem;align-items:start}
 .atlas>section+section {border-left:1px solid var(--line);padding-left:.32rem}
 #sheet .atlas h3 {margin:0 0 .1rem}
-.star-map {position:sticky;top:0;background:radial-gradient(ellipse closest-side,#12607638,transparent)}
+#scroll:has(>.atlas) {container-type:size}
+.star-map {position:sticky;top:0;display:grid;height:100cqh;grid-template-rows:auto minmax(0,1fr) auto;
+  background:radial-gradient(ellipse closest-side,#12607638,transparent)}
 .star-map header {color:var(--gold);font-weight:500;font-size:.26rem;gap:.06rem;min-height:.5rem}
 #sheet .star-map header small {margin:0 auto 0 .08rem;font-size:.2rem}
 .round-menu {position:relative;z-index:1;white-space:nowrap}
@@ -536,22 +539,32 @@ input[type=range]:focus-visible::-moz-range-thumb {box-shadow:0 0 0 .06rem rgba(
 #rounds [aria-selected=true],#rounds button:is(:focus,:hover) {background:var(--selected);color:var(--gold)}
 #rounds [aria-selected=false] svg {visibility:hidden}
 .round-menu .etch {margin:0 0 0 .16rem}
-.constellation {display:block;width:100%;height:5.42rem;margin:.035rem auto}
+.constellation {display:block;width:100%;height:100%;min-height:0;padding:.035rem 0}
 .orbit {fill:none;stroke:#91c6ce38;stroke-width:1}
 .orbit circle:nth-child(even) {stroke-dasharray:2 6;stroke:#d4dcde52}
 .axis {color:#c6dee591;font-size:25px}
 .constellation.tracing .flow:not(.related) {opacity:.12}
-.flow {color:#e69281;fill:none;stroke:currentColor;stroke-width:1.3px;stroke-linecap:round;stroke-linejoin:round;
-  opacity:.82;transition:opacity .2s}
-.flow.heavy,.legend .heavy {color:#f6d486;stroke-width:2.2px}
-.flow:is(.support,.doubt) {stroke-dasharray:3 5}
-.support {color:#edc17d}
-.flow.doubt,.legend .doubt {color:#ffa695}
-.flow.changed,.legend .changed {color:#f49c79;stroke-width:2px;stroke-dasharray:5 4}
-.flow.heavy.changed {color:#f6d486;stroke-width:2.2px}
-.flow.shot {color:#ff8b72;stroke-width:2.2px}
-.flow:is(.changed,.shot) path:nth-of-type(2):not(.arrow) {display:none}
-.flow .arrow {d:path("M11 -3 L0 0 L11 3");fill:none;stroke-dasharray:none}
+/* 星盘和图例共用颜色、线宽和每段虚实长度。缩放画幅时仍以屏幕像素描线。 */
+.star-map :is(.vote,.revote) {--hue:#ff6b72;--width:1.6px}
+.star-map .elect {--hue:#5ec8f2;--width:1.6px}
+/* 警长改投用紫色虚线配炽红箭尖。单独强调加权时整条恢复炽红实线。 */
+.flow.heavy.changed .arrow,
+.star-map:has(.legend .heavy[aria-pressed=true]):not(:has(.legend .changed[aria-pressed=true])) .flow.heavy.changed,
+.star-map .heavy {--hue:#ff9176;--width:2.3px;stroke-dasharray:none}
+.star-map .changed {--hue:#e28cff;--width:1.8px;--dash:7px;--gap:4px}
+.star-map .support {--hue:#57deb2;--width:1.4px;--dash:2.5px;--gap:4.5px}
+.star-map .doubt {--hue:#f7c96b;--width:1.4px;--dash:4.5px;--gap:4px}
+.star-map .shot {--hue:#ff793e;--width:2.2px}
+.star-map .knife {--hue:#ff72b1;--width:1.9px}
+.star-map .guard {--hue:#c1ed86;--width:1.9px}
+.star-map .inspect {--hue:#a3aaff;--width:1.9px}
+.star-map .medicine {--hue:#7deaf2;--width:1.9px}
+.flow .arrow,
+.flow {color:var(--hue);fill:none;stroke:currentColor;stroke-width:var(--width);stroke-linejoin:round;transition:opacity .2s}
+.flow path {vector-effect:non-scaling-stroke}
+.flow:is(.support,.doubt,.changed) {stroke-dasharray:var(--dash) var(--gap)}
+.flow .arrow {stroke-dasharray:none;stroke-linecap:round}
+.flow.filtered {display:none}
 .star-seat {cursor:pointer;outline:none;pointer-events:bounding-box}
 .star-seat circle {fill:#092737;stroke:currentColor;stroke-width:1.1;stroke-opacity:.64}
 .star-seat .hit {fill:transparent;stroke:transparent}
@@ -563,27 +576,16 @@ input[type=range]:focus-visible::-moz-range-thumb {box-shadow:0 0 0 .06rem rgba(
 .departed .rim {stroke-dasharray:5 4}
 .star-seat:is(:focus-visible,:hover) {opacity:1;filter:drop-shadow(0 0 4px #ffe5a755)}
 .star-seat:is(:focus-visible,:hover) .hit {stroke:var(--gold)}
-.legend {display:flex;gap:.065rem;font:400 .24rem var(--song);letter-spacing:.03em;white-space:nowrap}
-.legend button {flex:1;padding:.04rem;border-radius:.36rem}
-.legend button:before {content:"";display:inline-block;width:.22rem;margin-right:.055rem;vertical-align:middle;border-top:1.3px solid currentColor}
+.legend {display:grid;gap:.035rem;font:400 .235rem var(--song);white-space:nowrap}
+.legend>div {display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:.04rem}
+.star-map .legend button[data-filter] {display:flex;align-items:center;justify-content:center;gap:.06rem;
+  padding:0;min-height:max(.5rem,40px);border-radius:.3rem;color:var(--hue)}
+.legend button::before {content:"";width:.31rem;height:var(--width);background:currentColor}
+.legend :is(.support,.doubt,.changed)::before {
+  background:repeating-linear-gradient(90deg,currentColor 0 var(--dash),transparent var(--dash) calc(var(--dash) + var(--gap)))}
 .legend:has([aria-pressed=true]) [aria-pressed=false] {opacity:.54}
-.legend [aria-pressed=true] {background:var(--soft)}
-.flow.filtered {display:none}
-.legend .vote {color:#e69281}
-.legend .shot {color:#ff8b72}
-.legend :is(.heavy,.shot,.changed):before {border-width:2px}
-.legend :is(.changed,.support,.doubt):before {border-top-style:dashed}
-.star-map:has(.legend .knife) .constellation {height:4.63rem}
-.legend:has(.knife) {display:grid;grid-template-columns:repeat(12,1fr);gap:.025rem .06rem}
-.legend:has(.knife) button {grid-column:span 2;min-height:.46rem}
-.legend:has(.knife) button:nth-child(n+7) {grid-column:span 3}
-.flow.skill {stroke-width:2.4px;opacity:1}
-.flow.skill:hover {stroke-width:3.7px}
-.star-map .knife {color:#ff897d}
-.star-map .guard {color:#85e0d2}
-.star-map .inspect {color:#a5caff}
-.star-map .medicine {color:#e3adff}
-.legend :is(.knife,.guard,.inspect,.medicine):before {border-width:2.4px}
+.legend :is([aria-pressed=true],button:hover,button:focus-visible) {background:var(--soft)}
+.legend [aria-pressed=true] {background:color-mix(in srgb,currentColor 16%,transparent)}
 details {border-radius:.14rem;background:var(--layer);transition:background-color .24s}
 details:has(>summary:hover) {background:var(--soft)}
 summary {display:flex;align-items:center;list-style:none;cursor:pointer;padding:.105rem .14rem;font-size:.23rem;color:var(--gold);gap:.07rem}
@@ -658,6 +660,10 @@ th {color:var(--gold);font-weight:500}
 @keyframes night-pulse {to {opacity:.37}}
 .log .night-card .actions {margin-top:.15rem;gap:.11rem}
 .log .night-card .act {padding:.065rem .15rem;gap:.08rem}
+.knife-notes {display:grid;gap:.025rem;margin:.1rem .08rem 0;color:var(--muted);
+  font:400 .225rem/1.55 var(--sans);font-variant-numeric:tabular-nums}
+.knife-notes b {margin-right:.16rem;color:#f2b6ac}
+.knife-notes div+div b {color:var(--gold)}
 .log .act[data-action=奶穿] {background:#ed513830}
 .log .act .hit,.log .act .clear {background:var(--soft);border-radius:.3rem;padding:0 .09rem}
 .log .wolf-plots {margin-top:.13rem;background:transparent;border-top:1px solid var(--line);border-radius:0}
@@ -912,7 +918,7 @@ th {color:var(--gold);font-weight:500}
 .bright-board.night .caption:before {background:radial-gradient(ellipse closest-side,#00121cc9 34%,transparent)}
 .bright-board.night #surface.prompter,.bright-board #below.fold {--mist:radial-gradient(ellipse farthest-side,#02141ede 32%,transparent)}
 .bright-board :is(.star-seat.departed,.spent,#order,#below small) {opacity:.94}
-.bright-board :is(.flow,.trend svg,.vote-bars svg,.directions svg,.roster,.actions) {filter:brightness(1.18)}
+.bright-board :is(.flow,.legend button,.trend svg,.vote-bars svg,.directions svg,.roster,.actions) {filter:brightness(1.18)}
 .bright-board .orbit {stroke:#b4f2fc70}
 .bright-board .vote-bars>svg path {stroke:#b2e2e655}
 .bright-board .directions .rail {opacity:.46}
@@ -926,7 +932,6 @@ th {color:var(--gold);font-weight:500}
   #bar [data-do=fold] {position:sticky;right:0;background:#05202de6;border-radius:24px}
   #bar i {display:none}
   #sheet,#sheet:is(.profile,.journal,.log),#human,.ending #report,#dock {bottom:var(--bar-height)}
-  .star-map:has(.legend .knife) .constellation {height:4.38rem}
   #dock {left:4px;right:4px;padding:2px 6px}
   #dock .transport,#dock .quick-nav {font-size:14px;gap:6px;height:49px}
   #dock button,#stage #popover button,.volume input {min-width:44px;min-height:44px}

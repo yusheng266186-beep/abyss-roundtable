@@ -241,14 +241,18 @@ for (const n of [5, 7, 8, 9, 12]) {
     assert.deepEqual(pub.filter(f => f.phase === 'dawn').map(f => f.quiet), [0, 1])
     assert.deepEqual(pub.filter(f => f.phase === 'exile').map(f => f.quiet), [1, 2])
     assert.equal(pub.filter(f => f.phase === 'night').length, 2)
-    assert.equal(director.filter(f => f.observer.fx === 'plot').length, 4)
+    const plots = director.filter(f => f.observer.fx === 'plot')
+    assert.equal(plots.length, n === 5 ? 2 : 4)
+    if (n === 5) assert.ok(plots.every(f => f.observer.title.endsWith('孤狼密谋')))
     assert.ok(pub.some(f => f.phase === 'run' && !f.candidates.length))
     assert.equal(pub.filter(f => f.phase === 'badge')[0].badge, 0)
     const frames = [...match(config, { preview: true, deal: { ...game.deal, game: game.game },
       decide: (kind, id, s, options) => options[0], annotate: () => ({}) })]
     const key = f => [f.day, f.phase, f.fx, f.line, f.speaker, f.alive, f.order, f.direction, f.quiet,
       f.ballots, f.badge, f.gone, f.observer.fx, f.observer.role]
-    assert.deepEqual(director.filter(f => !f.thinking || f.phase === 'waiting').map(key), frames.map(key))
+    // 老版演练固定两轮，孤狼在新版只保留第一轮。
+    const expected = frames.filter(f => !(n === 5 && f.observer.title?.endsWith('密谋之二')))
+    assert.deepEqual(director.filter(f => !f.thinking || f.phase === 'waiting').map(key), expected.map(key))
     assert.ok(!conforms({ ...end, observer: {}, seat: {} }))
     assert.ok(!conforms({ ...pub[1], thinking: { label: '深度推演中', seats: [1] } }))
     assert.ok(!conforms({ ...pub[0], config: { ...config, secret: 1 } }))
@@ -270,13 +274,14 @@ test('屠城人数相等继续，屠边按开局神民数固定，清狼优先',
   assert.equal(end.day, 2)
 })
 
-test('狼队两轮各自齐交后共享，四狼平刀仅裁决者移至队尾，非狼不获密谋', async () => {
+test('四狼常规与加时逐席接话，连续两夜重投仍平刀仅裁决者移至队尾，非狼不获密谋', async () => {
   const config = { n: 12 }
   const { deal, villagers } = setup(config)
   const pack = deal.queue
   const { director, pub, calls } = await play(config, c => {
-    if (c.kind === 'plot') return text('密谋原文' + c.round + '，' + c.id + '号。')
+    if (c.kind === 'plot') return { choice: text('密谋原文' + c.round + '，' + c.id + '号。'), monologue: '独存' + c.id + '号' }
     if (c.kind === 'knife' && c.day <= 2) return choose(c, villagers[pack.indexOf(c.id) % 2])
+    if (c.kind === 'guard' && c.day === 1) return choose(c, villagers[0])
   })
   const knives = director.filter(f => f.observer.fx === 'knife').map(f => f.observer)
   assert.deepEqual(knives.slice(0, 2).map(f => f.source), pack.slice(0, 2))
@@ -284,15 +289,93 @@ test('狼队两轮各自齐交后共享，四狼平刀仅裁决者移至队尾�
   assert.deepEqual(knives[0].pack, [...pack.slice(1), pack[0]])
   assert.deepEqual(knives[2].pack, knives[1].pack)
   assert.ok(!('target' in knives[2]))
-  assert.doesNotMatch(JSON.stringify(pub), /密谋原文|dialogue/)
+  assert.doesNotMatch(JSON.stringify(pub), /密谋原文|dialogue|knifeVotes|knifeFirstVotes|knifeDecider|独存/)
+  assert.deepEqual(calls.filter(c => c.kind === 'plot' && c.day === 1).map(c => c.id), [...pack,...pack,...pack])
+  assert.deepEqual(knives.slice(0, 2).map((o,i) => o.nights[i].knifeDecider), pack.slice(0, 2))
   for (const f of director.filter(f => f.observer.fx === 'plot')) {
     assert.deepEqual(f.observer.dialogue.map(d => d.id), f.observer.pack)
   }
   for (const c of calls) {
     if (c.me.role !== '狼人') assert.doesNotMatch(JSON.stringify(c.me), /密谋原文|teammates/)
-    if (c.day === 1 && c.kind === 'plot') assert.equal(c.me.nights[0]?.plots.length || 0, c.round - 1)
-    if (c.day === 1 && c.kind === 'knife') assert.equal(c.me.nights[0].plots.length, 2)
+    if (c.kind === 'plot') {
+      const plots = c.me.nights.find(n => n.day === c.day)?.plots || []
+      const before = c.me.queue.slice(0, c.me.queue.indexOf(c.id))
+      const expected = ids(c.round - 1).map(() => c.me.queue)
+      if (before.length) expected.push(before)
+      assert.deepEqual(plots, expected.map((seats,i) => seats.map(id => ({ id, text: '密谋原文' + (i+1) + '，' + id + '号。' }))))
+      for (const id of pack) if (id !== c.id) assert.ok(!JSON.stringify(c.me).includes('独存'+id+'号'))
+    }
+    if (c.kind === 'knife') {
+      const night = c.me.nights.at(-1)
+      assert.equal(night.plots.length, night.firstVotes ? 3 : 2)
+      assert.ok(!night.votes && !night.knife)
+    }
   }
+})
+
+test('刀票只有最高正票并列才加时一次，重投独立计票，全弃、统一或唯一最高均不转队', async () => {
+  for (const [first, second, target, judge] of [
+    [[1], null, 1], [[0,0], null, 0], [[1,1,2], null, 1], [[1,0,0], null, 1],
+    [[1,2], [2,2], 2], [[1,2], [0,0], 0], [[1,2], [2,1], 2, 0],
+    [[1,2,3], [3,3,2], 3], [[1,2,3], [0,2,3], 2, 1], [[1,2,3], [1,2,3], 1, 0]
+  ]) {
+    const config = { n: Math.max(5, first.length*3) }
+    const calls = [], frames = []
+    const game = new GameEngine({ config, seed, voice:false, memory:false, pace:quick(),
+      onFrame: (track,f) => { if (track === 'director') frames.push(f) },
+      invoke: fake(c => {
+        if (c.kind !== 'knife' && c.kind !== 'plot') return
+        calls.push(c)
+        if (c.kind === 'knife') {
+          const ballot = c.me.nights.at(-1).firstVotes ? second : first
+          return choose(c, ballot?.[pack.indexOf(c.id)])
+        }
+      }) })
+    const pack = game.deal.queue
+    const votes = values => pack.map((id,i) => ({id,target:values[i]}))
+    await game.playNight()
+    checkFrames(frames,'director')
+    const night = game.liveNights[0]
+    const count = second ? 3 : pack.length === 1 ? 1 : 2
+    assert.deepEqual(night.plots.map(p=>p.round),ids(count))
+    assert.equal(calls.filter(c=>c.kind==='knife').length,pack.length*(second?2:1))
+    assert.equal(calls.filter(c=>c.kind==='plot').length,pack.length*count)
+    assert.equal(frames.filter(f=>f.observer.fx==='knife').length,1)
+    assert.equal(night.knife,target)
+    assert.deepEqual(night.knifeVotes,votes(second || first))
+    assert.deepEqual(night.knifeFirstVotes,second ? votes(first) : undefined)
+    assert.equal(night.knifeDecider,pack[judge])
+    assert.deepEqual(game.s.queue,judge==null ? pack : [...pack.filter(id=>id!==pack[judge]),pack[judge]])
+    for (const c of calls) {
+      const current = c.me.nights[0]
+      assert.ok(!current?.votes && !current?.knife)
+      assert.deepEqual(c.me.queue,pack)
+      if (c.round === 3 || c.label === '最终刀票') {
+        assert.deepEqual(current.firstVotes,votes(first))
+        assert.deepEqual(current.tiedTargets,first)
+      } else assert.ok(!current?.firstVotes)
+    }
+    for (const {observer:o} of frames.filter(f=>f.observer.fx==='plot')) {
+      const live = o.nights[0]
+      assert.ok(!('knife' in live || 'knifeVotes' in live || 'knifeDecider' in live))
+      assert.equal('knifeFirstVotes' in live,live.plots.length===3)
+      if (live.plots.length===3) assert.equal(o.title,'第 1 夜 · 密谋加时')
+    }
+  }
+})
+
+test('导演逐夜刀票契约兼容未扩展的录像，拒绝私记、缺失目标和越界座号', () => {
+  const old = { day:1, pending:false, plots:[], knife:3, deaths:[] }
+  const valid = v => conforms(v,schema.$defs.liveNight)
+  const night = { ...old, knifeVotes:[{id:2,target:3},{id:4,target:0}] }
+  assert.ok(valid(old) && valid(night))
+  assert.ok(!conforms(night,schema.$defs.night))
+  for (const item of [{id:2,target:3,note:'私记'},{id:2},{id:0,target:3},{id:4,target:13}]) {
+    assert.ok(!valid({...old,knifeVotes:[item]}))
+    assert.ok(!valid({...night,knifeFirstVotes:[item,{id:1,target:5}]}))
+  }
+  assert.ok(!valid({...night,knifeDecider:2}))
+  assert.ok(!valid({...night,knifeFirstVotes:night.knifeVotes,knifeDecider:0}))
 })
 
 test('守卫离场无续守，空守清除禁令，重复查验只交付阵营', async () => {
@@ -742,9 +825,9 @@ test('静态入口、同源和管理权限，多标签查询凭证优先，重�
   assert.equal((await control('stop')).json.status, 'stopped')
 })
 
-test('真人狼同时收件、非法两退三兜底、锁定幂等、私记隔离、整夜仅本人回合', async t => {
+test('真人狼先定案才轮到队友、非法两退三兜底、锁定幂等、私记隔离、整夜仅本人回合', async t => {
   const config = { n: 7 }
-  const { wolves: [human, mate] } = setup(config)
+  const { deal: { queue: [human, mate] } } = setup(config)
   const gate = Promise.withResolvers()
   let opened = false
   const { app, api, control } = await harness(t, { invoke: fake(async c => {
@@ -763,7 +846,8 @@ test('真人狼同时收件、非法两退三兜底、锁定幂等、私记隔�
   const cookie = 'arena_stream=' + links.seat.split('=')[1]
   const post = async (data, url = links.seat, headers) => (await request(app, url, { data, headers })).status
   await control('auto')
-  await until(() => opened && seat.latest.seat.turn)
+  await until(() => seat.latest.seat.turn)
+  assert.equal(opened, false)
   const turn = seat.latest
   assert.equal(turn.phase, 'night')
   assert.equal(turn.seat.turn.kind, 'plot')
@@ -800,6 +884,7 @@ test('真人狼同时收件、非法两退三兜底、锁定幂等、私记隔�
   assert.equal(await post(invalid), 204)
   assert.equal(seat.latest.seq, lockedSeq)
   assert.equal(pub.latest.seq, seq)
+  await until(() => opened)
   gate.resolve()
   await until(() => seat.latest.seat.turn)
   assert.match(seat.latest.seat.brief.join(''), /同伴唯一私密原话/)
@@ -827,6 +912,43 @@ test('真人狼同时收件、非法两退三兜底、锁定幂等、私记隔�
   const full = (await api('replays/' + init.game + '?view=director')).json
   assert.doesNotMatch(JSON.stringify(full), /只有本人的私记/)
   assert.equal(full.meta.hasHuman, true)
+})
+
+test('后手真人狼私屏依次收到前序原话、初票分歧和最终刀票，暗投时不显示队友未齐的票', async t => {
+  const config = {n:7}
+  const {deal:{queue:[mate,human]},villagers:[a,b]} = setup(config)
+  const {app,api,control} = await harness(t,{invoke:fake(c=>{
+    if (c.kind==='plot') return {choice:text('[Sigh] 先说第'+c.round+'轮'),monologue:'队友私记'}
+    if (c.kind==='knife') return choose(c,a)
+  })})
+  const {links} = (await api('games',{config,human,voice:false})).json
+  const seat = await request(app,links.seat), shared = await request(app,links.public)
+  await control('auto')
+  const submit = async (kind,round,choice) => {
+    const f = await until(()=>seat.latest.seat.turn?.kind===kind && seat.latest)
+    assert.equal(f.seat.turn.round,round)
+    const brief = f.seat.brief.join(' ')
+    if (round) assert.ok(brief.includes(mate+'号 · 先说第'+round+'轮'))
+    if (round===3 || f.seat.turn.label==='最终刀票') {
+      assert.ok(brief.includes('初票分歧 · '+mate+'号刀'+a+'号，'+human+'号刀'+b+'号'))
+      assert.match(brief,/并列最高/)
+    } else assert.doesNotMatch(brief,/初票分歧|号刀\d+号/)
+    assert.doesNotMatch(brief,/刀落|加时重投/)
+    assert.equal((await request(app,links.seat,{data:ballot(f,choice)})).status,204)
+  }
+  await submit('plot',1,text('我来接话。'))
+  await submit('plot',2,selected('过'))
+  await submit('knife',undefined,selected('刀',b))
+  await submit('plot',3,selected('过'))
+  await submit('knife',undefined,selected('刀',b))
+  await until(()=>seat.latest.phase==='dawn' || seat.latest.seat.turn?.kind==='speak')
+  const settled = seat.frames.filter(f=>f.phase==='night').at(-1)
+  assert.ok(settled.seat.brief.join('').includes('仍平票，队序'+mate+'号裁决'))
+  assert.doesNotMatch(JSON.stringify(seat.frames),/队友私记|Sigh|observer/)
+  assert.doesNotMatch(JSON.stringify(shared.frames),/先说第|初票分歧|刀票|队友私记|队序/)
+  assert.equal(shared.frames.filter(f=>f.phase==='night').length,1)
+  checkFrames(seat.frames,'seat')
+  await control('stop')
 })
 
 test('未透视边界接管继承旧决定、已知查验及心声，锁死旧导演令牌', async t => {
@@ -1032,9 +1154,10 @@ function localFetch(server) {
 
 test('HTTP 服务经 TCP 或沙盒双工流验证 SSE 全局、真人定案和 WAV 分段读取', async t => {
   const replayRoot = await temp(t, () => server.shutdown())
-  const server = createServer({ bootstrapToken:'boot', replayRoot, ttsClient, invoke: fake(talk), measure: () => 0 })
+  const server = createServer({ bootstrapToken:'boot', replayRoot, memoryRoot:join(replayRoot,'memory'), ttsClient, invoke: fake(talk), measure: () => 0 })
   let fetch = globalThis.fetch, base = origin
-  try {
+  if (process.env.ARENA_TEST_NO_LISTEN) fetch = localFetch(server)
+  else try {
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     base = 'http://127.0.0.1:' + server.address().port
@@ -1209,9 +1332,19 @@ test('五至十二席混合行动与协议纯核逐批对照，含轮序反转�
       return JSON.parse(JSON.stringify({ ...fields, history,
         observer: { line, fx, source, target, role, inspectResult, guardian, dialogue } }))
     }
+    // 此剧本两次暗投相同，旧版的直接裁决与新版重投后的最终结算应逐幕相同。
     const actual = director.filter(f => !f.thinking || f.phase === 'waiting')
-    assert.equal(actual.length, reference.length)
-    for (const [i, frame] of reference.entries()) assert.deepEqual(comparable(actual[i]), comparable(frame))
+    const expected = reference.filter(f => !(f.observer.pack?.length === 1 && f.observer.title?.endsWith('密谋之二')))
+    for (const [i, frame] of actual.entries()) {
+      const o = frame.observer
+      if (o.fx !== 'plot' || !o.title.endsWith('密谋加时')) continue
+      assert.deepEqual(o.dialogue, o.pack.map(id => ({ id, text: '第3轮密谋。' })))
+      assert.equal(actual[i+1].observer.fx, 'knife')
+      assert.deepEqual(actual[i+1].observer.nights.at(-1).knifeVotes, o.nights.at(-1).knifeFirstVotes)
+    }
+    const common = actual.filter(f => !f.observer.title?.endsWith('密谋加时'))
+    assert.equal(common.length, expected.length)
+    for (const [i, frame] of expected.entries()) assert.deepEqual(comparable(common[i]), comparable(frame))
   }
 })
 
@@ -1316,7 +1449,7 @@ test('未到场导演可停局，已开口才启动后一席，单幕缓冲不�
   const {links} = (await api('games',{config:{n:5},voice:true})).json
   const director = await request(app,links.director)
   await until(()=>director.latest)
-  for (const fx of ['plot','plot','knife','pass','dawn','speech']) {
+  for (const fx of ['plot','knife','pass','dawn','speech']) {
     const seq = director.latest.seq
     await control('step')
     await until(()=>director.latest.seq>seq && !director.latest.thinking)
@@ -1347,6 +1480,7 @@ test('全幕语音按实况配音，法官读票型、交撕徽与枪决，密�
     }},
     invoke:fake(c=>{
       if (c.kind==='plot') return {choice:text('密谋意见'+c.id+'号。'),voice_emotion:'生气'}
+      if (c.kind==='knife' && c.day===1 && !c.me.nights.at(-1).firstVotes) return choose(c,[chief,next,other][c.me.queue.indexOf(c.id)])
       if (c.kind==='knife') return choose(c,c.day===1 ? other : c.day===3 ? next : 0)
       if (c.kind==='check') return choose(c,wolf)
       if (c.kind==='guard' && c.day===1) return choose(c,chief)
@@ -1394,6 +1528,7 @@ test('全幕语音按实况配音，法官读票型、交撕徽与枪决，密�
       assert.deepEqual(data.segments,o.dialogue.map(({id,text})=>({text,voice:f.config.seats[id-1].voice,emotion:'生气'})))
     } else assert.equal(data.voice,'灵决冥')
   }
+  assert.equal(frames.filter(f=>f.observer.title?.endsWith('密谋加时')).length,1)
   const lines = [...clips.values()].map(c=>c.text)
   for (const sentence of ['狼队落刀'+other+'号。','预言家查验'+wolf+'号，查杀。','守卫守护'+chief+'号。',
     '女巫使用解药救治'+other+'号。',chief+'号交徽给'+next+'号。',next+'号撕徽。']) assert.ok(lines.includes(sentence),sentence)
@@ -1519,11 +1654,13 @@ test('停局等待语音任务和在途写入退出，删除后不会复建旧�
   assert.deepEqual(await readdir(replayRoot),[])
 })
 
-test('停局中止模型主备及同批未启动的席位，等待已启动的任务归还资源', async () => {
+for (const [kind,total] of [['plot',1],['knife',4],['vote',4]]) test('停局中止' + kind + '请求及未启动的席位，等待已启动的任务归还资源', async () => {
   const started = Promise.withResolvers()
   let count = 0, closed = 0
-  const engine = new GameEngine({config:{n:12},voice:false,pace:quick(),invoke:async (id,{signal})=>{
-    if (++count===4) started.resolve()
+  const engine = new GameEngine({config:{n:12},voice:false,memory:false,pace:quick(),invoke:async (id,request)=>{
+    if (engine.s.phase!==kind) return fake()(id,request)
+    const {signal}=request
+    if (++count===total) started.resolve()
     await once(signal,'abort')
     await wait(3)
     closed++
@@ -1532,8 +1669,8 @@ test('停局中止模型主备及同批未启动的席位，等待已启动的�
   const done = engine.run()
   await started.promise
   await engine.stop()
-  assert.equal(count,4)
-  assert.equal(closed,4)
+  assert.equal(count,total)
+  assert.equal(closed,total)
   assert.equal(await done,undefined)
   assert.ok(!engine.fault)
 })

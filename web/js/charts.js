@@ -1,13 +1,25 @@
 // 图表只消费投影视图。旧录像回溯仅读取当前幕及之前已获授权的导演帧。
 import {directStatements} from './cues.js'
 import {accordion,roundMenu} from './controls.js'
-import {validate,numbers,cleanNight} from './protocol.js'
+import {validate,numbers,cleanNight,describeKnives} from './protocol.js'
 import {nightRecords,protectedGood,pivotalVote,currentRatings} from './scoring.js'
 import {safe,glyph,icon,bottles} from './icons.js'
 
 export const face=(view,id)=>view.identities?.[id] || (view.result && view.roles?.[id])
 const guardTarget=night=>night.guard?.target ?? night.guard
 const clashed=night=>night.clash ?? (!!night.save && guardTarget(night)===night.save)
+
+// 旧落刀幕首句是全队明细，后面的裁决顺序不计作刀票。
+function legacyKnives({detail,pack}) {
+  if (!detail) return
+  const votes=[]
+  for (const part of detail.split('。')[0].split(/[，,、·]/)) {
+    const vote=part.trim().match(/^(1[0-2]|[1-9])\s*号\s*(?:刀\s*(1[0-2]|[1-9])\s*号|弃票)$/)
+    if (!vote || votes.some(v=>v.id===+vote[1])) return
+    votes.push({id:+vote[1],target:Number(vote[2] || 0)})
+  }
+  if (!pack || pack.length===votes.length && pack.every(id=>votes.some(v=>v.id===id))) return votes
+}
 
 export function collectDirectorNights(frames,upToIndex=frames.length-1) {
   const nights=new Map()
@@ -26,11 +38,13 @@ export function collectDirectorNights(frames,upToIndex=frames.length-1) {
       const actor=o.source || o.speaker
       const target=o.target || 0
       if (o.fx==='plot' && o.dialogue) {
-        const round=o.round || (o.title?.endsWith('之二')?2:night.plots.length+1)
+        const round=o.round || (o.title?.endsWith('加时')?3:o.title?.endsWith('之二')?2:night.plots.length+1)
         night.plots.push({round,entries:o.dialogue})
       } else if (o.fx==='knife') {
         night.knife=target
         night.knifeSource=actor
+        const votes=legacyKnives(o)
+        if (votes) night.knifeVotes=votes
       } else if (o.fx==='guard' || o.fx==='pass' && (o.role || o.identities?.[actor])==='守卫') night.guard=target
       else if (o.fx==='inspect') night.check={actor,target,result:o.inspectResult}
       else if (o.fx==='poison') night.poison=target
@@ -54,6 +68,11 @@ export function collectDirectorNights(frames,upToIndex=frames.length-1) {
       if (prior?.knifeSource) night.knifeSource??=prior.knifeSource
       if (prior?.guard===0) night.guard??=0
       if (phase==='end' && !night.pending) night.knife??=0
+      if (prior?.knifeVotes && prior.knife===night.knife) {
+        for (const key of ['knifeVotes','knifeFirstVotes','knifeDecider']) {
+          if (key in prior) night[key]??=prior[key]
+        }
+      }
       if (night.save) night.clash=clashed(night)
       nights.set(item.day,night)
     }
@@ -106,7 +125,7 @@ export function mentions(list) {
   return [...unique.values()]
 }
 const flowNames={elect:'竞选',vote:'放逐',revote:'复票',support:'支持',doubt:'质疑',shot:'枪决'}
-const filters=[['vote','票选','放逐与竞选'],['heavy','×1.5','警长加权'],['changed','改投','复票改投'],
+const filters=[['vote','放逐','放逐初票与复票'],['elect','竞选','警长竞选票'],['heavy','×1.5','警长加权放逐票'],['changed','改投','复票改投'],
   ['support','支持','发言支持'],['doubt','质疑','发言质疑'],['shot','枪决','开枪']]
 const nightFilters=[['knife','落刀','狼队落刀'],['guard','守护','守卫守护'],['inspect','查验','预言家查验'],['medicine','救/毒','女巫救治与毒杀']]
 function skillArcs(view,night) {
@@ -142,14 +161,14 @@ function edge(points,{from,to,type,heavy,changed,skill},offset) {
   const bend=type==='shot'?0:Math.min(76,len*.15)+offset*34
   const pull=type==='shot'?1:.58
   const c={x:(a.x+b.x)*pull/2-dy/len*bend,y:(a.y+b.y)*pull/2+dx/len*bend}
-  const limit=Math.max(1,Math.hypot(c.x,c.y)/172)
+  const limit=type==='shot'?1:Math.max(1,Math.hypot(c.x,c.y)/172)
   c.x/=limit
   c.y/=limit
   const angle=p=>Math.atan2(c.y-p.y,c.x-p.x)
   const tip=(p,r)=>[round(p.x+Math.cos(angle(p))*r),round(p.y+Math.sin(angle(p))*r)]
-  const path=`M${tip(a,29)}Q${round(c.x)},${round(c.y)} ${tip(b,40)}`
-  return group+`<path d="${path}"/>${changed || type==='shot'?`<path d="${path}"/>`:''}
-    <path class="arrow" transform="translate(${tip(b,29)}) rotate(${round(angle(b)*180/Math.PI)})" d="M0 0 15 6 12 0 15 -6Z"/></g>`
+  const path=`M${tip(a,29)}${type==='shot'?'L':'Q'+round(c.x)+','+round(c.y)+' '}${tip(b,40)}`
+  return group+`<path d="${path}"/>
+    <path class="arrow" transform="translate(${tip(b,29)}) rotate(${round(angle(b)*180/Math.PI)})" d="M11 -3 L0 0 L11 3"/></g>`
 }
 export function modelShort(name) {
   const gpt=name.trim().match(/^GPT-([\d.]+)\s+(\w+)$/)
@@ -198,12 +217,12 @@ export function constellationGraph(view,day) {
   const dial=[62,117,170,207,216,226,260].map(r=>circle(r)).join('')+
     Array.from({length:72},(_,i)=>`<path transform="rotate(${i*5})" d="M0 -260v${i%6?5:15}${i%6?'':'M0 -201V-64'}"/>`).join('')
   const selector=roundMenu(days,day)
-  const legend=night?[...filters,...nightFilters]:filters
+  const row=list=>'<div>'+list.map(([key,name,title])=>
+    `<button class="${key}" data-filter="${key}" title="${title}" aria-pressed="false">${name}</button>`).join('')+'</div>'
   return `<section class="star-map"><header>${icon('星盘')}关系星盘 <small>点席号看档案 · 图例可多选</small>${selector}</header>
     <svg class="constellation" viewBox="-388 -284 776 572" aria-label="第 ${day} 轮关系星盘">
       <g class="orbit">${dial}</g><g class="axis">${glyph(goal,0,-14,38)}<text y="30">${goal}</text></g>${links}${nodes}</svg>
-    <div class="legend">${legend.map(([key,name,title])=>
-      `<button class="${key}" data-filter="${key}" title="${title}" aria-pressed="false">${name}</button>`).join('')}</div></section>`
+    <div class="legend">${row(filters)}${night?row(nightFilters):''}</div></section>`
 }
 
 export function voteBars(b,view) {
@@ -311,10 +330,26 @@ export function directorRoster(view) {
 
 function wolfPlots(view,plots) {
   if (!plots?.length) return ''
-  const body=plots.map(({round,entries})=>`<section><h4>第 ${safe(round)} 轮</h4>`+
+  const body=plots.map(({round,entries})=>`<section><h4>第 ${safe(round)} 轮${round===3?' · 密谋加时':''}</h4>`+
     entries.map(({id,text})=>`<div><strong>${seal(view,id)}${safe(modelShort(view.config.seats[id-1].model))}</strong>
       <p>${safe(text)}</p></div>`).join('')+'</section>').join('')
-  return accordion(icon('狼人')+'狼队密谋（'+plots.length+' 轮）',body,'wolf-plots')
+  const title=plots.length===1 && plots[0].entries.length===1?'孤狼密谋':'狼队密谋'
+  return accordion(icon('狼人')+title+'（'+plots.length+' 轮）',body,'wolf-plots')
+}
+
+function knifeNotes({knifeVotes:votes,knifeFirstVotes:first,knifeDecider:judge,knife}) {
+  if (!first && !votes) return ''
+  const line=(title,list)=>'<div><b>'+title+'</b>'+safe(describeKnives(list,' · '))+'</div>'
+  let body=first?line('初票分歧',first):''
+  if (votes) {
+    let title='刀票'
+    if (first) {
+      const outcome=judge?'仍平票 · 队序'+safe(judge)+'号裁决':!knife?'全弃':votes.every(v=>v.target===knife)?'统一':'最高票落刀'
+      title='加时重投'+outcome
+    }
+    body+=line(title,votes)
+  }
+  return '<div class="knife-notes">'+body+'</div>'
 }
 
 export function nightCard(view,night,summary=false) {
@@ -338,7 +373,7 @@ export function nightCard(view,night,summary=false) {
     else if (h.title.includes('放逐')) for (const id of h.gone || []) add('放逐','白天放逐',id)
   }
   const dialogue=wolfPlots(view,plots)
-  const chips=actions.length?'<div class="actions">'+actions.join('')+'</div>':''
+  const chips=(actions.length?'<div class="actions">'+actions.join('')+'</div>':'')+knifeNotes(night)
   return `<article class="night-card" data-night="${day}"><header><strong>${icon('轮次')}第 ${day} 夜</strong>${result}</header>
     ${summary?chips+dialogue:dialogue+chips}</article>`
 }

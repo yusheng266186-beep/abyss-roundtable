@@ -6,7 +6,7 @@
 // history 只含公开记录 {day,title,speaker?,line,links?,ballot?}。roles、recap 与 finale（含 nights、ratings）只随终局发送。
 // 夜间对外只有 night。服务器按会话分流，玩家流禁止附 observer 或他席私讯，
 // 未结清的共同行动不得广播。不广播其他人的提交、改错、锁定与顺序。
-// turn = {id,kind,label,choices:[{action,target?}],error?,attempts?,audience}。
+// turn = {id,kind,label,choices:[{action,target?}],round?,error?,attempts?,audience}。
 // POST {v:2,game,turn,seat,submissionId,choice:{action,target? 或 text?},note?}，私记单独保存。
 // 服务器验证会话、席位与回合，锁定后幂等，非法时只给本人重发包含原因的 turn。
 // 交接必须在组结清的边界，服务端验证视野和一人一席后才下发 seat，继承原席记录。
@@ -20,6 +20,8 @@
 // pack、inspectResult、clash、identities、potions、thoughts、nights。共屏按整夜单幕投影。
 // observer.nights 只含已结清的动作。刀、守未定时省略，空刀、空守记 0。
 // 每夜含 day、pending、plots[{round,entries}]，黎明结清时才填 deaths 并撤销 pending。
+// 刀票按入夜队序记 {id,target}，弃票为 0。加时才有 knifeFirstVotes，
+// 定刀后才有 knifeVotes，重投仍平票才有 knifeDecider。旧录像可全部省略。
 export const GODS = ['预言家','女巫','猎人','守卫']
 export const SELF = ['禁止','仅首夜','全程']
 export const GPT_MODELS = ['GPT-6.3 Astra','GPT-6.2 Astra','GPT-6.2 Sol','GPT-6.1 Terra','GPT-6.1 Sol',
@@ -171,6 +173,12 @@ export function tally(kind,alive,answers,badge) {
   return {kind,votes,excluded,totals,leaders:Object.keys(totals).map(Number).filter(id=>totals[id]===top)}
 }
 
+export const plotRounds=pack=>pack.length===1?1:2
+export const knifeVotes=(pack,answers)=>pack.map(id=>({id,target:answers[id].target || 0}))
+export const describeKnives=(votes,separator='，')=>votes.map(({id,target})=>
+  id+'号'+(target?'刀'+target+'号':'弃票')).join(separator)
+
+// 只结算最终一轮。初票并列时保持原队序，先密谋加时再重投。
 export function knifeResult(queue,answers) {
   const {leaders}=tally('knife',queue,answers)
   if (leaders.length<2) return {target:leaders[0],queue}

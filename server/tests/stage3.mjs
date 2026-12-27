@@ -899,9 +899,26 @@ test('三字体视觉均衡契约：主标题与操作按钮用宋体，发言�
     .flatMap(([,selectors])=>selectors.trim().split(/\s*,\s*/)))
   for (const selector of ['.seat','.seat-ref','.seat .vote-tally','#parts.meter','.metrics strong','table','.rating-score'])
     assert.ok(tabular.has(selector),selector+' 应使用等宽数字')
-  for (const [selector,width] of [['.star-seat text',1.5],['.flow',1.3],['.flow.heavy,.legend .heavy',2.2],
-    ['.flow.changed,.legend .changed',2],['.flow.shot',2.2]])
-    assert.equal(parseFloat(rule(selector).split('stroke-width:')[1]),width,selector)
+  assert.match(rule('.star-seat text'),/stroke-width:1\.5px/)
+  assert.match(rule('.flow'),/color:var\(--hue\).*stroke-width:var\(--width\)/)
+  assert.match(rule('.flow path'),/vector-effect:non-scaling-stroke/)
+  assert.match(rule('.legend button::before'),/height:var\(--width\).*background:currentColor/)
+  assert.match(rule('.flow:is(.support,.doubt,.changed)'),/stroke-dasharray:var\(--dash\) var\(--gap\)/)
+  assert.match(rule('.legend :is(.support,.doubt,.changed)::before'),/repeating-linear-gradient.*var\(--dash\).*var\(--gap\)/s)
+  const hues = new Set()
+  for (const [key,hue,width,dash] of [
+    [':is(.vote,.revote)','#ff6b72',1.6],['.elect','#5ec8f2',1.6],['.heavy','#ff9176',2.3],
+    ['.changed','#e28cff',1.8,[7,4]],['.support','#57deb2',1.4,[2.5,4.5]],['.doubt','#f7c96b',1.4,[4.5,4]],
+    ['.shot','#ff793e',2.2],['.knife'],['.guard'],['.inspect'],['.medicine']
+  ]) {
+    const style = rule('.star-map '+key)
+    const color = style.match(/--hue:(#\w+)/)[1]
+    assert.ok(!hues.has(color),key)
+    hues.add(color)
+    if (hue) assert.equal(color,hue)
+    if (width) assert.equal(parseFloat(style.split('--width:')[1]),width)
+    assert.deepEqual([...style.matchAll(/--(?:dash|gap):([\d.]+)px/g)].map(m=>+m[1]),dash || [])
+  }
   assert.doesNotMatch(css,/\.bright-board [^{]*\.flow[^{]*\{[^}]*stroke-width:/)
 })
 

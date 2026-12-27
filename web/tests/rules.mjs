@@ -1,6 +1,6 @@
 // 从仓库根目录运行 node --test web/tests/rules.mjs，无额外依赖。
 import {test} from 'node:test'
-import {collectDirectorNights,mentions,constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards,modelShort} from '../js/charts.js'
+import {collectDirectorNights,nightCard,mentions,constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards,modelShort} from '../js/charts.js'
 import {RATING_VERSION,rateMatch} from '../js/scoring.js'
 import {summarizeSeries} from '../js/series.js'
 import {logPanel,profile,report,journal,seatVote,reviewSection,memoryPanel} from '../js/panels.js'
@@ -34,7 +34,7 @@ test('全部预设与自定义边界',()=>{
   }
 })
 
-test('狼队分歧只轮转裁决者，全弃空刀',()=>{
+test('狼队最终刀票仍分歧只轮转裁决者，全弃空刀',()=>{
   const votes={1:{target:4},2:{target:6},3:{target:6},4:{target:4}}
   const a=knifeResult([1,2,3,4],votes)
   assert.deepEqual(a,{target:4,judge:1,queue:[2,3,4,1]})
@@ -363,6 +363,7 @@ for (const [i,[mode,title]] of simulations.entries()) test((i+5)+' 人 · '+titl
   assert.deepEqual(frames.map(f=>f.seq),ids(frames.length))
   const event=key=>frames.filter(f=>project(f,true).fx===key)
   for (const day of ids(end.day)) {
+    // 旧版演练录像每夜固定两幕，回放逐幕保留原始密谋。
     assert.equal(event('plot').filter(f=>f.day===day).length,2)
     assert.equal(event('knife').filter(f=>f.day===day).length,1)
     assert.equal(event('dawn').filter(f=>f.day===day).length,1)
@@ -789,6 +790,46 @@ test('旧导演轨按当前幕回溯，黎明前不推定出局，终局和新�
   assert.deepEqual(collectDirectorNights(frames,-1),[])
 })
 
+test('旧刀票只从已播落刀幕补读，兼容旧逐夜快照与终局汇总，优先使用结构化票据',()=>{
+  const frame={game:'旧局',day:1,phase:'night',observer:{fx:'knife',pack:[4,2],target:1,source:2,
+    detail:'2号刀1号，4号刀1号。裁决顺序 4号、2号'}}
+  const votes=[{id:2,target:1},{id:4,target:1}]
+  const summary={day:1,plots:[],knife:1,pending:false,deaths:[]}
+  const end={game:'旧局',day:1,phase:'end',finale:{nights:[summary]}}
+  const old={...frame,observer:{...frame.observer,nights:[{...summary,pending:true}]}}
+  for (const f of [frame,old]) {
+    const replay=[{game:f.game,phase:'night',day:1,observer:{identities:{}}},f,end]
+    assert.ok(!collectDirectorNights(replay,0)[0].knifeVotes)
+    assert.deepEqual(collectDirectorNights(replay,1)[0].knifeVotes,votes)
+    assert.deepEqual(collectDirectorNights(replay)[0].knifeVotes,votes)
+    assert.deepEqual(collectDirectorNights(replay.map(f=>({...f,seat:{id:2}}))),[])
+  }
+  const withVotes={...old,observer:{...old.observer,nights:[{...summary,knifeVotes:votes.toReversed()}]}}
+  assert.deepEqual(collectDirectorNights([withVotes])[0].knifeVotes,votes.toReversed())
+  const recover=detail=>collectDirectorNights([{...frame,observer:{...frame.observer,detail}}])[0]
+  assert.deepEqual(recover('2号刀1号，4号弃票').knifeVotes,[votes[0],{id:4,target:0}])
+  for (const detail of ['2号刀1号','2号刀1号，2号弃票','裁决顺序 2号、4号','4号刀13号，2号弃票'])
+    assert.ok(!recover(detail).knifeVotes)
+})
+
+test('逐夜暗战与时间线同显刀票、加时结果和裁决者，未定不猜票，降权清除',()=>{
+  const f=highlight(17).frame,view=project(f,true)
+  const knifeFirstVotes=[{id:2,target:1},{id:4,target:9}]
+  const base={day:1,pending:true,plots:[{round:3,entries:[{id:2,text:'好。'},{id:4,text:'过'}]}],knifeFirstVotes}
+  assert.match(nightCard(view,base),/第 3 轮 · 密谋加时.*初票分歧.*2号刀1号 · 4号刀9号/s)
+  assert.doesNotMatch(nightCard(view,base),/加时重投|裁决|狼队空刀|狼人落刀/)
+  const night={...base,knifeVotes:knifeFirstVotes,knife:1,knifeDecider:2}
+  for (const tab of [0,3]) {
+    assert.match(logPanel({...view,nights:[night]},tab),/初票分歧.*加时重投仍平票 · 队序2号裁决.*2号刀1号 · 4号刀9号/s)
+    assert.doesNotMatch(logPanel({...project(f),nights:[night]},tab),/刀票|初票分歧|队序2号裁决/)
+  }
+  const result=(knife,...targets)=>nightCard(view,{...base,knife,knifeVotes:targets.map((target,i)=>({id:2+i*2,target}))})
+  assert.match(result(1,1,1),/加时重投统一.*2号刀1号 · 4号刀1号/)
+  assert.match(result(1,1,0),/加时重投最高票落刀.*4号弃票/)
+  assert.match(result(0,0,0),/狼队空刀.*加时重投全弃.*2号弃票 · 4号弃票/s)
+  assert.doesNotMatch(nightCard(view,{day:1,knife:1}),/knife-notes|刀票|加时/)
+})
+
 test('卷宗四栏分轨，逐夜倒序展示已结清行动，星盘支持分轮、空守和自守',()=>{
   const {frames}=new Director('full')
   const f=frames.at(-1),view={...project(f,true),nights:collectDirectorNights(frames)}
@@ -852,6 +893,9 @@ test('星盘分轮保留公开点名、实枪、警长加权与复票，攻防�
   assert.match(seatRadar(view,2),/投出正票<strong>2.*弃票 1 · 改票 1/s)
   assert.match(seatRadar(view,2),/支持 · 7号.*质疑 · 7号/s)
   const extra=project(highlight(17).frame)
+  const buttons=[...constellationGraph(extra).matchAll(/data-filter="(\w+)"[^>]*>([^<]+)<\/button>/g)]
+  assert.deepEqual(buttons.map(m=>m.slice(1)),[['vote','放逐'],['elect','竞选'],['heavy','×1.5'],['changed','改投'],
+    ['support','支持'],['doubt','质疑'],['shot','枪决']])
   assert.match(constellationGraph(extra),/flow elect/)
   assert.match(constellationGraph(extra),/flow vote heavy/)
   assert.match(constellationGraph(extra),/flow shot/)
