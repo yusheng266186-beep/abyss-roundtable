@@ -1,5 +1,5 @@
 import {ACTIONS} from './protocol.js'
-import {grade,nightRecords,protectedGood,rateMatch} from './scoring.js'
+import {grade,nightRecords,protectedGood,currentRatings} from './scoring.js'
 
 const round=value=>Math.round(value*10)/10
 const rate=(hits,total)=>total?hits/total:null
@@ -51,7 +51,14 @@ function overview(rows) {
     skills,evolution:{first:period(rows.slice(0,split)),second:period(rows.slice(split))}}
 }
 
-function rankModels(performances,memory,efforts) {
+function rankModels(performances,wolfRatio,memory,efforts) {
+  const allWolves=performances.filter(s=>s.role==='狼人')
+  const allGood=performances.filter(s=>s.role!=='狼人')
+  if (!allGood.length || !allWolves.length || !(wolfRatio>0 && wolfRatio<1)) {
+    throw new RangeError('缺少有效阵营或板子比例')
+  }
+  const total=seats=>sum(seats.map(s=>s.score))
+  const globalGoodAvg=total(allGood)/allGood.length,globalWolfAvg=total(allWolves)/allWolves.length
   const models=Map.groupBy(performances,s=>s.model)
   const rows=Array.from(models,([model,seats])=>{
     const scores=seats.map(s=>s.score)
@@ -62,13 +69,22 @@ function rankModels(performances,memory,efforts) {
     const tags=new Map()
     for (const seat of seats) for (const tag of seat.tags || []) tags.set(tag,(tags.get(tag) || 0)+1)
     const topTags=[...tags.keys()].sort((a,b)=>tags.get(b)-tags.get(a)).slice(0,3)
-    const avgScore=round(sum(scores)/games)
+    const wolfSum=total(wolves),goodSum=sum(scores)-wolfSum
+    const goodAvg=goodGames?round(goodSum/goodGames):null,wolfAvg=wolfGames?round(wolfSum/wolfGames):null
+    // 各补一局本阵营的全场均分。保留中间精度，综合分只在最后取整到十分位。
+    const goodSmooth=(goodSum+globalGoodAvg)/(goodGames+1)
+    const wolfSmooth=(wolfSum+globalWolfAvg)/(wolfGames+1)
+    const balanced=goodSmooth*(1-wolfRatio)+wolfSmooth*wolfRatio
+    const mvp=seats.filter(s=>s.mvp).length,svp=seats.filter(s=>s.svp).length
+    const honorBonus=(8*mvp+3*svp)/games
+    const powerScore=round(balanced+honorBonus)
     return {model,effort:efforts[model] || '',games,wins,winRate:rate(wins,games),
       goodGames,goodWins,goodRate:rate(goodWins,goodGames),wolfGames,wolfWins,wolfRate:rate(wolfWins,wolfGames),
-      avgScore,grade:grade(avgScore),mvp:seats.filter(s=>s.mvp).length,svp:seats.filter(s=>s.svp).length,
+      powerScore,avgScore:powerScore,balancedScore:round(balanced),rawAvgScore:round((goodSum+wolfSum)/games),
+      goodAvg,wolfAvg,honorBonus,grade:grade(powerScore),mvp,svp,
       maxScore:Math.max(...scores),minScore:Math.min(...scores),scores,topTags,lesson:memory[model]?.lessons?.at(-1) || ''}
   })
-  return rows.sort((a,b)=>b.avgScore-a.avgScore || b.mvp-a.mvp || b.winRate-a.winRate ||
+  return rows.sort((a,b)=>b.powerScore-a.powerScore || b.mvp-a.mvp || b.winRate-a.winRate ||
     b.maxScore-a.maxScore || a.model.localeCompare(b.model,'en')).map((row,i)=>({rank:i+1,...row}))
 }
 
@@ -81,7 +97,7 @@ function honors(board,performances) {
   const value=Math.max(...board.map(row=>row.maxScore))
   const holders=performances.filter(s=>s.score===value).map(({matchNo,model,role})=>({matchNo,model,role}))
   return [
-    {kind:'champion',title:'总冠军',value:board[0].avgScore,holders:[{model:board[0].model}]},
+    {kind:'champion',title:'总冠军',value:board[0].powerScore,holders:[{model:board[0].model}]},
     best('mvp','MVP 之王'),{kind:'peak',title:'单局最高分',value,holders},best('svp','败方 SVP 之王')
   ].filter(record=>record.value>0)
 }
@@ -93,7 +109,7 @@ export function summarizeSeries(meta,records,{memory={},efforts={}}={}) {
   if (!records.length) throw new RangeError('合集至少需要一局终局录像')
   const performances=[]
   const rows=records.toSorted((a,b)=>a.matchNo-b.matchNo).map(({matchNo,gameId,meta:m,endFrame:f})=>{
-    const ratings=f.finale?.ratings || rateMatch(f)
+    const ratings=currentRatings(f)
     if (!ratings?.seats?.[ratings.mvp] || !['好人胜','狼人胜','和局'].includes(f.result)) {
       throw new RangeError('缺少终局判决或评分')
     }
@@ -106,7 +122,8 @@ export function summarizeSeries(meta,records,{memory={},efforts={}}={}) {
       postgameCount:f.postgame?.length ?? m.postgameCount ?? 0,mvp:award(seats[mvp]),svp:award(seats[svp]),
       mvpComment:seats[mvp].comment,skills:skillCounts(f),duration:Date.parse(m.endedAt)-Date.parse(m.createdAt)}
   })
-  const leaderboard=rankModels(performances,memory,efforts)
+  const wolfRatio=sum(records.map(({endFrame:{config}})=>config?.wolves/config?.n))/records.length
+  const leaderboard=rankModels(performances,wolfRatio,memory,efforts)
   return {meta,overview:overview(rows),leaderboard,records:honors(leaderboard,performances),
     matches:rows.map(({skills,duration,...match})=>match)}
 }

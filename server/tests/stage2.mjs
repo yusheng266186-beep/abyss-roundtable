@@ -153,6 +153,7 @@ test('九席专场接受完整模型名，换座后按实际模型请求，首�
   const { end, pub, director } = await play(config, null, { postgame: false, memory: false,
     invoke(id, req) { calls.set(id, req.seatRoute); return run(id, req) } })
   const { ratings } = end.finale
+  assert.equal(ratings.version, 2)
   assert.equal(ratings.svp, 0)
   assert.equal(ratings.mvp, ratings.ranking[0])
   for (const { id, model } of end.config.seats) {
@@ -1997,6 +1998,8 @@ test('系列赛通过导演轨还原增量历史中的枪决与互邀，只发�
   const start = { game, config, day: 2, phase: 'shot', history, alive: [3,4,5], observer: { thoughts: [] } }
   const end = { ...start, phase: 'end', roles: { 1:'猎人',2:'狼人',3:'预言家',4:'女巫',
     5:'平民',6:'平民',7:'平民',8:'狼人',9:'狼人' }, result: '好人胜' }
+  // 旧版曾把狼队战果平摊给 2 号，读取合集时必须丢弃这份无版本评分。
+  end.finale = { ratings: { mvp:2, svp:0, seats:{ 2:{ id:2, model:b, role:'狼人', score:99 } } } }
   for (const view of ['director','public']) {
     recorder.record(view, start)
     recorder.record(view, end)
@@ -2027,7 +2030,11 @@ test('系列赛通过导演轨还原增量历史中的枪决与互邀，只发�
   const list = (await api('series')).json
   assert.deepEqual(list.map(s=>s.id), [id])
   assert.deepEqual(list[0].gameIds, [game])
-  assert.equal(list[0].champion.model, a)
+  const { model, powerScore, rawAvgScore, grade } = detail.leaderboard[0]
+  assert.equal(model, a)
+  assert.equal(rawAvgScore, 82)
+  assert.equal(detail.leaderboard[0].honorBonus, 8)
+  assert.deepEqual(list[0].champion, { model, powerScore, rawAvgScore, avgScore:powerScore, grade })
   assert.equal(list[0].mvpLeader.mvp, 1)
   const response = await api('series/'+id)
   assert.equal(response.status, 200)

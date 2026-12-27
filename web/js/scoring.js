@@ -1,5 +1,12 @@
 import {GODS,stripVoiceTags} from './protocol.js'
 
+export const RATING_VERSION = 2
+
+export function currentRatings(view) {
+  const ratings=view.finale?.ratings
+  return ratings?.version===RATING_VERSION?ratings:rateMatch(view)
+}
+
 // 旧快照只认裁判的逐夜记录。各狼的个人刀票不能代替最终刀口，未知结果不推定为平安。
 export function nightRecords(view) {
   if (view.finale?.nights) return view.finale.nights
@@ -42,70 +49,66 @@ function skillPoints(id,role,{roles,history=[],alive=[]},nights,note) {
     const target=history.find(h=>h.shot?.[0]===id)?.shot[1]
     if (!roles[target]) return 0
     note(wolf(target)?'一枪带狼':'误射好人','开枪带走了'+target+'号'+roles[target])
-    return wolf(target)?17:-10
+    return wolf(target)?13:-10
   }
   if (role==='预言家') {
     // 同一席重复查验没有增加新信息。
-    const wolves=new Set(),good=new Set()
+    const out=new Set(),wolves=new Set(),good=new Set()
     for (const {check} of nights) {
       if (!check || check.id && check.id!==id || !roles[check.target]) continue
-      const group=wolf(check.target)?wolves:good
-      group.add(check.target)
+      const target=check.target
+      if (!wolf(target)) good.add(target)
+      else if (alive.includes(target)) wolves.add(target)
+      else out.add(target)
     }
     const describe=(group,camp)=>group.size===1?'查出'+[...group][0]+'号是'+camp:'查出'+group.size+'名'+camp
+    if (out.size) note('查杀出局',describe(out,'狼人')+'且已出局')
     if (wolves.size) note('查出狼人',describe(wolves,'狼人'))
     if (good.size) note('验明好人',describe(good,'好人'))
-    return 9*wolves.size+3*good.size
-  }
-  if (role==='狼人') {
-    // 只计算仍在场时的狼队战果。终局没有个人刀票，不能把集体决定归给某一席。
-    const exit=history.find(h=>h.gone?.includes(id) || h.shot?.[1]===id)?.day ??
-      nights.find(n=>n.deaths?.some(d=>d.id===id))?.day
-    let survived=0
-    for (const n of nights) {
-      if (!n.day || n.legacy || !(alive.includes(id) || n.day<=exit)) continue
-      if (n.deaths?.every(d=>d.id!==id)) survived++
-      if (GODS.includes(roles[n.knife]) && n.deaths?.some(d=>d.id===n.knife && d.cause==='刀死')) {
-        points+=5
-        note('狼队击杀神职','第'+n.day+'夜狼队击杀了'+n.knife+'号'+roles[n.knife])
-      }
-    }
-    return points+Math.min(3,survived)
+    return 10*out.size+7*wolves.size+3*good.size
   }
   for (const n of nights) {
     const {save,poison,guard}=n
     if (role==='女巫') {
-      if (protectedGood(n,roles,'save')) {
-        points+=11
-        note('妙手回春','用解药救下了'+(save===id?'自己':save+'号'+roles[save]))
+      if (n.day>=1 && protectedGood(n,roles,'save')) {
+        points+=n.day===1?6:10
+        note(n.day===1?'首夜救人':'妙手回春','用解药救下了'+(save===id?'自己':save+'号'+roles[save]))
       }
       if (roles[poison] && n.deaths?.some(d=>d.id===poison && d.cause==='毒死')) {
-        points+=wolf(poison)?15:-10
+        points+=wolf(poison)?12:-10
         note(wolf(poison)?'毒中狼人':'误毒好人','用毒药带走了'+poison+'号'+roles[poison])
       }
     }
     if (role==='守卫' && protectedGood(n,roles,'guard')) {
-      points+=13
+      points+=12
       note('守护成功','挡下了狼队对'+(guard===id?'自己':guard+'号')+'的袭击')
     }
   }
   return points
 }
 
-function votePoints(id,role,{roles,history=[]},note) {
+function votePoints(id,role,{roles,history=[]},nights,exiles,note) {
   const wolf=role==='狼人'
   let points=0,hits=0,misses=0,avoided=0,passes=0,highlight=false
+  // 黎明出局和放逐后的枪决都不能算作潜伏过了这一天。复票不另算一天。
+  const exit=wolf && (history.find(h=>h.gone?.includes(id) || h.shot?.[1]===id)?.day ??
+    nights.find(n=>n.deaths?.some(d=>d.id===id))?.day ?? Infinity)
+  let escaped=0,hidden=0
   for (const {ballot:b,day,title,speaker,line} of history) {
-    if (!speaker && /警徽|警长/.test(title)) {
+    if (!speaker) {
+      if ((wolf || role==='预言家') && +line?.match(/^(\d+)\s*号当选/)?.[1]===id) {
+        points+=wolf?6:3
+        note(wolf?'悍跳夺徽':'警长带队','在竞选中当选警长')
+      }
       const transfer=line?.match(/^(\d+)\s*号交徽给(\d+)\s*号[。.]?$/)
-      if (transfer && +transfer[1]===id) {
-        const target=+transfer[2]
-        if (roles[target] && (roles[target]==='狼人')===wolf) {
-          points+=4
-          note('交徽同阵营','把警徽交给了同阵营的'+target+'号')
-        }
+      if (transfer && +transfer[1]===id && roles[transfer[2]]) {
+        const target=+transfer[2],same=(roles[target]==='狼人')===wolf
+        points+=same?(role==='预言家'?5:4):-2
+        note(same?'交徽同阵营':'交徽敌方','把警徽交给了'+target+'号'+roles[target])
       }
     }
+    if (wolf && speaker===id && /对质/.test(title) && exiles.get(day)!==id) escaped++
+    if (wolf && b?.kind==='vote' && day<exit) hidden++
     if (b?.kind!=='vote' && b?.kind!=='revote') continue
     const v=b.votes.find(v=>v.id===id)
     if (!v) continue
@@ -115,30 +118,34 @@ function votePoints(id,role,{roles,history=[]},note) {
     if (!roles[target]) continue
     if ((roles[target]==='狼人')===wolf) {
       misses++
-      points-=wolf?1:GODS.includes(roles[target])?3:2
+      if (!wolf) points-=GODS.includes(roles[target])?3:2
       continue
     }
     hits++
-    points+=wolf?2:5
+    points+=wolf?3:5
     if (!wolf && b.kind==='revote' && b.changes?.some(c=>c.id===id)) {
       points+=3
       highlight=true
       note('复票改投','复票改投了'+target+'号狼人')
     }
-    if (pivotalVote(b)===v) {
+    if (!wolf && pivotalVote(b)===v) {
       points+=4
       highlight=true
       note('关键半票','多出的半票让'+target+'号'+roles[target]+'领先')
     }
-    if (wolf && b.leaders?.length===1 && b.leaders[0]===target &&
-        history.some(h=>h.day===day && /放逐/.test(h.title) && h.gone?.includes(target))) {
-      points+=4
+    if (wolf && exiles.get(day)===target) {
+      const god=GODS.includes(roles[target])
+      points+=god?6:4
       highlight=true
-      note('放逐好人','投给了随后被放逐的'+target+'号'+roles[target])
+      note(god?'抗推神职':'放逐好人','投给了随后被放逐的'+target+'号'+roles[target])
     }
   }
-  const steady=role==='平民' && hits>=2 && !misses && !passes
-  if (steady) points+=3
+  if (escaped) note('对质脱身','参与对质后有'+escaped+'轮未被放逐')
+  if (hidden) note('潜伏隐匿','在'+hidden+'轮放逐结束后仍在场')
+  points+=Math.min(6,escaped*3)+Math.min(6,hidden*2)
+  const accurate=role==='平民' && hits>0 && !misses && !passes
+  const steady=accurate && hits>=2
+  if (accurate) points+=steady?5:2
   if (hits && (!highlight || hits>1)) {
     const count=misses || passes?hits+misses+passes+'次投票中有'+hits+'次':hits>1?hits+'次都':''
     note(wolf?'投向好人':steady?'连续投狼':'投中狼人','放逐时'+count+'投给了'+(wolf?'好人':'狼人'))
@@ -154,14 +161,18 @@ export function rateMatch(view) {
   if (!view?.result || !view.roles || !view.config?.seats?.length) return null
   const {result,roles,alive=[],history=[],badge}=view
   const nights=nightRecords(view),draw=result==='和局',seats={}
+  const exiles=new Map()
+  for (const h of history) {
+    if (h.gone?.length && !h.shot && /放逐/.test(h.title)) exiles.set(h.day,h.gone[0])
+  }
   for (const {id,model} of view.config.seats) {
     const role=roles[id],camp=role==='狼人'?'狼人':'好人'
     const won=result===camp+'胜',live=alive.includes(id)
     const facts=new Map()
     const note=(tag,text)=>{ if (facts.size<2 && !facts.has(tag)) facts.set(tag,text) }
-    let points=60+(won?9:draw?4:0)+(live?4:0)
+    let points=62+(won?7:draw?3:0)+(live?2:0)
     points+=skillPoints(id,role,view,nights,note)
-    points+=votePoints(id,role,view,note)
+    points+=votePoints(id,role,view,nights,exiles,note)
     const turns=history.filter(h=>h.speaker===id).map(h=>stripVoiceTags(h.line || '').replace(/[\p{P}\s]/gu,'')).filter(Boolean)
     const speeches=turns.filter(line=>!/^过+$/.test(line)).length
     if (speeches) {
@@ -174,8 +185,7 @@ export function rateMatch(view) {
     if (live && badge===id) note('持徽到终局','终局时仍持有警徽')
     else if (view.alive) note(live?'终局存活':'已出局',live?'存活到终局':'终局前已出局')
     if (!facts.size) note(draw?'和局':won?'阵营获胜':'阵营落败','本局'+result)
-    // 多轮高光仍能拉开分差，90 分以上每多 3 分折算为 1 分。
-    const score=Math.max(50,Math.min(99,points<=90?points:90+Math.round((points-90)/3)))
+    const score=Math.max(50,Math.min(99,points<=88?points:88+Math.round((points-88)/2.5)))
     seats[id]={id,model,role,camp,won,score,grade:grade(score),title:'',
       tags:[...facts.keys()],comment:[...facts.values()].join('，')+'。'}
   }
@@ -185,5 +195,5 @@ export function rateMatch(view) {
   const svp=draw?0:ranking.find(id=>!seats[id].won) || 0
   seats[mvp].title='MVP'
   if (svp) seats[svp].title='SVP'
-  return {mvp,svp,ranking,seats}
+  return {version:RATING_VERSION,mvp,svp,ranking,seats}
 }

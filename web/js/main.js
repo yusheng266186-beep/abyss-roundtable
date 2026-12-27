@@ -1122,7 +1122,7 @@ sheet.onclick=e=>{
     }
     if (b.dataset.copy || b.dataset.open) return share(b.dataset.copy || b.dataset.open,!!b.dataset.open)
     if (b.dataset.series) return openSeries(b)
-    if (b.dataset.section) return $('#'+b.dataset.section).scrollIntoView({behavior:'smooth',block:'start'})
+    if (b.dataset.section) return scrollSeries(b.dataset.section)
     if (b.dataset.watch) return playRecording(b.dataset.game,b.dataset.watch)
     if (b.dataset.remove) return removeRecording(b)
     if (b.dataset.backfill) return backfillRecording(b)
@@ -1640,6 +1640,14 @@ async function archives() {
     if (version===archiveVersion && panel==='live') $('#archive').textContent='录像读取失败，请刷新重试'
   }
 }
+async function scrollSeries(id) {
+  // 折叠动画会改变后续章节的位置，等布局稳定再计算滚动距离。
+  const section=$('#'+id)
+  const motions=$('.scoring-rules').getAnimations({subtree:true})
+  if (motions.length) await Promise.allSettled(motions.map(m=>m.finished))
+  if (section.isConnected) section.scrollIntoView({behavior:'smooth',block:'start'})
+}
+
 async function openSeries(button) {
   const version=archiveVersion
   button.disabled=true

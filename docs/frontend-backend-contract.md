@@ -96,8 +96,8 @@ data: {"speed":1,"paused":false}
     "pair":{"type":"array","minItems":2,"maxItems":2,"uniqueItems":true,"items":{"$ref":"#/$defs/id"}},
     "strings":{"type":"array","items":{"type":"string"}},
     "ratings":{
-      "type":"object","additionalProperties":false,"required":["mvp","svp","ranking","seats"],
-      "properties":{"mvp":{"$ref":"#/$defs/id"},"svp":{"$ref":"#/$defs/id0"},
+      "type":"object","additionalProperties":false,"required":["version","mvp","svp","ranking","seats"],
+      "properties":{"version":{"const":2},"mvp":{"$ref":"#/$defs/id"},"svp":{"$ref":"#/$defs/id0"},
         "ranking":{"$ref":"#/$defs/ids","minItems":5,"maxItems":12},
         "seats":{"type":"object","propertyNames":{"pattern":"^([1-9]|1[0-2])$"},
           "additionalProperties":{"$ref":"#/$defs/rating"}}}
@@ -236,12 +236,22 @@ data: {"speed":1,"paused":false}
 | `source`、`target` | 交徽时为失主和新持徽席，撕毁时目标 0。加冕仅发目标，无人当选为 0。 |
 | `result`、`roles` | 仅终局。结果取好人胜、狼人胜、和局之一，身份表包含全部座号，JSON 对象键为十进制座号字符串。 |
 | `recap`、`finale` | 仅终局。前者为按发生次序排列的中文字符串数组，记录逐夜行动、实际死因、复票、放逐、枪决和空轮判和等，禁止夹带私记。后者含翻牌顺序 `order` 和开局目标 `goal`。顺序必须恰好覆盖全部座号。 |
-| `finale.ratings` | 新局首个终局帧即附全员评分，与赛后心得开关无关。含荣誉席号 `mvp`、`svp`、全席名次 `ranking` 和以座号为键的 `seats`。非终局不发送。 |
+| `finale.ratings` | 新局首个终局帧即附全员评分，`finale.ratings.version = 2`，与赛后心得开关无关。含荣誉席号 `mvp`、`svp`、全席名次 `ranking` 和以座号为键的 `seats`。非终局不发送。 |
 | `postgame` | 可选，仅终局。按座号列出成功复盘的模型身份、原话、1 至 3 条公开心得与可选原声和分句。每条心得不超过 60 字。 |
 
 **评分和荣誉。** [共享评分模块](../web/js/scoring.js) 按本局实际席位记录 `id/model/role/camp/won`，包括真人与已离场同伴。每席另有整数分数 `score`、评级 `grade`、荣誉 `title`、一至两个事实标签 `tags` 和一句短评 `comment`。分数限于 50～99，90、82、74、65 分起依次为 S、A+、A、B，低于 65 为 C。全席按分数降序排列，同分依次优先胜方、存活者、小座号。胜方和败方各自排名最高的席位分别获 MVP 和 SVP。和局全员 `won=false`，全场第一为 MVP。和局或无败方时 `svp=0`，无荣誉席的 `title` 为空字符串。
 
-评分依据阵营胜负、终局存活、公开发言、放逐初票与复票、警徽公告、枪决和逐夜结算。仅说「过」不计有效发言，竞选票不算放逐票。狼人只分享仍在场时的狼队战果。救人、守护须核对当夜刀口和实际生还，毒杀须核对死因。复盘馆与档案优先读取原评分，旧录像缺少评分时在浏览器即时补算，缺少 `finale.nights` 时和逐夜图表共用 `recap` 解析。整个过程不调用模型，不读取私记，不改写录像。
+复盘馆、档案和系列赛仅复用 `version === 2` 的终局评分。版本缺失、类型或数值不符时，统一用 `rateMatch(view)` 重算全席评分和荣誉。缺少 `finale.nights` 时和逐夜图表共用 `recap` 解析。整个过程只使用终局客观记录，不调用模型，不读取私记，不改写录像。
+
+| 单局 v2 项目 | 计分依据 |
+| --- | --- |
+| 起分与发言 | 基础 62，胜 +7、和 +3，存活 +2。至少有一次有效公开发言时加 `min(5, 2 + 非过发言次数)`，平民另加 1。全「过」扣 6，无发言机会不扣。 |
+| 女巫、守卫 | 解药首夜 +6，次夜起 +10。守卫挡刀 +12。两者均须刀口为好人、当夜生还且无同守同救。按毒死记录，毒狼 +12、误毒好人 −10。 |
+| 预言家、猎人 | 查出已出局狼人 +10、仍在场狼人 +7、好人 +3，同一目标只计一次。猎人带狼 +13、误射 −10。 |
+| 警徽 | 以裁判公告为准。当选警长的预言家 +3、狼人 +6。交徽给同阵营时预言家 +5、其他身份 +4，交给敌方 −2。 |
+| 好人投票 | 放逐初票与复票投狼 +5、误投神 −3、误投民 −2，复票改投狼 +3，投狼的关键半票 +4。平民无误投、无弃票时，一次命中另加 2，两次及以上另加 5。竞选票不计。 |
+| 狼人个人表现 | 夜刀不分摊。参加焦点对质且当轮未被放逐每次 +3，上限 6。有放逐初票且该日结束仍在场每轮 +2，上限 6。放逐投好人每票 +3，投中当轮被放逐的神职再加 6、平民再加 4。参与非全弃的放逐投票且未被投每次 +2，上限 4。 |
+| 高分折算 | 累计分 `points` 超过 88 时折为 `88 + Math.round((points - 88) / 2.5)`，再将最终得分限制到 50～99。 |
 
 **赛后更新。** 原终局先行发布。播放器继续订阅，收到同局更高序号的终局时仅更新复盘区，保留翻牌和当前阅读位置。此时普通观众和导演均可听取 `/voice/<局号>/p-<座号>.wav`。先完成录音并加入公开白名单再推送。真人席不参加，个别失败的模型可缺席。补跑只更新已有终局，不重算旧局胜负。
 
@@ -516,14 +526,20 @@ data: {"speed":1,"paused":false}
 
 - `id` 与文件名一致，合集和录像编号只允许 1～100 位英文字母、数字、下划线和连字符。`title` 非空，`createdAt` 为带时区的日期时间。`gameIds` 至少一项，按赛程排列，局号不得重复。`subtitle`、`summary` 和 `highlights` 可省略。清单仅保存引用和文字，移机时需一并迁移对应的单局录像目录。
 - 只纳入 `status=ended` 且局号匹配的终局。逐局调用 `loadReplay(gameId, 'director')` 还原完整 `history`，再取 `frames.at(-1)`。增量日志末行可能只包含空历史。缺局时整套合集从摘要列表撤下，剩余录像恢复单独展示。多个合集可引用同一局，录像馆折叠区按局号去重。
-- 摘要含 `id/title/subtitle/createdAt/gameIds/gameCount/goodWins/wolfWins/draws/totalAudio`、`champion {model,avgScore,grade}` 和 `mvpLeader {model,mvp}`。并列 MVP 次数最多时，封面摘要取综合排名靠前者，详情保留并列名单。
-- 详情的 `meta` 含清单中除 `gameIds` 外的字段。其余数据由[共享聚合函数](../web/js/series.js) 计算，优先使用 `finale.ratings`，旧录像通过 `rateMatch` 补算。比例均以 0～1 返回，分母为零时返回 `null`，画面显示「—」。均分与平均轮数保留一位小数。
+- 摘要含 `id/title/subtitle/createdAt/gameIds/gameCount/goodWins/wolfWins/draws/totalAudio`、`champion {model,powerScore,rawAvgScore,avgScore,grade}` 和 `mvpLeader {model,mvp}`。并列 MVP 次数最多时，封面摘要取综合排名靠前者，详情保留并列名单。
+- 详情的 `meta` 含清单中除 `gameIds` 外的字段。其余数据由[共享聚合函数](../web/js/series.js) 计算，仅复用 v2 评分，其他录像通过 `rateMatch` 补算。比例均以 0～1 返回，分母为零时返回 `null`，画面显示「—」。均分与平均轮数保留一位小数。
+
+**综合实力分。** 全局好人、狼人均分按本合集各阵营的全部有效席次分别计算。每个模型的 `goodAvg`、`wolfAvg` 为该模型分阵营的实际均分，零场为 `null`。`rawAvgScore` 为该模型全部实际出场的原始均分。
+
+1. 各阵营加入一局该阵营的全局均分，得到 `goodSmooth = (goodSum + globalGoodAvg) / (goodGames + 1)` 和 `wolfSmooth = (wolfSum + globalWolfAvg) / (wolfGames + 1)`。
+2. `wolfRatio` 是各局 `config.wolves / config.n` 的算术平均。按 `goodSmooth × (1 − wolfRatio) + wolfSmooth × wolfRatio` 得加权分 `balancedScore`，九人三狼局的好人、狼人权重分别为 2/3、1/3。
+3. 荣誉分 `honorBonus = (8 × mvp + 3 × svp) / games`，分母为该模型的出场数。综合实力分 `powerScore` 为未舍入的加权分与荣誉分之和，最终保留一位小数。`balancedScore` 和各项均分也各自保留一位小数。榜单和封面中的兼容字段 `avgScore` 均等于 `powerScore`。
 
 | 详情字段 | 统计口径 |
 | --- | --- |
 | `overview` | `games/goodWins/wolfWins/draws/avgDays` 来自判决和终局轮次。`totalAudio` 合计各局已发布的 `audioCount`，包含赛后原声。`totalPostgame` 为已发布复盘席次。起止时间齐全时，`totalDurationMin` 为各局 `endedAt - createdAt` 的分钟数之和，不含局间空档。 |
 | `overview.skills` | `saveUses` 为用解药次数，`witchSaves` 为有效救下好人的次数，其中 `firstNightSaves` 仅计首夜。`witchPoisonWolf/witchPoisonGood` 按毒死身份计数，`hunterShotWolf/hunterShotGood` 按枪决目标计数，`seerKills/seerGood` 按查杀与金水次数计数。`focusPairs` 按出现互邀对质的轮次计场，双方发言只计一次。 |
 | `overview.evolution` | `first` 取前 `Math.floor(games/2)` 局，`second` 取剩余局。两段和全程均有局数、胜和负、平均轮数、毒中狼人次数 `poisonHits`、总毒杀次数 `poisonUses` 与命中率 `poisonRate`。对比描述实测变化，不能单独证明记忆的因果作用。 |
-| `leaderboard[]` | 按模型名跨座聚合。含 `rank/model/effort/games/wins/winRate`、`goodGames/goodWins/goodRate` 和 `wolfGames/wolfWins/wolfRate`。各胜率以对应出场数为分母，和局计出场。`scores` 按局次保存参赛分数，另有 `avgScore/grade/minScore/maxScore/mvp/svp/topTags/lesson`。评级复用第 2 节阈值。依次按均分、MVP 次数、胜率、最高分降序，再按模型名升序。标签按出现次数取前三，同频按首次出现顺序。档位读取当前模型路由，心得取该模型当前最新一条经验，清空经验后留空。 |
-| `records[]` | `{kind,title,value,holders}` 分别表示综合冠军 `champion`、最多 MVP `mvp`、全席单局最高分 `peak`、最多 SVP `svp`。零次荣誉省略。`holders` 含获奖 `model`，单局最高分另含 `matchNo/role`，同一模型多次追平也逐局保留。 |
+| `leaderboard[]` | 按模型名跨座聚合。含 `rank/model/effort/games/wins/winRate`、`goodGames/goodWins/goodRate` 和 `wolfGames/wolfWins/wolfRate`。各胜率以对应出场数为分母，和局计出场。`scores` 按局次保存参赛分数，另有 `powerScore/balancedScore/rawAvgScore/goodAvg/wolfAvg/honorBonus/avgScore/grade/minScore/maxScore/mvp/svp/topTags/lesson`。`grade` 用综合实力分套用第 2 节阈值。依次按 `powerScore`、MVP 次数、总胜率、最高分降序，再按模型名升序。标签按出现次数取前三，同频按首次出现顺序。档位读取当前模型路由，心得取该模型当前最新一条经验，清空经验后留空。 |
+| `records[]` | `{kind,title,value,holders}` 分别表示综合冠军 `champion`（取 `powerScore`）、最多 MVP `mvp`、全席单局最高分 `peak`、最多 SVP `svp`。零次荣誉省略。`holders` 含获奖 `model`，单局最高分另含 `matchNo/role`，同一模型多次追平也逐局保留。 |
 | `matches[]` | 按清单顺序返回 `matchNo/gameId/createdAt/result/days/audioCount/postgameCount/mvp/svp/mvpComment`。局次从 1 起，两项荣誉为 `{id,model,role,score,grade}`，无败方时 `svp=null`。 |

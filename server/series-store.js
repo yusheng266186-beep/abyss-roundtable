@@ -76,11 +76,11 @@ export function createSeriesStore(replayStore, { modelMemory, roster = {} } = {}
       if (!detail) continue
       const { meta, overview, matches, leaderboard, records } = detail
       const { games: gameCount, goodWins, wolfWins, draws, totalAudio } = overview
-      const { model, avgScore, grade } = leaderboard[0]
+      const { model, powerScore, rawAvgScore, avgScore, grade } = leaderboard[0]
       const leader = records.find(r => r.kind === 'mvp')
       list.push({ id, title: meta.title, subtitle: meta.subtitle, createdAt: meta.createdAt,
         gameIds: matches.map(m => m.gameId), gameCount, goodWins, wolfWins, draws, totalAudio,
-        champion: { model, avgScore, grade }, mvpLeader: { model: leader.holders[0].model, mvp: leader.value } })
+        champion: { model, powerScore, rawAvgScore, avgScore, grade }, mvpLeader: { model: leader.holders[0].model, mvp: leader.value } })
     }
     return list.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
   }

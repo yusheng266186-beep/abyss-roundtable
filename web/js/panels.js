@@ -330,7 +330,7 @@ export function seriesCards(seriesList) {
     <header>${icon('勋章')}${safe(s.title)}</header>
     <p>${safe(s.subtitle)}</p>
     <div>${results(s)}　<span>${s.gameCount} 局 · ${s.totalAudio} 段原声</span></div>
-    <footer><span>${icon('冠')}总冠军　<strong>${safe(s.champion.model)}</strong>　均分 ${s.champion.avgScore.toFixed(1)}</span>
+    <footer><span>${icon('冠')}总冠军　<strong>${safe(s.champion.model)}</strong>　综合 ${s.champion.powerScore.toFixed(1)}　<small>原始均分 ${s.champion.rawAvgScore.toFixed(1)}</small></span>
       <button data-series="${safe(s.id)}">查看${countText(s.gameCount)}局总览与排行榜 ${icon('next')}</button></footer>
     </article>`).join('')
 }
@@ -388,6 +388,24 @@ function seriesSchedule(matches) {
     </article>`).join('')}</section>`
 }
 
+function scoringRules() {
+  return `<details class="scoring-rules">
+    <summary>${icon('卷宗')}计分与排位规则 ${icon('fold')}</summary>
+    <div>
+      <section><h4>单局评分（v2）</h4>
+        <p>基础 62 分，胜 +7，和 +3，存活 +2。好人投狼每票 +5。<br>平民每票都投狼时，一票另加 2 分，两票及以上另加 5 分。</p>
+        <p>女巫首夜救好人 +6，次夜起 +10，毒狼 +12。猎人带狼 +13，守卫挡刀救好人 +12。<br>预言家查杀出局 +10，当选警长 +3，交徽给好人 +5。</p>
+        <p>狼人悍跳夺徽 +6，抗推神职额外 +6。夜刀击杀神职不平摊得分。<br>对质脱身每次 +3，潜伏至放逐结束每轮 +2，两项各限 6 分。</p>
+      </section>
+      <section><h4>多局综合榜</h4>
+        <p>为减少抽签影响，好人和狼人各补一局，分数取全场该阵营的均分。<br>按各局理论阵营占比的平均值加权，九人局为 2/3 好人 + 1/3 狼人。</p>
+        <p>综合实力分 = 加权分 + 荣誉分。荣誉分 = MVP 率 × 8 + SVP 率 × 3。<br>打满十局，一次 MVP 加 0.8 分，一次 SVP 加 0.3 分。</p>
+        <p>原始均分只计算实际出场的单局分数。<br>综合分相同，依次比较 MVP 次数、总胜率、单局最高分，最后按模型名升序。</p>
+      </section>
+    </div>
+  </details>`
+}
+
 export function seriesPanel(detail) {
   const {meta,overview,leaderboard,matches}=detail
   const nav=[['start','总览'],['ranking','排行榜'],['review','总结复盘'],['schedule','赛程回放']]
@@ -397,8 +415,11 @@ export function seriesPanel(detail) {
     <div id="scroll">${seriesOverview(overview)}
       <section><h3>${icon('冠')}荣耀三甲 <small>${leaderboard.slice(0,3).some(row=>row.lesson)?'最新跨局心得':''}</small></h3>
         ${seriesPodium(leaderboard)}</section>
-      <section id="series-ranking"><h3>${icon('星盘')}${countText(leaderboard.length)}席综合实力排行榜
-        <small>按均分排序　阵营胜率旁为胜局 / 出场局数</small></h3>${seriesLeaderboard(leaderboard)}</section>
+      <section id="series-ranking">
+        <div class="ranking-heading"><h3>${icon('星盘')}${countText(leaderboard.length)}席综合实力排行榜
+          <small>阵营胜率旁为<span class="camp-count">胜局 / 出场局数</span><span class="camp-avg">该阵营原始均分</span></small></h3>
+          ${scoringRules()}</div>
+        ${seriesLeaderboard(leaderboard)}</section>
       ${seriesReview(detail)}${seriesSchedule(matches)}
     </div>`
 }

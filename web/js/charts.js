@@ -2,7 +2,7 @@
 import {directStatements} from './cues.js'
 import {accordion,roundMenu} from './controls.js'
 import {validate,numbers} from './protocol.js'
-import {nightRecords,protectedGood,pivotalVote,rateMatch} from './scoring.js'
+import {nightRecords,protectedGood,pivotalVote,currentRatings} from './scoring.js'
 import {safe,glyph,icon,bottles} from './icons.js'
 
 export const face=(view,id)=>view.identities?.[id] || (view.result && view.roles?.[id])
@@ -194,7 +194,7 @@ function seal(view,id) {
   return `<span class="seal ${camp(role)}" title="${id} 号 · ${safe(role)}"><b class="coin">${id}</b>${icon(role)}</span>`
 }
 
-export const matchRatings=view=>revealed(view)?view.finale?.ratings || rateMatch(view):null
+export const matchRatings=view=>revealed(view)?currentRatings(view):null
 const awardAttr=r=>r.title?' data-award="'+safe(r.title.toLowerCase())+'"':''
 const scoreMark=r=>`<span class="rating-score">${safe(r.score)} · ${safe(r.grade)}</span>`
 const honorMark=r=>r.title?`<span class="honor-mark">${icon(r.title==='MVP'?'冠':'勋章')}${safe(r.title)}</span>`:''
@@ -395,22 +395,25 @@ const modelLabel=row=>`<strong>${safe(row.model)}</strong>${row.effort?` <small>
 
 export function seriesPodium(board) {
   return '<div class="series-podium">'+board.slice(0,3).map(row=>`<article data-rank="${row.rank}">
-    <header><span>${icon(row.rank===1?'冠':'勋章')}${['冠军','亚军','季军'][row.rank-1]}</span>${modelLabel(row)}</header>
-    <div><b>${row.avgScore.toFixed(1)}</b> ${safe(row.grade)} <span>胜率 ${percent(row.winRate)}</span>
-      <span>MVP ${row.mvp}　SVP ${row.svp}</span></div>
+    <header><span>${icon(row.rank===1?'冠':'勋章')}${['冠军','亚军','季军'][row.rank-1]}</span>${modelLabel(row)}
+      <small>MVP ${row.mvp}　SVP ${row.svp}</small></header>
+    <div>综合 <b>${row.powerScore.toFixed(1)}</b> ${safe(row.grade)} <small>原始均分 ${row.rawAvgScore.toFixed(1)}</small>
+      <span>胜率 ${percent(row.winRate)}</span></div>
     ${row.lesson?`<p>「${safe(row.lesson)}」</p>`:''}</article>`).join('')+'</div>'
 }
 
 export function seriesLeaderboard(board) {
-  const camp=(rate,wins,games)=>games?`${percent(rate)} <small>${wins}/${games}</small>`:'—'
+  const camp=(name,rate,wins,games,avg)=>games?
+    `<td title="${name}均分 ${avg.toFixed(1)}">${percent(rate)} <small class="camp-count">${wins}/${games}</small><small class="camp-avg">均 ${avg.toFixed(1)}</small></td>`:'<td>—</td>'
   return `<table class="series-board" aria-label="综合实力排行榜"><thead><tr>
-    <th>名次</th><th>模型与档位</th><th>均分与评级</th><th>总胜率</th><th>好人胜率</th><th>狼人胜率</th>
+    <th>名次</th><th>模型与档位</th><th>综合实力分</th><th>总胜率</th><th>好人胜率</th><th>狼人胜率</th>
     <th>MVP / SVP</th><th>最高 / 最低</th><th>高频标签</th></tr></thead>
     <tbody>${board.map(row=>`<tr data-rank="${row.rank}">
       <td>${row.rank}</td><th scope="row">${modelLabel(row)}</th>
-      <td><div class="series-score"><i style="--score:${row.avgScore}%"></i>${row.avgScore.toFixed(1)}<b>${safe(row.grade)}</b></div></td>
-      <td>${percent(row.winRate)}</td><td>${camp(row.goodRate,row.goodWins,row.goodGames)}</td>
-      <td>${camp(row.wolfRate,row.wolfWins,row.wolfGames)}</td>
+      <td><div class="series-score"><i style="--score:${row.powerScore}%"></i>${row.powerScore.toFixed(1)}<b>${safe(row.grade)}</b>
+        <small>原始 ${row.rawAvgScore.toFixed(1)}</small></div></td>
+      <td>${percent(row.winRate)}</td>${camp('好人',row.goodRate,row.goodWins,row.goodGames,row.goodAvg)}
+      ${camp('狼人',row.wolfRate,row.wolfWins,row.wolfGames,row.wolfAvg)}
       <td><span class="series-mvp">${row.mvp}</span> / <span class="series-svp">${row.svp}</span></td>
       <td>${row.maxScore} / ${row.minScore}</td>
       <td>${row.topTags.slice(0,2).map(tag=>`<span>${safe(tag)}</span>`).join('')}</td></tr>`).join('')}</tbody></table>`
