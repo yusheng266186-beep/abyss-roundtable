@@ -392,18 +392,19 @@ input[type=range]:focus-visible::-moz-range-thumb {box-shadow:0 0 0 .06rem rgba(
 /* 晶体中心与滑块的有效行程对齐，热区在手柄下方，相邻事件各占一幕。 */
 .marks {position:absolute;inset:auto calc(var(--thumb) / 2) 0;height:var(--events)}
 .marks button {position:absolute;display:grid;place-items:center;transform:translateX(-50%);padding:0;
-  width:min(34px,100% / var(--intervals));height:100%;--crystal:var(--gold)}
-.marks button:before {content:"";width:clamp(4px,61%,max(7px,.085rem));aspect-ratio:1;border-radius:18%;transform:rotate(45deg);
-  background:linear-gradient(135deg,#ffffffad,transparent 47%,#0002),var(--crystal);
-  box-shadow:0 0 max(4px,.075rem) color-mix(in srgb,var(--crystal) 58%,transparent);transition:scale .18s,filter .18s}
-.marks :is([data-event=入夜],[data-event=黎明]) {--crystal:#93deff}
-.marks :is([data-event=入夜],[data-event=黎明]):before {border-radius:50%}
-.marks :is([data-event=密谋],[data-event=落刀],[data-event=放逐],[data-event=开枪],[data-event=终局]) {--crystal:#ff5262}
-.marks :is([data-event=守护],[data-event=查验],[data-event=解药]) {--crystal:#58e8c4}
-.marks [data-event=毒药] {--crystal:#bd91ff}
-.marks [data-event=奶穿] {--crystal:#ff4bb0}
-.marks [data-event=揭票] {--crystal:#ffcd62}
-.marks button:is(:hover,:focus-visible):before {scale:1.4;filter:brightness(1.25)}
+  width:min(34px,100% / var(--intervals));height:100%;--crystal:#e2cb9d}
+.marks button:before {content:"";width:clamp(4px,48%,max(5.5px,.058rem));aspect-ratio:1;border-radius:.01rem;
+  transform:rotate(45deg);background:var(--crystal);opacity:.88;transition:scale .18s,box-shadow .18s,opacity .18s}
+.marks :is([data-event=入夜],[data-event=黎明]) {--crystal:#9ecce0}
+.marks [data-event=入夜]:before {border-radius:50%;background:transparent;border:1px solid var(--crystal)}
+.marks [data-event=黎明]:before {border-radius:50%}
+.marks :is([data-event=密谋],[data-event=落刀],[data-event=放逐],[data-event=开枪],[data-event=终局]) {--crystal:#d98773}
+.marks [data-event=开枪]:before {border-radius:50%}
+.marks :is([data-event=守护],[data-event=查验],[data-event=解药]) {--crystal:#87c2ba}
+.marks [data-event=毒药] {--crystal:#b69ec7}
+.marks [data-event=奶穿] {--crystal:#c98a9b}
+.marks [data-event=揭票] {--crystal:#e2cb9d}
+.marks button:is(:hover,:focus-visible):before {scale:1.35;opacity:1;box-shadow:0 0 .08rem color-mix(in srgb,var(--crystal) 58%,transparent)}
 #dock {position:absolute;bottom:.79rem;left:.54rem;right:.54rem;z-index:3;padding:.03rem .18rem;color:var(--paper);
   background:rgba(4,20,30,.62);-webkit-backdrop-filter:blur(.16rem);backdrop-filter:blur(.16rem);
   border:1px solid var(--line);border-radius:.17rem;animation:float-in .36s both}
