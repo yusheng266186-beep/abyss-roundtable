@@ -270,11 +270,11 @@ export function project(frame,god=false,privateSeat=false) {
     const clean=stripVoiceTags(h.line)
     return clean===h.line?h:{...h,line:clean}
   })
-  if (Array.isArray(pub.postgame)) pub.postgame=pub.postgame.map(item=>({
-    ...item,
-    speech:stripVoiceTags(item.speech),
-    lessons:Array.isArray(item.lessons)?item.lessons.map(stripVoiceTags):item.lessons
-  }))
+  if (Array.isArray(pub.postgame)) pub.postgame=pub.postgame.map(({reflection,...item})=>{
+    const clean=typeof reflection==='string' && stripVoiceTags(reflection).trim()
+    return {...item,speech:stripVoiceTags(item.speech),...(clean && {reflection:clean}),
+      lessons:Array.isArray(item.lessons)?item.lessons.map(stripVoiceTags):item.lessons}
+  })
   const cleanThoughts=list=>Array.isArray(list)?list.map(t=>typeof t?.quote==='string'
     ? {...t,quote:stripVoiceTags(t.quote)} : t):list
   if (seat) {

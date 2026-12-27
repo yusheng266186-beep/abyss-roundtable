@@ -1,30 +1,45 @@
 import { stripVoiceTags } from '../web/js/protocol.js'
+import { currentRatings } from '../web/js/scoring.js'
 import { invoke as invokeCLI, runBatch } from './cli/router.js'
 import { parsePayload } from './json.js'
-import { createModelMemory } from './model-memory.js'
+import { cleanRound, createModelMemory } from './model-memory.js'
 import { emotions, postgamePrompts } from './prompts.js'
 import { createReplayStore, recordAudio } from './recorder.js'
 import { createTTSClient } from './tts-client.js'
 
+const reviewLine = value => typeof value === 'string' ? value.replace(/(?!\n)[\p{Cc}\p{Cf}]/gu, '').trim() : ''
+
 // 略超长时保留完整句段，找不到断句位置就请该席重新作答。
 function lessonText(line) {
-  if (typeof line !== 'string') return
-  const chars = [...stripVoiceTags(line).trim()]
+  const chars = [...stripVoiceTags(reviewLine(line))]
   if (chars.length <= 60) return chars.join('')
   if (chars.length > 80) return
   const end = chars.slice(0, 60).findLastIndex(c => /[。！？；，,;\n]/.test(c))
   if (end > 0) return chars.slice(0, end + 1).join('').trim().replace(/[，,；;]$/, '。')
 }
 
+function reviewText(text) {
+  const chars = [...text]
+  if (chars.length <= 360) return text
+  const start = chars.slice(0, 360)
+  const end = start.findLastIndex(c => /[。！？!?；;\n]/.test(c))
+  return start.slice(0, end >= 180 ? end + 1 : 360).join('').trim()
+}
+
 function readReview(raw) {
   const data = parsePayload(raw)
-  if (!data || Object.keys(data).length !== 3 || typeof data.speech !== 'string' || !data.speech.trim() ||
-      !emotions.includes(data.voice_emotion) || !Array.isArray(data.lessons) ||
-      data.lessons.length < 1 || data.lessons.length > 3 || !stripVoiceTags(data.speech)) return
+  if (!data || Object.keys(data).length !== 4 || !emotions.includes(data.voice_emotion) ||
+      !Array.isArray(data.lessons) || data.lessons.length < 1 || data.lessons.length > 3) return
+  const rawSpeech = reviewLine(data.speech)
+  const cleanSpeech = stripVoiceTags(rawSpeech)
+  const speech = reviewText(cleanSpeech)
+  const reflection = reviewText(stripVoiceTags(reviewLine(data.reflection)))
+  if (!speech || !reflection) return
   const lessons = data.lessons.map(lessonText)
   if (lessons.some(line => !line)) return
-  return { speech: data.speech.trim(), lessons: [...new Set(lessons)],
-    emotion: data.voice_emotion }
+  // 仅未裁剪的原声稿保留语气标签，反思不参与播报。
+  const text = speech === cleanSpeech ? rawSpeech : speech
+  return { speech, reflection, lessons: [...new Set(lessons)], text, emotion: data.voice_emotion }
 }
 
 const aiSeats = frame => frame.config.seats.filter(seat => seat.id !== frame.human)
@@ -32,7 +47,7 @@ const aiSeats = frame => frame.config.seats.filter(seat => seat.id !== frame.hum
 async function requestReview(id, request, invoke, signal) {
   for (let attempt = 0; attempt < 3; attempt++) {
     signal?.throwIfAborted()
-    const reminder = attempt ? '\n上次未收到有效复盘，请重新提交完整的三个字段，每条经验控制在60字以内。' : ''
+    const reminder = attempt ? '\n上次未收到有效复盘，请重新提交 speech、reflection、lessons、voice_emotion 四个字段，每条经验控制在60字以内。' : ''
     try {
       const reply = await invoke(id, { ...request, systemPrompt: request.systemPrompt + reminder, signal })
       signal?.throwIfAborted()
@@ -55,11 +70,11 @@ export async function collectPostgame(frame, decisions, options, seats = aiSeats
     const request = { ...postgamePrompts(frame, id, own), seatRoute: model }
     const review = await requestReview(id, request, invoke, signal)
     if (!review) return
-    const { speech, lessons, emotion } = review
-    const entry = { id, model, role: frame.roles[id], speech: stripVoiceTags(speech), lessons }
+    const { speech, reflection, lessons, text, emotion } = review
+    const entry = { id, model, role: frame.roles[id], speech, reflection, lessons }
     if (voice) {
       recording = recording.then(() => {
-        if (!signal?.aborted) return recordAudio(entry, { text: speech, voice: timbre, emotion }, frame.game, 'p-' + id + '.wav', options)
+        if (!signal?.aborted) return recordAudio(entry, { text, voice: timbre, emotion }, frame.game, 'p-' + id + '.wav', options)
       })
     }
     return entry
@@ -71,10 +86,18 @@ export async function collectPostgame(frame, decisions, options, seats = aiSeats
   return results.filter(Boolean).sort((a, b) => a.id - b.id)
 }
 
-export function rememberPostgame(memory, frame, entries, date) {
+export function rememberPostgame(memory, frame, entries, date = new Date().toISOString()) {
   if (!memory || !entries.length) return
-  memory.recordGame(entries.map(({ model, role, lessons }) =>
-    ({ model, role, lessons, game: frame.game, result: frame.result, date })))
+  const { game, config: { n, wolves, gods, villagers }, day: days, result, roles, recap } = frame
+  const board = n + '席 · ' + wolves + '狼' + gods.length + '神' + villagers + '民'
+  const { seats } = currentRatings(frame)
+  const table = entries.map(({ id, model, speech, reflection, lessons }) =>
+    ({ ...seats[id], model, role: roles[id], speech, reflection, lessons }))
+  memory.recordGame(table.map(self => {
+    const round = cleanRound({ game, date, board, days, result, recap, self,
+      tableSummary: table.filter(item => item !== self) })
+    return { model: self.model, game, role: self.role, result, date, lessons: round.self.lessons, round }
+  }))
 }
 
 // 早期录像没有独立的决定文件，只恢复两轨留下的事实，不推测未公开的暗邀等选择。
@@ -133,7 +156,7 @@ export async function runPostgameForReplay(gameId, options = {}) {
     const postgame = [...existing, ...added].sort((a, b) => a.id - b.id)
     await store.savePostgame(gameId, { public: frames, director }, postgame)
     if (meta.memory !== false && options.memory !== false && options.useMemory !== false) {
-      try { rememberPostgame(options.modelMemory || createModelMemory(options), frame, added, meta.endedAt) }
+      try { rememberPostgame(options.modelMemory || createModelMemory(options), frame, postgame, meta.endedAt) }
       catch {
         const warn = options.onMemoryError || console.warn
         warn('赛后复盘已归档，但经验库写入失败')

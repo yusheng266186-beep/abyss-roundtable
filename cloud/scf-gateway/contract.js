@@ -57,7 +57,7 @@ export function publicFrame(frame) {
     delete fields.cues
   }
   if (fields.postgame) fields.postgame = fields.postgame.map(item => {
-    const entry = pick(item, ['id','model','role','speech','lessons'])
+    const entry = pick(item, ['id','model','role','speech','reflection','lessons'])
     if (item.audio === '/voice/' + frame.game + '/p-' + item.id + '.wav' && audioKey(frame.game, item.audio)) {
       Object.assign(entry, pick(item, ['audio','cues']))
     }

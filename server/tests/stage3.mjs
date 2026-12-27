@@ -518,7 +518,7 @@ test('仅九席组局可切换 GPT 专场，排座洗牌后仍能识别阵容', 
 test('复盘专区仅终局可见，双轨按座号展示，赛后原声无导演令牌且可断网回听', async t => {
   const { app, api, request } = await theatre(t, { invoke: async(id,prompt)=>{
     if (!prompt.jsonSchema.properties.lessons) return invoke(id,prompt)
-    return {data:{speech:'下次投票前我会听完解释。<原声>',lessons:['先听解释','对照发言'],voice_emotion:'中性'}}
+    return {data:{speech:'下次投票前我会听完解释。<原声>',reflection:'这局我急着表态漏听了关键辩解，下局先观察全场反应再动手。',lessons:['先听解释','对照发言'],voice_emotion:'中性'}}
   }})
   const {game,links}=(await api('games',{config,blindStart:true,pace:'auto'})).json
   const screen=await request(links.public)
@@ -565,7 +565,7 @@ test('复盘专区仅终局可见，双轨按座号展示，赛后原声无导�
 
 test('导演经验库与一次性补跑受本机授权、同源和受限链接隔离，允许单个或全部清空', async t => {
   const { app, api, request }=await theatre(t,{invoke:async (id,prompt)=>prompt.jsonSchema.properties.lessons?
-    {data:{speech:'我会把理由说得更清楚。',lessons:['先找证据再说话'],voice_emotion:'中性'}}:invoke(id,prompt)})
+    {data:{speech:'我会把理由说得更清楚。',reflection:'本局论证不够锋利没能带起节奏，下局要把矛盾点讲透。',lessons:['先找证据再说话'],voice_emotion:'中性'}}:invoke(id,prompt)})
   assert.match(setupPanel(config,0,'god',{voice:true}),/aria-checked="true" data-key="memory"/)
   assert.match(setupPanel(config,0,'god',{memory:false}),/aria-checked="false" data-key="memory"/)
   assert.match(livePanel(),/模型跨局经验库/)
@@ -602,7 +602,7 @@ test('导演经验库与一次性补跑受本机授权、同源和受限链接�
 
 test('回放双排时间条按过滤后的首幕跳轮，跳过等待并直达附有复盘的终局',async t=>{
   const {app,api}=await theatre(t,{invoke:async(id,prompt)=>prompt.jsonSchema.properties.lessons?
-    {data:{speech:'应当多听不同的意见。',lessons:['发言时说清理由'],voice_emotion:'中性'}}:invoke(id,prompt)})
+    {data:{speech:'应当多听不同的意见。',reflection:'盲目跟票容易落入圈套，下局会提前比对票型再决定立场。',lessons:['发言时说清理由'],voice_emotion:'中性'}}:invoke(id,prompt)})
   const {game}=(await api('games',{config,blindStart:true,pace:'auto',voice:false})).json
   await app.getActive().done
   const replay=new ReplayDirector(await app.store.loadReplay(game,'director'))

@@ -235,18 +235,21 @@ export function setupPanel(d,assigned,perspective='god',online) {
         '<small>请用启动器提供的一次性导演入口开局</small><button data-do="reconnect">重新连接</button>'}</div>`
 }
 
+const reflectionText=text=>text?`<p class="review-reflection"><b>深度反思</b>${safe(text)}</p>`:''
+
 export function reviewSection(f) {
   if (f.phase!=='end' || !f.postgame?.length) return ''
   const entries=f.postgame.toSorted((a,b)=>a.id-b.id)
-  const play=(id,label)=>`<button data-review="${id}" aria-pressed="false">${icon('auto')}${label}</button>`
+  const play=(id,label)=>`<button data-review="${safe(id)}" aria-pressed="false">${icon('auto')}${label}</button>`
   return `<h3>${icon('voice')}全员赛后复盘与心得
     ${entries.some(item=>item.audio)?play('all','按顺序连续播报全员赛后复盘'):''}</h3>
-    <div class="review-grid">${entries.map(({id,model,role,speech,lessons,audio})=>
-      `<article data-review-seat="${id}">
-        <header class="row"><b class="coin">${id}</b><strong>${safe(model)}</strong>
+    <div class="review-grid">${entries.map(({id,model,role,speech,reflection,lessons,audio})=>
+      `<article data-review-seat="${safe(id)}">
+        <header class="row"><b class="coin">${safe(id)}</b><strong>${safe(model)}</strong>
           <span class="chips">${chip(role,role)}</span>
           ${audio?play(id,'播放原声'):'<small>仅文字</small>'}</header>
         <p>${safe(speech)}</p>
+        ${reflectionText(reflection)}
         <div class="chips"><small>下局经验</small>${lessons.map(line=>`<span>${safe(line)}</span>`).join('')}</div>
       </article>`).join('')}</div>`
 }
@@ -335,16 +338,43 @@ export function sessionPanel(state,watching,origin) {
     </div>${sharePanel(state,origin)}`
 }
 
+function memoryReview({speech,reflection,lessons}) {
+  return (speech?`<p><b>赛后发言</b>${safe(speech)}</p>`:'')+reflectionText(reflection)+
+    (lessons?.length?`<p><b>心得</b>${lessons.map(safe).join('　')}</p>`:'')
+}
+
+function memoryRound(round,index,group) {
+  const {date,board,days,result,self,recap=[],tableSummary=[]}=round
+  const score=seat=>[Number.isFinite(seat.score)?seat.score+' 分':'',seat.grade,seat.title]
+    .filter(Boolean).map(safe).join(' · ')
+  const label=index?(index+1)+' 局前':'上局'
+  const table=tableSummary.map(item=>{
+    const outcome=result==='和局'?'和':item.won?'胜':'负'
+    return accordion(`<strong>${safe(item.model)}</strong> ${safe(item.role)} · ${outcome} · ${score(item)}`,
+      memoryReview(item),'memory-seat')
+  }).join('')
+  return `<details class="memory-round" name="rounds-${group}">
+    <summary><span>${label} · ${safe(self.role)} · ${safe(result)}　${score(self)}
+      <small>${safe(date?.slice(0,10) || '')}　${safe(board)} · ${safe(days)} 天</small></span>${icon('fold')}</summary>
+    <div class="fold-body">
+      ${self.comment?`<p><b>本席评分</b>${score(self)}　${safe(self.comment)}</p>`:''}
+      ${memoryReview(self)}
+      ${recap.length?accordion('逐轮战报',recap.map(line=>`<p>${safe(line)}</p>`).join(''),'memory-recap'):''}
+      ${table?`<h4>全场赛后发言 · 其他 ${tableSummary.length} 席</h4>${table}`:''}
+    </div></details>`
+}
+
 export function memoryPanel(data) {
   const entries=Object.entries(data)
   if (!entries.length) return empty('尚无跨局经验')
-  return `<div class="row"><small>仅本模型开局时可用 · 最近 12 条</small>
+  return `<div class="row"><small>开局按模型读取 · 最近 3 局与 12 条心得</small>
     <button class="danger" data-clear="">清空全部经验</button></div>`+
-    entries.map(([model,{games,lessons,lastSummary}])=>`<article>
-      <header class="row"><strong>${safe(model)}</strong><small>累计 ${games} 局</small>
+    entries.map(([model,{games,lessons=[],lastSummary,rounds=[]}],group)=>`<article>
+      <header class="row"><strong>${safe(model)}</strong><small>累计 ${safe(games)} 局</small>
         <button class="danger" data-clear="${safe(model)}">清空</button></header>
-      ${lastSummary?`<small>上局 · ${safe(lastSummary.role)} · ${safe(lastSummary.result)} · ${safe(lastSummary.date.slice(0,10))}</small>`:''}
-      <ol>${lessons.toReversed().map(line=>`<li>${safe(line)}</li>`).join('')}</ol>
+      ${rounds.length?rounds.slice(-3).reverse().map((round,i)=>memoryRound(round,i,group)).join(''):
+        lastSummary?`<small>上局 · ${safe(lastSummary.role)} · ${safe(lastSummary.result)} · ${safe(lastSummary.date?.slice(0,10) || '')}</small>`:''}
+      ${lessons.length?accordion('通用心得 · '+lessons.length,`<ol>${lessons.toReversed().map(line=>`<li>${safe(line)}</li>`).join('')}</ol>`,'memory-lessons',!rounds.length):''}
     </article>`).join('')
 }
 

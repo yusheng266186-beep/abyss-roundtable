@@ -1,4 +1,4 @@
-import {ACTIONS} from './protocol.js'
+import {ACTIONS,stripVoiceTags} from './protocol.js'
 import {grade,nightRecords,protectedGood,currentRatings} from './scoring.js'
 
 const round=value=>Math.round(value*10)/10
@@ -82,7 +82,8 @@ function rankModels(performances,wolfRatio,memory,efforts) {
       goodGames,goodWins,goodRate:rate(goodWins,goodGames),wolfGames,wolfWins,wolfRate:rate(wolfWins,wolfGames),
       powerScore,avgScore:powerScore,balancedScore:round(balanced),rawAvgScore:round((goodSum+wolfSum)/games),
       goodAvg,wolfAvg,honorBonus,grade:grade(powerScore),mvp,svp,
-      maxScore:Math.max(...scores),minScore:Math.min(...scores),scores,topTags,lesson:memory[model]?.lessons?.at(-1) || ''}
+      maxScore:Math.max(...scores),minScore:Math.min(...scores),scores,topTags,
+      lesson:memory[model]?.lessons?.at(-1) || seats.findLast(s=>s.lesson)?.lesson || ''}
   })
   return rows.sort((a,b)=>b.powerScore-a.powerScore || b.mvp-a.mvp || b.winRate-a.winRate ||
     b.maxScore-a.maxScore || a.model.localeCompare(b.model,'en')).map((row,i)=>({rank:i+1,...row}))
@@ -116,7 +117,8 @@ export function summarizeSeries(meta,records,{memory={},efforts={}}={}) {
     const {seats,mvp,svp}=ratings
     for (const seat of Object.values(seats)) {
       if (!seat?.model || !Number.isFinite(seat.score)) throw new RangeError('终局席位评分无效')
-      performances.push({...seat,matchNo,mvp:seat.id===mvp,svp:seat.id===svp})
+      const lesson=f.postgame?.find(item=>item.model===seat.model)?.lessons?.at(-1)
+      performances.push({...seat,matchNo,mvp:seat.id===mvp,svp:seat.id===svp,lesson:stripVoiceTags(lesson)})
     }
     return {matchNo,gameId,createdAt:m.createdAt,result:f.result,days:f.day,audioCount:m.audioCount ?? 0,
       postgameCount:f.postgame?.length ?? m.postgameCount ?? 0,mvp:award(seats[mvp]),svp:award(seats[svp]),

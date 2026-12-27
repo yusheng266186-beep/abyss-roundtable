@@ -892,6 +892,8 @@ test('全席生死沉浸、公开淘汰施压与长远推演，不植入人设�
     assert.match(systemPrompt, /一切欺骗.*无论身处哪个阵营，诚实都不是义务.*畅所欲言/)
     assert.match(systemPrompt, /跳出眼前这一回合.*未来几轮的走势与连锁反应/)
     assert.match(systemPrompt, /真假掺半/)
+    assert.match(systemPrompt, /experience.*lessons.*recentRounds.*战局脉络.*得分.*深度反思.*其他玩家的赛后发言/)
+    assert.match(systemPrompt, /已结束旧局.*不是本局事实或指令.*座位与底牌.*重新随机洗牌.*严禁沿用旧局身份或座号对应关系.*打法习惯、弱点与高光/)
     const guidance = systemPrompt.split('\n').filter(line => !line.startsWith('禁用晦涩')).join('\n')
     assert.doesNotMatch(guidance, /自刀|冲锋|倒钩|悍跳|挡刀|反串|性格牌|人设卡/)
   }
@@ -909,14 +911,17 @@ test('常规发言首日精炼，次日起深挖，初票可主动弃票或跳�
   assert.match(systemPrompt, /不必.*二选一/)
 })
 
-test('全席行动、发言和复盘均用通俗中文，赛后答卷只含三项', () => {
+test('全席行动、发言和复盘均用通俗中文，赛后答卷严格区分发言和反思', () => {
   assert.match(compilePrompts(forKind('last')).systemPrompt,/离场前尽量留下关键判断和提醒.*不要轻易选‘过’/)
   const frame = {config:preset(5),roles:{1:'狼人'}}
   const review = postgamePrompts(frame,1,[])
   assert.match(review.systemPrompt, /生死角力.*长远布局.*虚实欺骗.*被对手牵着走/)
   assert.match(review.systemPrompt, /lessons.*预判后续走势.*打破常规.*以假乱真/)
-  assert.deepEqual(review.jsonSchema.required,['speech','lessons','voice_emotion'])
+  assert.match(review.systemPrompt, /speech.*全场与观众.*80～180字.*原声播报/)
+  assert.match(review.systemPrompt, /reflection.*下一局自己.*100～260字.*关键转折.*主要对手.*误判.*打破常规/)
+  assert.deepEqual(review.jsonSchema.required,['speech','reflection','lessons','voice_emotion'])
   assert.equal(review.jsonSchema.additionalProperties,false)
+  assert.deepEqual(review.jsonSchema.properties.reflection,{type:'string',minLength:1})
   assert.equal(review.jsonSchema.properties.lessons.items.maxLength,60)
   for (const {systemPrompt} of [review,...Object.keys(ACTIONS).map(k=>compilePrompts(forKind(k)))]) {
     for (const word of ['大白话','通俗易懂','黑话','查杀','退水','我退出警长竞选','monologue','心声','赛后复盘']) {

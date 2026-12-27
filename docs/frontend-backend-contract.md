@@ -60,7 +60,7 @@ data: {"speed":1,"paused":false}
       "type":"object","additionalProperties":false,"required":["id","model","role","speech","lessons"],
       "dependentRequired":{"audio":["cues"],"cues":["audio"]},
       "properties":{"id":{"$ref":"#/$defs/id"},"model":{"type":"string","minLength":1},"role":{"$ref":"#/$defs/role"},
-        "speech":{"type":"string","minLength":1},
+        "speech":{"type":"string","minLength":1},"reflection":{"type":"string","minLength":1},
         "lessons":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":60}},
         "audio":{"type":"string","pattern":"^/voice/[A-Za-z0-9_-]{1,100}/p-(?:[1-9]|1[0-2])\\.wav$"},"cues":{"$ref":"#/properties/cues"}}}},
     "finale":{"type":"object","additionalProperties":false,"required":["order","goal"],
@@ -249,7 +249,7 @@ data: {"speed":1,"paused":false}
 | `result`、`roles` | 仅终局。结果取好人胜、狼人胜、和局之一，身份表包含全部座号，JSON 对象键为十进制座号字符串。 |
 | `recap`、`finale` | 仅终局。前者为按发生次序排列的中文字符串数组，记录逐夜行动、实际死因、复票、放逐、枪决和空轮判和等，禁止夹带私记。后者含翻牌顺序 `order` 和开局目标 `goal`。顺序必须恰好覆盖全部座号。 |
 | `finale.ratings` | 新局首个终局帧即附全员评分，`finale.ratings.version = 2`，与赛后心得开关无关。含荣誉席号 `mvp`、`svp`、全席名次 `ranking` 和以座号为键的 `seats`。非终局不发送。 |
-| `postgame` | 可选，仅终局。按座号列出成功复盘的模型身份、原话、1 至 3 条公开心得与可选原声和分句。每条心得不超过 60 字。 |
+| `postgame` | 可选，仅终局。按座号列出成功复盘的模型身份、公开发言 `speech`、可选深度反思 `reflection`、1 至 3 条公开心得与可选原声和分句。每条心得不超过 60 字。 |
 
 **评分和荣誉。** [共享评分模块](../web/js/scoring.js) 按本局实际席位记录 `id/model/role/camp/won`，包括真人与已离场同伴。每席另有整数分数 `score`、评级 `grade`、荣誉 `title`、一至两个事实标签 `tags` 和一句短评 `comment`。分数限于 50～99，90、82、74、65 分起依次为 S、A+、A、B，低于 65 为 C。全席按分数降序排列，同分依次优先胜方、存活者、小座号。胜方和败方各自排名最高的席位分别获 MVP 和 SVP。和局全员 `won=false`，全场第一为 MVP。和局或无败方时 `svp=0`，无荣誉席的 `title` 为空字符串。
 
@@ -266,6 +266,8 @@ data: {"speed":1,"paused":false}
 | 高分折算 | 累计分 `points` 超过 88 时折为 `88 + Math.round((points - 88) / 2.5)`，再将最终得分限制到 50～99。 |
 
 **赛后更新。** 原终局先行发布。播放器继续订阅，收到同局更高序号的终局时仅更新复盘区，保留翻牌和当前阅读位置。此时普通观众和导演均可听取 `/voice/<局号>/p-<座号>.wav`。先完成录音并加入公开白名单再推送。真人席不参加，个别失败的模型可缺席。补跑只更新已有终局，不重算旧局胜负。
+
+新复盘要求模型提交 `speech`、`reflection`、`lessons` 和 `voice_emotion` 四项。仅发言参与原声合成，情绪用于配音。发言与反思去除语音标签后各须非空，最多保留 360 字。本地、单文件白板与云端公开轨均展示终局反思。旧录像缺少该字段时直接省略，补跑保留已有席位原文和原声。
 
 `validate(config)` 要求 5 至 12 席，狼数为总数除以 3 向下取整。神数等于狼数或多一，至多 4，五席限一神。民数补足全桌，介于狼数和狼数加二之间。神和民开局都至少三席为屠边，其余屠城。目标全局固定。结算先清同批死亡、遗言和猎人枪，再依次查全灭、清狼、屠边或屠城、狼数严格多于好人且无活猎人和持毒活女巫、连续两整轮无减员。人数相等不会提前判胜。判定使用整批结清后的存活名单和毒药余量，因人数优势判胜时将原因记入 `recap`。
 
@@ -499,9 +501,13 @@ data: {"speed":1,"paused":false}
 | GET `/api/series/:id` | 返回 `{meta,overview,leaderboard,records,matches}`。合集不存在、清单无效、缺局或尚未归档时返回 404。 |
 | GET `/api/replays/:id?view=public` | 返回单轨 `{meta,frames}`。默认公开轨。终局或停止后可取 `view=director`，运行中请求全知轨返回 403。两轨均不含私屏对象。 |
 | POST `/api/replays/:id/postgame` | 提交 `{}`，仅允许完整结束且仍缺 AI 席复盘的录像，只补缺席部分。返回 `{game,postgameCount,postgame}`，经验写入失败时附 `warning`。全席已齐、并发补跑或尚未结束返回 409。全部模型失败返回 502，可重试。 |
-| GET `/api/memory` | 按模型正式名返回 `{games,lessons,lastSummary:{game,role,result,date,summary}}`。开局只将本模型最近 12 条通用经验加入其 `private.experience`。 |
+| GET `/api/memory` | 按模型正式名返回 `{games,lessons,lastSummary:{game,role,result,date,summary},rounds}`。保留最近 12 条通用心得与最近 3 局复盘，旧库缺少 `rounds` 时按空数组读取。 |
 | DELETE `/api/memory` | 清空模型经验，带 `?model=正式名` 时只清空该模型。成功返回 204。保留录像与已开局的上下文。 |
 | DELETE `/api/replays/:id` | 删除两轨及其原声，成功返回 204。当前局仍在运行时返回 409。 |
+
+每份 `rounds[]` 含 `game/date/board/days/result`、逐轮战报 `recap`、本席 `self` 和其他成功复盘席位 `tableSummary[]`。两类席位都保留 `role/won/score/title/speech/reflection/lessons`，本席另含 `camp/grade/comment`，他席另含 `model`。评分与荣誉沿用终局口径。旧复盘缺少反思时记忆中留空。补齐后合并全桌发言，按局号覆盖该局记忆。
+
+开局只读一次，按模型名将 `{lessons,recentRounds}` 加入该模型的 `private.experience`，均为空时省略。复盘按结束时间从旧到新排列，移除语音标签、控制符和含提示注入词的句子。每局保留最近 32 条战报，每条最多 120 字。他席发言与反思分别最多保留 180、260 字。旧局仅供回顾，座位与底牌已重新随机分配，不得沿用旧局对应关系。整包不随对局快照下发。三局以外的局号仅在本机用于去重，不进入接口或模型上下文。
 
 `status` 还可为 `running/ended/stopped/failed/interrupted`。运行中出现 `fault.retryable=true` 时在原回合等待 `retry`，未透视时只返回脱敏提示。节奏状态 `pace` 包含 `mode/speed/paused/waiting/buffered/stopped`。步进与倍速只控制已结清画面的展示，真人与模型行动均无倒计时。
 
@@ -553,7 +559,7 @@ data: {"speed":1,"paused":false}
 | `overview` | `games/goodWins/wolfWins/draws/avgDays` 来自判决和终局轮次。`totalAudio` 合计各局已发布的 `audioCount`，包含赛后原声。`totalPostgame` 为已发布复盘席次。起止时间齐全时，`totalDurationMin` 为各局 `endedAt - createdAt` 的分钟数之和，不含局间空档。 |
 | `overview.skills` | `saveUses` 为用解药次数，`witchSaves` 为有效救下好人的次数，其中 `firstNightSaves` 仅计首夜。`witchPoisonWolf/witchPoisonGood` 按毒死身份计数，`hunterShotWolf/hunterShotGood` 按枪决目标计数，`seerKills/seerGood` 按查杀与金水次数计数。`focusPairs` 按出现互邀对质的轮次计场，双方发言只计一次。 |
 | `overview.evolution` | `first` 取前 `Math.floor(games/2)` 局，`second` 取剩余局。两段和全程均有局数、胜和负、平均轮数、毒中狼人次数 `poisonHits`、总毒杀次数 `poisonUses` 与命中率 `poisonRate`。对比描述实测变化，不能单独证明记忆的因果作用。 |
-| `leaderboard[]` | 按模型名跨座聚合。含 `rank/model/effort/games/wins/winRate`、`goodGames/goodWins/goodRate` 和 `wolfGames/wolfWins/wolfRate`。各胜率以对应出场数为分母，和局计出场。`scores` 按局次保存参赛分数，另有 `powerScore/balancedScore/rawAvgScore/goodAvg/wolfAvg/honorBonus/avgScore/grade/minScore/maxScore/mvp/svp/topTags/lesson`。`grade` 用综合实力分套用第 2 节阈值。依次按 `powerScore`、MVP 次数、总胜率、最高分降序，再按模型名升序。标签按出现次数取前三，同频按首次出现顺序。档位读取当前模型路由，心得取该模型当前最新一条经验，清空经验后留空。 |
+| `leaderboard[]` | 按模型名跨座聚合。含 `rank/model/effort/games/wins/winRate`、`goodGames/goodWins/goodRate` 和 `wolfGames/wolfWins/wolfRate`。各胜率以对应出场数为分母，和局计出场。`scores` 按局次保存参赛分数，另有 `powerScore/balancedScore/rawAvgScore/goodAvg/wolfAvg/honorBonus/avgScore/grade/minScore/maxScore/mvp/svp/topTags/lesson`。`grade` 用综合实力分套用第 2 节阈值。依次按 `powerScore`、MVP 次数、总胜率、最高分降序，再按模型名升序。标签按出现次数取前三，同频按首次出现顺序。档位读取当前模型路由，心得优先取该模型当前最新一条经验，缺失时取本系列赛中该模型最近一次公开复盘的最后一条心得。公开云端榜单仍隐藏心得。 |
 | `records[]` | `{kind,title,value,holders}` 分别表示综合冠军 `champion`（取 `powerScore`）、最多 MVP `mvp`、全席单局最高分 `peak`、最多 SVP `svp`。零次荣誉省略。`holders` 含获奖 `model`，单局最高分另含 `matchNo/role`，同一模型多次追平也逐局保留。 |
 | `matches[]` | 按清单顺序返回 `matchNo/gameId/createdAt/result/days/audioCount/postgameCount/mvp/svp/mvpComment`。局次从 1 起，两项荣誉为 `{id,model,role,score,grade}`，无败方时 `svp=null`。 |
 

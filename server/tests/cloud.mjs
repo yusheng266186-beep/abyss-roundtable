@@ -416,8 +416,16 @@ printf '压缩' > "$out"
   assert.equal(await readFile(m4a,'utf8'),'压缩')
 })
 
+test('网关仅在终局保留清洗后的反思，旧条目无此键，私有记忆不进公开轨',()=>{
+  const item={id:1,model:'模型',role:'平民',speech:'公开发言',lessons:['心得']}
+  const frame={game:'g',phase:'end',postgame:[item,{...item,id:2,reflection:'[Sigh] 重新审视判断。',recentRounds:['私有']}]}
+  const {postgame}=publicFrame(frame)
+  assert.deepEqual(postgame,[item,{...item,id:2,reflection:'重新审视判断。'}])
+  assert.ok(!('postgame' in publicFrame({...frame,phase:'night'})))
+})
+
 async function invoke(id,{userPrompt,jsonSchema}) {
-  if (jsonSchema.properties.lessons) return {data:{speech:'复盘结束。',voice_emotion:'中性',lessons:['核对票型']}}
+  if (jsonSchema.properties.lessons) return {data:{speech:'复盘结束。',reflection:'下局我要多听不同的意见。',voice_emotion:'中性',lessons:['核对票型']}}
   const {kind,choices}=JSON.parse(userPrompt.split('本次可做\n')[1].split('\n\n')[0])
   return {data:{choice:kind==='speak'?{action:'发言',text:id+'号请大家说明这一轮的投票。'}:choices[0],monologue:'仅导演可见'}}
 }
@@ -505,6 +513,7 @@ test('真实裁判接收遥控、双轨直播、赛后自动归档十局合集�
       Object.assign(urls,batch.audioUrls)
     }
     assert.equal(frames.at(-1).postgame.length,5)
+    assert.ok(frames.at(-1).postgame.every(item=>item.reflection==='下局我要多听不同的意见。'))
     const folder='arena/replays/'+game+'/'
     const replay=(await read('replays/'+game+'?view='+track)).data
     assert.ok(replay.trackUrl.includes(folder+track+'.json'))
@@ -545,7 +554,10 @@ test('真实裁判接收遥控、双轨直播、赛后自动归档十局合集�
   const local=JSON.parse(await readFile(join(offline,'replays',game+'.json')))
   assert.ok(local.offlineUrls['/voice/'+game+'/p-1.wav'].endsWith('.m4a'))
   assert.ok(!local.frames.some(f=>f.observer))
-  assert.deepEqual(JSON.parse(await readFile(join(offline,'series/ten.json'))),detail)
+  // 离线合集只从录像还原已公开的心得，不能带入其他对局的活跃经验。
+  assert.deepEqual(JSON.parse(await readFile(join(offline,'series/ten.json'))),{
+    ...detail,leaderboard:detail.leaderboard.map(row=>({...row,lesson:'核对票型'}))})
+  assert.deepEqual(local.frames.at(-1).postgame,shared.frames.at(-1).postgame)
   const {serve}=await import(pathToFileURL(join(portable,'serve.mjs')))
   for (const path of ['/','/cloud-config.json','/tests/rules.mjs','/../.env.cloud.local','/README.md']) {
     const res={writeHead(code){this.status=code;return this},end(){}}
@@ -666,7 +678,10 @@ test('白板从常规体检到私有经验、补跑、清空与删局都走老�
   assert.deepEqual(commands.at(-1),{type:'backfill',game})
   assert.doesNotMatch(await cards(),/补跑赛后复盘|补齐缺失复盘/)
   assert.equal((await cloud.api('series/test')).matches[0].postgameCount,5)
-  assert.equal((await cloud.api('memory'))[model].lessons.at(-1),'核对票型')
+  const row=(await cloud.api('memory'))[model]
+  assert.equal(row.lessons.at(-1),'核对票型')
+  assert.equal(row.rounds[0].self.reflection,'下局我要多听不同的意见。')
+  assert.equal(row.rounds[0].tableSummary.length,4)
   for (const track of ['public','director']) {
     const frames=await cos.getJson('arena/'+path+'/'+track+'.json')
     assert.equal(frames.at(-1).postgame.length,5)
@@ -679,7 +694,8 @@ test('白板从常规体检到私有经验、补跑、清空与删局都走老�
   assert.deepEqual(commands.at(-1),{type:'clearMemory'})
   assert.deepEqual(await cloud.api('memory'),{})
   assert.deepEqual(app.modelMemory.listAllMemory(),{})
-  assert.ok((await cloud.api('series/test')).leaderboard.every(row=>!row.lesson))
+  assert.ok((await cloud.api('series/test')).leaderboard.every(row=>row.lesson==='核对票型'))
+  assert.ok((await send('/public/series/test')).data.leaderboard.every(row=>!row.lesson))
   app.modelMemory.recordLessons(model,{game,lessons:['注意投票顺序']})
   await cloud.api('sync')
   assert.deepEqual((await cloud.api('memory'))[model].lessons,['注意投票顺序'])
@@ -1481,6 +1497,8 @@ test('独立白板内联入口离线执行，首次缺索引后点击重试，�
   const html=await readFile(destination,'utf8')
   assert.equal(bytes,Buffer.byteLength(html))
   assert.ok(bytes<1_000_000)
+  assert.match(html,/全场赛后发言/)
+  assert.match(html,/深度反思/)
   assert.doesNotMatch(html,/<link\b[^>]*stylesheet|<script\b[^>]*src=|type="module"|TEACHER_TOTP_SECRET|COS_SECRET_KEY|tests\/fixtures/)
   assert.equal(html.match(/var\(--lake-bg, url\(assets\/art\/lake.webp\)\)/g).length,2)
   assert.match(html,/:root\{--lake-bg:none\}/)

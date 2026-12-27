@@ -10,7 +10,7 @@ import * as ttsClient from './tts-client.js'
 import { DirectorPace } from './director-pace.js'
 import { SessionHub } from './session-hub.js'
 import { recordAudio, resolveAudioPath } from './recorder.js'
-import { createModelMemory, generalLessons } from './model-memory.js'
+import { createModelMemory, experienceFor } from './model-memory.js'
 import { collectPostgame, rememberPostgame } from './postgame-backfill.js'
 
 export { normalizeConfig }
@@ -329,8 +329,8 @@ export class GameEngine {
     }
     const contexts = new Map(ai.map(id => {
       const context = buildSeatContext(s, id, { id: randomUUID(), kind })
-      const lessons = this.experience?.[this.config.seats[id - 1].model]
-      if (lessons?.length) context.private.experience = lessons
+      const experience = this.experience?.[this.config.seats[id - 1].model]
+      if (experience) context.private.experience = experience
       return [id, context]
     }))
     const results = {}
@@ -620,7 +620,7 @@ export class GameEngine {
       try {
         const data = this.modelMemory.listAllMemory()
         this.experience = Object.fromEntries(this.config.seats.map(({ model }) =>
-          [model, generalLessons(data[model]?.lessons || []).slice(-12)]))
+          [model, experienceFor(data[model])]))
       } catch { this.memoryError = '经验库读取失败，本局不引用过往经验' }
     }
     if (this.preview) await this.show(this.frame('ready', n + ' 席 · ' + this.goal, '全员落座。'))

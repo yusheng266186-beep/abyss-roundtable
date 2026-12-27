@@ -3,7 +3,7 @@ import {test} from 'node:test'
 import {collectDirectorNights,mentions,constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards,modelShort} from '../js/charts.js'
 import {RATING_VERSION,rateMatch} from '../js/scoring.js'
 import {summarizeSeries} from '../js/series.js'
-import {logPanel,profile,report,journal,seatVote} from '../js/panels.js'
+import {logPanel,profile,report,journal,seatVote,reviewSection,memoryPanel} from '../js/panels.js'
 import assert from 'node:assert/strict'
 import {simulations,story,annotate} from '../../tests/fixtures/sim-scenarios.js'
 import {timeline} from '../../tests/fixtures/fixture-timeline.js'
@@ -1790,6 +1790,36 @@ test('语音控制标签只留给朗读引擎，投影与展示界面彻底剥�
     speech:'[Sigh] 这局我判断错了。',lessons:['[Uhm] 投票前先看证据']}]},true)
   assert.equal(end.postgame[0].speech,'这局我判断错了。')
   assert.deepEqual(end.postgame[0].lessons,['投票前先看证据'])
+  assert.ok(!('reflection' in end.postgame[0]))
+  for (const reflection of [undefined,null,'',' [Sigh] ']) {
+    const clean=project({...end,postgame:[{...end.postgame[0],reflection}]})
+    assert.ok(!('reflection' in clean.postgame[0]))
+  }
+})
+
+test('复盘馆按需展示反思，记忆库倒序展开三局及其他席位，所有动态文字安全转义',()=>{
+  const old={id:1,role:'狼人',model:'甲"<图>',speech:'公开<甲>',lessons:['心得<甲>']}
+  const other={...old,id:2,model:'乙<图>',speech:'公开<乙>',reflection:'[Sigh] 反思<乙>',lessons:['心得<乙>']}
+  const frame=project({phase:'end',postgame:[old,other]})
+  assert.equal(frame.postgame[1].reflection,'反思<乙>')
+  assert.equal(reviewSection({...frame,phase:'night'}),'')
+  const review=reviewSection(frame)
+  assert.equal(review.match(/深度反思/g).length,1)
+  assert.match(review,/反思&lt;乙&gt;/)
+  assert.doesNotMatch(review,/<图>|<甲>|<乙>|\[Sigh\]|undefined/)
+  const legacy={games:2,lessons:['旧心得<甲>'],lastSummary:{date:'2026-01-01',role:'狼人',result:'狼人胜'}}
+  assert.match(memoryPanel({甲:legacy}),/上局 · 狼人 · 狼人胜 · 2026-01-01[\s\S]*旧心得&lt;甲&gt;/)
+  const rounds=[1,2,3].map(i=>({game:'g'+i,date:'2026-12-0'+i,board:'5席 · 1狼1神3民',result:'狼人胜',days:2,
+    self:{...old,reflection:'反思<甲>',comment:'评语<甲>',score:95,grade:'S',title:'MVP'},
+    recap:['夜报<甲>'],tableSummary:[{...frame.postgame[1],score:72,won:false,title:'SVP'}]}))
+  const html=memoryPanel({[old.model]:{...legacy,games:3,rounds}})
+  assert.equal(html.match(/<details class="memory-round" name="rounds-0"/g).length,3)
+  assert.match(html,/上局 · 狼人 · 狼人胜.*95 分 · S · MVP[\s\S]*2026-12-03[\s\S]*2026-12-02[\s\S]*2026-12-01/)
+  for (const label of ['5席 · 1狼1神3民','本席评分','全场赛后发言','72 分 · SVP','逐轮战报',
+    '反思&lt;甲&gt;','反思&lt;乙&gt;','公开&lt;乙&gt;','夜报&lt;甲&gt;','评语&lt;甲&gt;','心得&lt;乙&gt;','甲&quot;&lt;图&gt;']) {
+    assert.ok(html.includes(label),label)
+  }
+  assert.doesNotMatch(html,/<图>|<甲>|<乙>|undefined/)
 })
 
 test('通俗查验、怀疑、保护与归票只记录本人的肯定表态',()=>{
@@ -2052,6 +2082,19 @@ test('系列赛按局次还原新旧评分、实际救毒与开枪，互邀双�
   assert.equal(draw.overview.poisonRate,null)
   assert.equal('totalDurationMin' in draw.overview,false)
   assert.equal(draw.records.some(r=>r.kind==='svp'),false)
+})
+
+test('系列赛清空活跃记忆后按局次与模型找回最近的公开心得，换座与缺席不串人',()=>{
+  const config=preset(5),[a,b,c]=config.seats.map(s=>s.model)
+  const create=(matchNo,postgame)=>({matchNo,gameId:'g'+matchNo,meta:{},endFrame:{phase:'end',day:2,config,
+    roles:{1:'狼人',2:'预言家',3:'平民',4:'平民',5:'平民'},result:'狼人胜',postgame}})
+  const first=create(1,[{id:1,model:a,lessons:['首局甲']},{id:2,model:b,lessons:['首局乙']}])
+  const last=create(2,[{id:2,model:a,lessons:['末局第一条','[Uhm] 末局最后一条']}])
+  const lessons=memory=>Object.fromEntries(summarizeSeries({},[last,first],{memory}).leaderboard.map(r=>[r.model,r.lesson]))
+  const archived=lessons({})
+  assert.deepEqual([archived[a],archived[b],archived[c]],['末局最后一条','首局乙',''])
+  assert.equal(lessons({[a]:{lessons:[]}})[a],archived[a])
+  assert.equal(lessons({[a]:{lessons:['更早','最新']}})[a],'最新')
 })
 
 test('系列赛同分先比 MVP、胜率、最高分，最后按模型名，跨座聚合分阵营胜率和并列纪录',()=>{
