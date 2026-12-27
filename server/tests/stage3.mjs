@@ -10,8 +10,11 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createApp } from '../index.js'
 import { createReplayStore } from '../recorder.js'
+import { createSeriesStore } from '../series-store.js'
+import { roster } from '../cli/router.js'
 import { COATS_BY_GENDER, connect, GPT_MODELS, preset, project, voiceGender } from '../../web/js/protocol.js'
 import { rateMatch } from '../../web/js/scoring.js'
+import { summarizeSeries } from '../../web/js/series.js'
 import { finaleMvp, finaleRoster } from '../../web/js/charts.js'
 import { Director } from '../../tests/fixtures/mock-director.js'
 import { ReplayDirector } from '../../web/js/replay-director.js'
@@ -20,7 +23,8 @@ import { audit } from '../../tests/fixtures/projection-audit.js'
 import { idlePose, poseFor, readingMs, speechScript } from '../../web/js/stage.js'
 import { displayMs } from '../director-pace.js'
 import { entryMode, liveAddress, shareAddress, locks, clearAdmin, settings } from '../../web/js/controls.js'
-import { hall, setupPanel, healthLamps, sessionPanel, replayCards, profile, report, logPanel, livePanel, memoryPanel } from '../../web/js/panels.js'
+import { hall, setupPanel, healthLamps, sessionPanel, replayCards, profile, report, logPanel, livePanel, memoryPanel,
+  seriesCards, seriesPanel } from '../../web/js/panels.js'
 
 const origin = 'http://127.0.0.1:3900'
 const config = preset(5)
@@ -912,4 +916,105 @@ test('过滤确实剔除当前幕才改跳最近合法幕，暂停中的公开�
   assert.equal(app.clip(),kept)
   assert.equal(media.pauses,pauses)
   assert.equal(media.paused,true)
+})
+
+test('系列赛封面置顶，合集中重叠单局只折叠一次，三甲、九席榜、走势和两轨回放按局次呈现',()=>{
+  const config=preset(9)
+  const roles={1:'猎人',2:'女巫',3:'预言家',4:'狼人',5:'狼人',6:'狼人',7:'平民',8:'平民',9:'平民'}
+  const rows=Array.from({length:11},(_,i)=>({game:'game-'+i,config,createdAt:'2026-01-01T00:00:00Z',
+    status:'ended',result:i===3?'和局':'好人胜',audioCount:12,frames:{public:30,director:34}}))
+  const games=rows.slice(1)
+  const list=[{id:'a',title:'盐湖 <锦标赛>',subtitle:'十局',gameCount:10,gameIds:games.map(r=>r.game),
+    totalAudio:120,goodWins:9,wolfWins:0,draws:1,champion:{model:'冠军',avgScore:81}}]
+  const cover=seriesCards(list)
+  assert.match(cover,/盐湖 &lt;锦标赛&gt;/)
+  assert.match(cover,/10 局 · 120 段原声/)
+  assert.match(cover,/好人 9 胜 · 狼人 0 胜 · 1 和/)
+  assert.match(cover,/总冠军.*冠军.*均分 81.0/)
+  assert.match(cover,/data-series="a">查看十局总览与排行榜/)
+  const archive=replayCards(rows,[...list,{...list[0],id:'b'}])
+  assert.equal(archive.startsWith(cover),true)
+  const [direct,fold]=archive.split('<details class="series-fold"')
+  assert.match(direct,/data-series="b"/)
+  assert.match(direct,/data-game="game-0"/)
+  assert.doesNotMatch(direct,/data-game="game-1"/)
+  assert.doesNotMatch(fold,/^[^>]*open|data-game="game-0"/)
+  assert.match(fold,/已打包进合集的单局录像（10 局）/)
+  assert.equal(fold.match(/class="recording"/g).length,10)
+  assert.doesNotMatch(replayCards(games,list),/尚无真实录像/)
+  assert.doesNotMatch(replayCards(rows),/series-fold|series-cover/)
+  const detail=summarizeSeries({title:'荣誉榜',summary:'复盘 <原文>',highlights:[{title:'看点',text:'比分'}]},
+    games.map((meta,i)=>({matchNo:i+1,gameId:meta.game,meta,
+      endFrame:{result:meta.result,config,day:2,roles,history:[],alive:[],phase:'end'}})))
+  const panel=seriesPanel(detail)
+  assert.match(panel,/data-do="backLive".*返回录像馆/)
+  assert.match(panel,/data-do="close"/)
+  assert.doesNotMatch(panel,/class="corners"|NaN|undefined|<原文>/)
+  assert.match(panel,/荣耀三甲[\s\S]*冠军[\s\S]*亚军[\s\S]*季军/)
+  assert.equal(panel.match(/<article data-rank=/g).length,3)
+  assert.match(panel,/九席综合实力排行榜/)
+  assert.equal(panel.match(/<tr data-rank=/g).length,9)
+  assert.equal(panel.match(/class="series-score"/g).length,9)
+  assert.match(panel,/十局总结复盘[\s\S]*<svg class="series-trend"[\s\S]*前半程[\s\S]*后半程/)
+  assert.match(panel,/复盘 &lt;原文&gt;[\s\S]*看点/)
+  assert.equal(panel.match(/<g transform="translate\([^"]+" data-result=/g).length,10)
+  assert.equal(panel.match(/class="series-match"/g).length,10)
+  for (const view of ['director','public']) {
+    const buttons=[...panel.matchAll(new RegExp('data-watch="'+view+'" data-game="([^"]+)"','g'))]
+    assert.deepEqual(buttons.map(m=>m[1]),list[0].gameIds)
+  }
+})
+
+test('系列赛实录清单锁定九席十局顺序，加载本机真档核对胜负、评分、技能与复盘',async t=>{
+  const root=fileURLToPath(new URL('../../replays/',import.meta.url))
+  const id='gpt9-evolution-10games'
+  const meta=JSON.parse(await readFile(join(root,'series',id+'.json'),'utf8'))
+  const games=['981e3d73-191f-44ab-be33-c8941abbf31a','d5e8af69-eb5a-4ce2-97d0-600f30615bf4',
+    '03e8f565-97be-4bb2-ba51-82af743a08e6','cac0e06e-337b-4361-a4de-10c3b29db286',
+    '6eea330b-659a-4cee-b96f-4677ac448838','f27451d9-2101-45a1-bd7d-4b90ecaac911',
+    '8dc784ff-f950-4a40-8f92-47cfdb209f50','7ac4cfb4-ec37-432c-aca6-9ea035365811',
+    'dc688029-ee43-40c0-bd1b-96b6d45985c5','5355a1ea-ae6b-442c-af9e-2e22d4118c3f']
+  assert.equal(meta.id,id)
+  assert.deepEqual(meta.gameIds,games)
+  assert.equal(meta.title,'GPT 九席进化锦标赛 · 十局合集')
+  assert.equal(meta.subtitle,'9 款 GPT 模型（Sol/Astra xhigh · Terra/Luna max）带跨局复盘记忆连续激战十局')
+  assert.match(meta.summary,/90\/90/)
+  assert.ok(meta.highlights.length>=3 && meta.highlights.length<=4)
+  const replays=createReplayStore(root)
+  const store=createSeriesStore(replays,{roster})
+  const detail=await store.loadSeries(id)
+  const rows=(await replays.listReplays()).filter(r=>games.includes(r.game))
+  // 清单随仓库分发，个人原声与双轨不入库。空库须隐藏封面，不能凭清单伪造比赛结果。
+  if (!rows.length) {
+    t.diagnostic('本机尚无该系列的个人录像，核对空库行为')
+    assert.equal(detail,null)
+    assert.equal((await store.listSeries()).some(s=>s.id===id),false)
+    return
+  }
+  assert.equal(rows.length,10)
+  assert.ok(rows.every(r=>r.status==='ended' && r.memory && r.audioFiles.length===r.audioCount))
+  const {overview:o,leaderboard:board,matches,records}=detail
+  assert.deepEqual(matches.map(m=>m.gameId),games)
+  assert.deepEqual(matches.map(m=>m.matchNo),[1,2,3,4,5,6,7,8,9,10])
+  assert.deepEqual(matches.map(m=>m.days),[4,3,4,3,2,2,3,3,3,3])
+  assert.deepEqual(matches.filter(m=>m.result==='狼人胜').map(m=>m.mvp.model),['GPT-6 Astra','GPT-6.1 Terra'])
+  assert.ok(matches.every(m=>m.postgameCount===9 && m.mvpComment && m.svp.grade))
+  assert.ok(matches.slice(6).every(m=>m.mvp.role==='女巫'))
+  assert.deepEqual([o.games,o.goodWins,o.wolfWins,o.draws,o.avgDays,o.totalAudio,o.totalPostgame],[10,8,2,0,3,564,90])
+  assert.deepEqual(o.skills,{witchSaves:10,saveUses:10,firstNightSaves:10,witchPoisonWolf:6,witchPoisonGood:4,
+    hunterShotWolf:3,hunterShotGood:0,seerKills:9,seerGood:8,focusPairs:11})
+  assert.deepEqual([o.evolution.first.poisonRate,o.evolution.second.poisonRate],[.4,.8])
+  assert.deepEqual(board.map(s=>s.model).sort(),GPT_MODELS.toSorted())
+  assert.ok(board.every(s=>s.games===10 && s.scores.length===10 && s.effort===(/Terra|Luna/.test(s.model)?'max':'xhigh')))
+  assert.deepEqual(board.map(s=>s.avgScore),[86.1,85.8,85.2,83.6,83.4,82.3,82.2,81.7,80.2])
+  assert.deepEqual(records.find(r=>r.kind==='peak').holders.map(h=>h.matchNo),[5,7,10])
+  const luna=board.find(s=>s.model==='GPT-6 Luna')
+  assert.deepEqual([luna.wolfGames,luna.svp],[6,4])
+  const cover=(await store.listSeries()).find(s=>s.id===id)
+  assert.deepEqual(cover.gameIds,games)
+  assert.deepEqual(cover.champion,{model:'GPT-6 Sol',avgScore:86.1,grade:'A+'})
+  assert.deepEqual(cover.mvpLeader,{model:'GPT-6 Astra',mvp:3})
+  assert.match(seriesCards([cover]),/10 局 · 564 段原声/)
+  assert.match(seriesPanel(detail),/毒狼 40%[\s\S]*毒狼 80%/)
+  t.diagnostic('已读取十局真实导演轨，核对九席 90 次评分与 564 段原声计数')
 })

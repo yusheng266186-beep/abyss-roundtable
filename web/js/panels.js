@@ -1,7 +1,8 @@
 import {ACTIONS,SELF,GODS,GPT_MODELS,JUDGE_VOICE,validate,ids,numbers} from './protocol.js'
 import {icon,bottles,safe,corners,spirit,wave} from './icons.js'
 import {constellationGraph,voteBars,factionRings,seatRadar,matchRatings,profileRating,finaleMvp,finaleRoster,
-  finaleNights,finaleTurns,finaleTimeline,finaleAwards,face,mentions} from './charts.js'
+  finaleNights,finaleTurns,finaleTimeline,finaleAwards,face,mentions,
+  seriesTrend,seriesPodium,seriesLeaderboard,percent} from './charts.js'
 import {idlePose} from './stage.js'
 import {accordion,toggle} from './controls.js'
 import {finaleTime} from './sfx.js'
@@ -126,12 +127,11 @@ export function logPanel(f,tab=1) {
     '</div><div id="scroll">'+(tab===1?matrix(f):tab===2?museum(f):f.history.length?thread(f.history.map(h=>record(f,h))):empty('全员落座，等待入夜。'))+'</div>'
 }
 
-export const hallTabs=[['setup','自由组局','S'],['live','真实对局与录像','联机演播台']]
+export const hallTabs=[['setup','自由组局'],['live','真实对局与录像']]
 export function hall() {
   return corners+`<div class="sheet-title">${stamp('setup')}<h2>剧场大厅</h2>
-    <div class="tabs" role="tablist" aria-label="剧场大厅">${hallTabs.map(([key,name,shortcut])=>
-      `<button id="tab-${key}" role="tab" data-hall="${key}" aria-controls="hall-body"
-        title="${name}（${shortcut}）">${icon(key)}${name}</button>`).join('')}</div>${closeButton}</div>
+    <div class="tabs" role="tablist" aria-label="剧场大厅">${hallTabs.map(([key,name])=>
+      `<button id="tab-${key}" role="tab" data-hall="${key}" aria-controls="hall-body">${icon(key)}${name}</button>`).join('')}</div>${closeButton}</div>
     <div id="hall-body" role="tabpanel"></div>`
 }
 
@@ -299,7 +299,13 @@ export function memoryPanel(data) {
     </article>`).join('')
 }
 
-export function replayCards(rows) {
+function watchButtons(game,running=false) {
+  const id=safe(game)
+  return (running?'':`<button data-watch="director" data-game="${id}">${icon('view')}全知回放</button>`)+
+    `<button data-watch="public" data-game="${id}">${icon('auto')}公开回放</button>`
+}
+
+function recordings(rows) {
   return rows.map(({game,createdAt,config:c,result,status,frames,audioCount,human,hasHuman=!!human,postgameCount=0})=>{
     const id=safe(game),running=status==='running'
     const aiCount=c.n-(hasHuman?1:0)
@@ -311,8 +317,88 @@ export function replayCards(rows) {
       <p>${c.n} 人 · ${c.wolves} 狼 · ${safe(c.gods.join('、') || '无神职')} · ${c.villagers} 民${c.sheriff?' · 警长':''}${c.focus?' · 对质':''}${hasHuman?' · 含真人':''}</p>
       <div class="row"><small>${frames.director??frames.public} 幕 · ${audioCount} 段原声${postgameCount?' · '+postgameCount+' 席复盘':''}</small>
         ${status==='ended' && postgameCount<aiCount?`<button data-backfill="${id}">${icon('voice')}${backfill}</button>`:''}
-        ${running?'':`<button data-watch="director" data-game="${id}">${icon('view')}全知回放</button>`}
-        <button data-watch="public" data-game="${id}">${icon('auto')}公开回放</button>
+        ${watchButtons(game,running)}
         <button data-remove="${id}" class="danger" ${running?'disabled':''}>删除</button></div></article>`
-  }).join('') || empty('尚无真实录像，开局后自动归档。')
+  }).join('')
+}
+
+const countText=n=>['零','一','二','三','四','五','六','七','八','九','十','十一','十二'][n] ?? n
+const results=({goodWins,wolfWins,draws})=>`好人 ${goodWins} 胜 · 狼人 ${wolfWins} 胜`+(draws?` · ${draws} 和`:'')
+
+export function seriesCards(seriesList) {
+  return seriesList.map(s=>`<article class="series-cover">
+    <header>${icon('勋章')}${safe(s.title)}</header>
+    <p>${safe(s.subtitle)}</p>
+    <div>${results(s)}　<span>${s.gameCount} 局 · ${s.totalAudio} 段原声</span></div>
+    <footer><span>${icon('冠')}总冠军　<strong>${safe(s.champion.model)}</strong>　均分 ${s.champion.avgScore.toFixed(1)}</span>
+      <button data-series="${safe(s.id)}">查看${countText(s.gameCount)}局总览与排行榜 ${icon('next')}</button></footer>
+    </article>`).join('')
+}
+
+export function replayCards(rows,seriesList=[]) {
+  const packed=new Set(seriesList.flatMap(s=>s.gameIds))
+  const included=rows.filter(row=>packed.has(row.game))
+  return seriesCards(seriesList)+recordings(rows.filter(row=>!packed.has(row.game)))+
+    (included.length?accordion(`已打包进合集的单局录像（${included.length} 局）`,recordings(included),'series-fold'):'') ||
+    empty('尚无真实录像，开局后自动归档。')
+}
+
+function seriesOverview(o) {
+  const s=o.skills
+  const ratio=(hits,uses)=>uses?hits+'/'+uses:'—'
+  const metrics=[['轮次','场次',o.games+' 局'],['天平','平均轮数',o.avgDays+' 轮'],['voice','原声',o.totalAudio+' 段'],
+    ['卷宗','赛后复盘',o.totalPostgame+' 份'],['解药','解药救好人',ratio(s.witchSaves,s.saveUses)],
+    ['猎人','猎人中狼',ratio(s.hunterShotWolf,s.hunterShotWolf+s.hunterShotGood)],
+    ['毒药','毒中狼人',ratio(o.poisonHits,o.poisonUses)],['对质','焦点对质',s.focusPairs+' 场']]
+  return `<div class="series-overview" id="series-start">
+    <div class="series-balance"><div><span data-result="好人胜">${icon('破晓')}好人 ${o.goodWins} 胜</span>
+      ${o.draws?`<span>${o.draws} 和</span>`:''}<span data-result="狼人胜">狼人 ${o.wolfWins} 胜 ${icon('血月')}</span></div>
+      <div class="series-ratio" aria-hidden="true"><i style="flex:${o.goodWins}"></i><i style="flex:${o.draws}"></i><i style="flex:${o.wolfWins}"></i></div>
+    </div>${metrics.map(([mark,label,value])=>`<div><small>${icon(mark)}${label}</small><b>${value}</b></div>`).join('')}
+  </div>`
+}
+
+function seriesReview({overview:o,matches,meta,records}) {
+  const {first,second}=o.evolution
+  const half=(label,p)=>`<article><header>${label} · ${p.games} 局 <b>毒狼 ${percent(p.poisonRate)}</b></header>
+    <div>${results(p)}　均 ${p.avgDays} 轮　用毒 ${p.poisonUses} 次</div></article>`
+  const medal=({title,kind,value,holders})=>`<article data-record="${safe(kind)}">
+    <header>${icon(kind==='champion'?'冠':'勋章')}${safe(title)}<b>${value} ${kind==='champion'||kind==='peak'?'分':'次'}</b></header>
+    ${holders.map(h=>`<div>${h.matchNo?`第 ${h.matchNo} 局 · ${safe(h.role)}　`:''}${safe(h.model)}</div>`).join('')}</article>`
+  return `<section id="series-review">
+    <h3>${icon('趋势')}${countText(o.games)}局总结复盘
+      <small>每局 MVP 得分　<span data-result="好人胜">● 好人胜</span>　<span data-result="狼人胜">● 狼人胜</span>${o.draws?'　● 和局':''}</small></h3>
+    <div class="series-comparison">${seriesTrend(matches)}
+      <div class="series-evolution">${first.games?half('前半程',first)+half('后半程',second):half('全程',second)}</div>
+    </div>
+    <div class="series-records">${records.map(medal).join('')}</div>
+    ${meta.summary?`<p class="series-summary">${safe(meta.summary)}</p>`:''}
+    <div class="series-highlights">${meta.highlights?.map(h=>`<article><header>${safe(h.title)}</header><p>${safe(h.text)}</p></article>`).join('') || ''}</div>
+  </section>`
+}
+
+function seriesSchedule(matches) {
+  const winner=(title,seat)=>`<span><b class="series-${title.toLowerCase()}">${title}</b> ${seat?
+    `${safe(seat.model)} <small>${safe(seat.role)} · ${seat.score} 分</small>`:'—'}</span>`
+  return `<section id="series-schedule"><h3>${icon('recording')}${countText(matches.length)}局赛程与回放</h3>
+    ${matches.map(m=>`<article class="series-match">
+      <strong>第 ${m.matchNo} 局</strong><span data-result="${safe(m.result)}">${safe(m.result)}</span>
+      <small>${m.days} 轮 · ${m.audioCount} 段原声</small>
+      ${winner('MVP',m.mvp)}${winner('SVP',m.svp)}${watchButtons(m.gameId)}
+    </article>`).join('')}</section>`
+}
+
+export function seriesPanel(detail) {
+  const {meta,overview,leaderboard,matches}=detail
+  const nav=[['start','总览'],['ranking','排行榜'],['review','总结复盘'],['schedule','赛程回放']]
+  return `<div class="sheet-title">${stamp('冠')}<h2>${safe(meta.title)}</h2>
+    <nav aria-label="合集章节">${nav.map(([id,title])=>`<button data-section="series-${id}">${title}</button>`).join('')}</nav>
+    <button class="secondary" data-do="backLive">${icon('back')}返回录像馆</button>${closeButton}</div>
+    <div id="scroll">${seriesOverview(overview)}
+      <section><h3>${icon('冠')}荣耀三甲 <small>${leaderboard.slice(0,3).some(row=>row.lesson)?'最新跨局心得':''}</small></h3>
+        ${seriesPodium(leaderboard)}</section>
+      <section id="series-ranking"><h3>${icon('星盘')}${countText(leaderboard.length)}席综合实力排行榜
+        <small>按均分排序　阵营胜率旁为胜局 / 出场局数</small></h3>${seriesLeaderboard(leaderboard)}</section>
+      ${seriesReview(detail)}${seriesSchedule(matches)}
+    </div>`
 }

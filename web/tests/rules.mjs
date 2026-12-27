@@ -2,6 +2,7 @@
 import {test} from 'node:test'
 import {mentions,constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards,modelShort} from '../js/charts.js'
 import {rateMatch} from '../js/scoring.js'
+import {summarizeSeries} from '../js/series.js'
 import {logPanel,profile,report,journal,seatVote} from '../js/panels.js'
 import assert from 'node:assert/strict'
 import {simulations,story,annotate} from '../../tests/fixtures/sim-scenarios.js'
@@ -1817,4 +1818,73 @@ test('生产界面仅提供触屏操作，没有快捷键提示、键盘事件�
     const source=readFileSync('web/'+path,'utf8')
     assert.doesNotMatch(source,/\bkbd\b|\bshortcuts\b|快捷键|（(?:空格|[A-Z←→])）|keydown|keyup|keypress|\.shiftKey/i,path)
   }
+})
+
+test('系列赛按局次还原新旧评分、实际救毒与开枪，互邀双方只算一场，奇数局归入后半程',()=>{
+  const config=preset(9)
+  const roles={1:'女巫',2:'狼人',3:'猎人',4:'预言家',5:'狼人',6:'狼人',7:'平民',8:'平民',9:'平民'}
+  const meta={audioCount:4,createdAt:'2026-12-01T00:00:00Z',endedAt:'2026-12-01T00:01:30Z'}
+  const match=(matchNo,result,day,nights,history)=>({matchNo,gameId:String(matchNo),meta,
+    endFrame:{phase:'end',config,result,roles,day,history,finale:{nights},alive:[],postgame:[{id:1}]}})
+  const first=match(1,'狼人胜',4,[
+    {day:1,knife:1,save:1,deaths:[],check:{target:2,result:'查杀'}},
+    {day:2,poison:4,deaths:[{id:4,cause:'毒死'}]}
+  ],[{day:1,title:'第 1 天 · 焦点对质',speaker:2},{day:1,title:'第 1 天 · 焦点对质',speaker:5},
+    {day:2,title:'第 2 天 · 平票对决',speaker:5},{day:3,shot:[3,8]}])
+  const second=match(2,'好人胜',3,[
+    {day:1,knife:9,guard:9,save:9,deaths:[{id:9,cause:'奶穿死'}],check:{target:7,result:'金水'}},
+    {day:2,poison:2,deaths:[{id:2,cause:'毒死'}]}
+  ],[{day:2,shot:[3,5]}])
+  const third=match(3,'和局',2,[{day:2,knife:6,save:6,deaths:[]}],[])
+  first.endFrame.finale.ratings=rateMatch(first.endFrame)
+  const {mvp,seats}=first.endFrame.finale.ratings
+  seats[mvp].comment='归档短评'
+  const input=[third,first,second],copy=structuredClone(input)
+  const {overview:o,leaderboard,matches,records}=summarizeSeries({},input)
+  assert.deepEqual(input,copy)
+  assert.deepEqual(matches.map(m=>m.gameId),['1','2','3'])
+  assert.equal(matches[0].mvpComment,'归档短评')
+  assert.equal(matches[1].mvp.id,rateMatch(second.endFrame).mvp)
+  assert.equal(matches[2].svp,null)
+  assert.deepEqual([o.games,o.goodWins,o.wolfWins,o.draws,o.avgDays,o.totalAudio,o.totalPostgame,o.totalDurationMin],
+    [3,1,1,1,3,12,3,4.5])
+  assert.deepEqual(o.skills,{witchSaves:1,saveUses:3,firstNightSaves:1,witchPoisonWolf:1,witchPoisonGood:1,
+    hunterShotWolf:1,hunterShotGood:1,seerKills:1,seerGood:1,focusPairs:1})
+  assert.deepEqual(o.evolution.first,{games:1,goodWins:0,wolfWins:1,draws:0,avgDays:4,poisonHits:0,poisonUses:1,poisonRate:0})
+  assert.deepEqual(o.evolution.second,{games:2,goodWins:1,wolfWins:0,draws:1,avgDays:2.5,poisonHits:1,poisonUses:1,poisonRate:1})
+  assert.equal(leaderboard.find(s=>s.model===config.seats[0].model).wolfRate,null)
+  assert.equal(records[0].holders[0].model,leaderboard[0].model)
+  const draw=summarizeSeries({},[{...third,meta:{}}])
+  assert.equal(draw.overview.evolution.first.avgDays,null)
+  assert.equal(draw.overview.poisonRate,null)
+  assert.equal('totalDurationMin' in draw.overview,false)
+  assert.equal(draw.records.some(r=>r.kind==='svp'),false)
+})
+
+test('系列赛同分先比 MVP、胜率、最高分，最后按模型名，跨座聚合分阵营胜率和并列纪录',()=>{
+  // 六席均分相同。F 的最高分超过 C，但胜率低于 C，D 和 Z 有 MVP。
+  const models=['Z','C','B','A','D','F','E']
+  const scores=[[98,62],[82,78],[81,79],[79,81],[62,98],[70,90],[86,81]]
+  const create=i=>{
+    const entries=models.map((model,j)=>{
+      const id=i?7-j:j+1
+      const wolf=(i?[0,5]:[4,6]).includes(j)
+      return [id,{id,model,role:wolf?'狼人':'平民',won:!wolf,score:scores[j][i],grade:'A',
+        tags:[i?'投中狼人':'连续投狼','公开发言'],comment:'本局事实'}]
+    })
+    return {gameId:String(i),matchNo:i+1,meta:{},endFrame:{result:'好人胜',day:2,roles:{},history:[],
+      finale:{nights:[],ratings:{mvp:i?3:1,svp:i?2:7,seats:Object.fromEntries(entries)}}}}
+  }
+  const {leaderboard,records}=summarizeSeries({},[create(0),create(1)],{
+    efforts:{E:'max'},memory:{E:{lessons:['早期','最近一次']}}})
+  assert.deepEqual(leaderboard.map(r=>r.model),['E','D','Z','C','A','B','F'])
+  const row=leaderboard[0]
+  assert.deepEqual([row.rank,row.effort,row.games,row.wins,row.winRate,row.avgScore,row.grade,row.mvp,row.svp],
+    [1,'max',2,1,.5,83.5,'A+',0,1])
+  assert.deepEqual([row.goodGames,row.goodWins,row.goodRate,row.wolfGames,row.wolfWins,row.wolfRate],[1,1,1,1,0,0])
+  assert.deepEqual([row.scores,row.maxScore,row.minScore,row.lesson],[[86,81],86,81,'最近一次'])
+  assert.deepEqual(row.topTags,['公开发言','连续投狼','投中狼人'])
+  assert.deepEqual(records.map(r=>[r.kind,r.value]),[['champion',83.5],['mvp',1],['peak',98],['svp',1]])
+  assert.deepEqual(records[1].holders,[{model:'D'},{model:'Z'}])
+  assert.deepEqual(records[2].holders,[{model:'Z',matchNo:1,role:'平民'},{model:'D',matchNo:2,role:'平民'}])
 })

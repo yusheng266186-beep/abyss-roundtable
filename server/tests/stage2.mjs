@@ -16,6 +16,7 @@ import { GameEngine, dealCards, normalizeConfig } from '../game-engine.js'
 import { DirectorPace, displayMs } from '../director-pace.js'
 import { createApp, createServer } from '../index.js'
 import { createReplayStore } from '../recorder.js'
+import { createSeriesStore } from '../series-store.js'
 import { createModelMemory } from '../model-memory.js'
 import { collectPostgame, runPostgameForReplay } from '../postgame-backfill.js'
 
@@ -1974,4 +1975,91 @@ test('后端送语音引擎保留英文语气标签，公开帧、历史、密�
   const tagPattern = /\[(?:Uhm|Confirmation-en|Sigh|Breathing)\]/
   assert.ok(!tagPattern.test(JSON.stringify(directorFrames)))
   assert.ok(!tagPattern.test(seenPrompts.join('\n')))
+})
+
+test('系列赛通过导演轨还原增量历史中的枪决与互邀，只发布完整合集并隔离损坏文件', async t => {
+  const { app, api, replayRoot } = await harness(t)
+  const config = preset(9), game = 'duel', id = 'ice-1'
+  const [a,b] = config.seats.map(s => s.model)
+  const modelMemory = { listAllMemory: () => ({ [a]: { lessons: ['前一条', '只展示最新一条'] } }) }
+  const load = t.mock.method(app.store, 'loadReplay')
+  const store = createSeriesStore(app.store, { modelMemory, roster: {
+    seats: [{ model: a, primary: { effort: 'high' } }], extraModels: { [b]: { primary: { effort: 'max' } } }
+  } })
+  assert.deepEqual(await store.listSeries(), [])
+  const entry = { id, title: '盐湖之夜', createdAt: new Date().toISOString(), gameIds: [game],
+    summary: '一场对质', highlights: [{ title: '猎人', text: '一枪带狼' }] }
+  await store.saveSeries(entry)
+  const recorder = await app.store.start({ game, config })
+  const history = [{ day: 1, title: '第 1 天 · 焦点对质', speaker: 2, line: '过' },
+    { day: 1, title: '第 1 天 · 焦点对质', speaker: 4, line: '过' },
+    { day: 2, title: '第 2 天 · 猎人', shot: [1, 2] }]
+  const start = { game, config, day: 2, phase: 'shot', history, alive: [3,4,5], observer: { thoughts: [] } }
+  const end = { ...start, phase: 'end', roles: { 1:'猎人',2:'狼人',3:'预言家',4:'女巫',
+    5:'平民',6:'平民',7:'平民',8:'狼人',9:'狼人' }, result: '好人胜' }
+  for (const view of ['director','public']) {
+    recorder.record(view, start)
+    recorder.record(view, end)
+  }
+  await recorder.flush()
+  assert.equal((await api('series/'+id)).status, 404, '尚未归档时不暴露全知内容')
+  await recorder.finish('ended')
+  await rm(join(replayRoot,game,'director-frames.json'))
+  const log = await readFile(join(replayRoot,game,'director-frames.ndjson'),'utf8')
+  assert.deepEqual(JSON.parse(log.trim().split('\n').at(-1)).history, [])
+  const detail = await store.loadSeries(id)
+  assert.deepEqual(load.mock.calls.at(-1).arguments, [game,'director'])
+  assert.equal(detail.overview.skills.hunterShotWolf, 1)
+  assert.equal(detail.overview.skills.focusPairs, 1)
+  assert.equal(detail.leaderboard.find(s=>s.model===a).effort, 'high')
+  assert.equal(detail.leaderboard.find(s=>s.model===b).effort, 'max')
+  assert.equal(detail.leaderboard.find(s=>s.model===a).lesson, '只展示最新一条')
+  assert.deepEqual(detail.meta.highlights, entry.highlights)
+  assert.equal(detail.meta.summary, entry.summary)
+  assert.equal(detail.matches[0].mvp.id, 1)
+  const dir = join(replayRoot,'series')
+  await writeFile(join(dir,'invalid.json'), '{')
+  await writeFile(join(dir,'mismatch.json'), JSON.stringify(entry))
+  await symlink(join(dir,id+'.json'),join(dir,'link.json'))
+  await store.saveSeries({ ...entry, id: 'missing', gameIds: [game,'lost'] })
+  assert.equal(await store.loadSeries('missing'), null)
+  assert.equal(await store.loadSeries('link'), null)
+  const list = (await api('series')).json
+  assert.deepEqual(list.map(s=>s.id), [id])
+  assert.deepEqual(list[0].gameIds, [game])
+  assert.equal(list[0].champion.model, a)
+  assert.equal(list[0].mvpLeader.mvp, 1)
+  const response = await api('series/'+id)
+  assert.equal(response.status, 200)
+  assert.equal(response.json.overview.skills.focusPairs, 1)
+  assert.equal(response.headers['x-replay-session'], undefined)
+  assert.doesNotMatch(response.data.toString(), /"observer"|"history"|"thoughts"|"roles"|"audioFiles"/)
+  await app.store.deleteReplay(game)
+  assert.deepEqual((await api('series')).json, [])
+  assert.equal((await api('series/'+id)).status, 404)
+})
+
+test('系列赛清单校验路径，列表和详情同享本机同源导演鉴权，拒绝受限链接和写操作', async t => {
+  const { app, api, auth } = await harness(t)
+  const store = createSeriesStore(app.store)
+  const data = { id: 'cup', title: '合集', createdAt: new Date().toISOString(), gameIds: ['g'] }
+  for (const id of ['..','../game','/tmp','a/b','a\\b','a.json','%2e%2e','',null]) {
+    await assert.rejects(store.loadSeries(id), RangeError)
+    await assert.rejects(store.saveSeries({ ...data,id }), RangeError)
+    await assert.rejects(store.saveSeries({ ...data,gameIds: [id] }), RangeError)
+  }
+  for (const gameIds of [[],['g','g']]) await assert.rejects(store.saveSeries({ ...data,gameIds }), RangeError)
+  assert.equal((await api('series/..%2Fgame')).status, 403)
+  assert.equal((await api('series/missing')).status, 404)
+  assert.deepEqual((await api('series')).json, [])
+  for (const path of ['/api/series','/api/series/cup']) {
+    for (const headers of [{},admin,{ cookie: auth.cookie },{...auth,origin:'https://example.net'},
+      {...auth,referer:origin+'/?stream=学生'},{...auth,referer:origin+'/?seat=1'},
+      {...auth,'sec-fetch-mode':'navigate'}]) {
+      assert.equal((await request(app,path,{headers})).status,403)
+    }
+    for (const query of ['?s=公开','?stream=私屏']) assert.equal((await request(app,path+query,{headers:auth})).status,403)
+    assert.equal((await request(app,path,{headers:auth,remoteAddress:'192.168.1.2'})).status,403)
+    assert.equal((await request(app,path,{headers:auth,data})).status,404)
+  }
 })

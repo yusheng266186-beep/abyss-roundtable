@@ -1,5 +1,8 @@
 __pycache__/
 *.pyc
-replays/
+/replays/*
+!/replays/series/
+/replays/series/*
+!/replays/series/gpt9-evolution-10games.json
 .DS_Store
 memory/

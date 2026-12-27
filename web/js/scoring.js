@@ -148,7 +148,7 @@ function votePoints(id,role,{roles,history=[]},note) {
   return points+Math.min(4,avoided*2)
 }
 
-const grade=score=>score>=90?'S':score>=82?'A+':score>=74?'A':score>=65?'B':'C'
+export const grade=score=>score>=90?'S':score>=82?'A+':score>=74?'A':score>=65?'B':'C'
 
 export function rateMatch(view) {
   if (!view?.result || !view.roles || !view.config?.seats?.length) return null

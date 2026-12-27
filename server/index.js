@@ -10,6 +10,7 @@ import { GameEngine } from './game-engine.js'
 import { DirectorPace } from './director-pace.js'
 import { token } from './session-hub.js'
 import { createReplayStore } from './recorder.js'
+import { createSeriesStore } from './series-store.js'
 import { createModelMemory } from './model-memory.js'
 import { runPostgameForReplay } from './postgame-backfill.js'
 
@@ -129,6 +130,7 @@ export function createApp(options = {}) {
   const replaySessions = new Map()
   const store = createReplayStore(options.replayRoot)
   const modelMemory = options.modelMemory || createModelMemory(options)
+  const seriesStore = createSeriesStore(store, { modelMemory, roster: cli.roster })
   const backfills = new Map()
   const tts = options.ttsClient || speech.createTTSClient(store.root)
   const probe = options.healthCheck || cli.healthCheck
@@ -313,6 +315,13 @@ export function createApp(options = {}) {
           return { ...state(), seat }
         })
         return send(res, path === '/api/games' ? 201 : 200, result)
+      }
+      if (get && path === '/api/series') return send(res, 200, await seriesStore.listSeries())
+      const series = /^\/api\/series\/([^/]+)$/.exec(path)
+      if (get && series) {
+        const detail = await seriesStore.loadSeries(series[1])
+        if (!detail) error(404, '合集不存在')
+        return send(res, 200, detail)
       }
       if (path === '/api/replays' && get) {
         await active?.recorder.flush()

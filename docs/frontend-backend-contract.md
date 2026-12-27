@@ -472,6 +472,8 @@ data: {"speed":1,"paused":false}
 | POST `/api/director/control` | 提交 `{action}`。支持 `step/manual/auto/pause/resume/retry/stop`。调速用 `{action:"speed",speed:0.5}`，可选 0.5、1、2。成功返回更新后的状态。 |
 | POST `/api/takeover` | 提交 `{seat:席号}`。只在未透视、无真人且已结清的可接管边界允许接管在场席。成功返回更新状态、`seat` 和 `links.seat`，原导演凭证立即失效。不可接管返回 409。 |
 | GET `/api/replays` | 返回按开局时间倒序的录像元数据数组，含 `game/createdAt/config/status/hasHuman/frames/audioCount/postgameCount/memory` 及已有的 `result`。运行中隐藏导演轨计数。 |
+| GET `/api/series` | 返回按合集创建时间倒序排列的可用系列赛摘要。目录不存在或没有完整合集时返回 `[]`。 |
+| GET `/api/series/:id` | 返回 `{meta,overview,leaderboard,records,matches}`。合集不存在、清单无效、缺局或尚未归档时返回 404。 |
 | GET `/api/replays/:id?view=public` | 返回单轨 `{meta,frames}`。默认公开轨。终局或停止后可取 `view=director`，运行中请求全知轨返回 403。两轨均不含私屏对象。 |
 | POST `/api/replays/:id/postgame` | 提交 `{}`，仅允许完整结束且没有复盘的录像。返回 `{game,postgameCount,postgame}`，经验写入失败时附 `warning`。重复、并发补跑或尚未结束返回 409。全部模型失败返回 502，可重试。 |
 | GET `/api/memory` | 按模型正式名返回 `{games,lessons,lastSummary:{game,role,result,date,summary}}`。开局只将本模型最近 12 条通用经验加入其 `private.experience`。 |
@@ -493,3 +495,35 @@ data: {"speed":1,"paused":false}
 ### 7.4 启动与退出
 
 双击根目录的 `start-arena.command`，或在终端使用 `HOST=0.0.0.0 PORT=3900 ./start-arena.command` 开放教室局域网。脚本检查 Node.js 和端口，生成临时管理令牌，启动 `server/index.js` 并轮询体检。裁判监听后异步预热 Ming-3.0，`WEREWOLF_TTS_DISABLED=1` 时跳过。就绪后脚本打开本机一次性导演入口。Ctrl+C 或关闭终端时脚本向本次启动的裁判发送 SIGTERM 并等待退出，由裁判归档、回收模型进程以及本地语音子进程。
+
+### 7.5 系列赛合集
+
+两条合集接口均为只读，沿用第 7.1 节的本机同源导演会话。未授权请求、跨源请求和受限观演链接返回 403。接口不返回双轨帧、心声、个人行动、录音路径或回放凭证。点选单局后另行请求第 7.2 节的公开或全知录像，沿用原回放鉴权与换局清理流程。
+
+每套合集在 `<replayRoot>/series/<id>.json` 保存一份清单。可直接写入文件或在本机归档脚本中调用 [系列赛存储](../server/series-store.js) 的 `saveSeries`。以下为字段示意，实际十局顺序见[九席锦标赛清单](../replays/series/gpt9-evolution-10games.json)。
+
+```json
+{
+  "id": "salt-cup",
+  "title": "盐湖系列赛",
+  "subtitle": "两局对照",
+  "createdAt": "2026-12-27T02:30:00.000Z",
+  "gameIds": ["game-a", "game-b"],
+  "summary": "由导演撰写的赛后总复盘。",
+  "highlights": [{"title": "看点", "text": "基于录像核实的单条观察。"}]
+}
+```
+
+- `id` 与文件名一致，合集和录像编号只允许 1～100 位英文字母、数字、下划线和连字符。`title` 非空，`createdAt` 为带时区的日期时间。`gameIds` 至少一项，按赛程排列，局号不得重复。`subtitle`、`summary` 和 `highlights` 可省略。清单仅保存引用和文字，移机时需一并迁移对应的单局录像目录。
+- 只纳入 `status=ended` 且局号匹配的终局。逐局调用 `loadReplay(gameId, 'director')` 还原完整 `history`，再取 `frames.at(-1)`。增量日志末行可能只包含空历史。缺局时整套合集从摘要列表撤下，剩余录像恢复单独展示。多个合集可引用同一局，录像馆折叠区按局号去重。
+- 摘要含 `id/title/subtitle/createdAt/gameIds/gameCount/goodWins/wolfWins/draws/totalAudio`、`champion {model,avgScore,grade}` 和 `mvpLeader {model,mvp}`。并列 MVP 次数最多时，封面摘要取综合排名靠前者，详情保留并列名单。
+- 详情的 `meta` 含清单中除 `gameIds` 外的字段。其余数据由[共享聚合函数](../web/js/series.js) 计算，优先使用 `finale.ratings`，旧录像通过 `rateMatch` 补算。比例均以 0～1 返回，分母为零时返回 `null`，画面显示「—」。均分与平均轮数保留一位小数。
+
+| 详情字段 | 统计口径 |
+| --- | --- |
+| `overview` | `games/goodWins/wolfWins/draws/avgDays` 来自判决和终局轮次。`totalAudio` 合计各局已发布的 `audioCount`，包含赛后原声。`totalPostgame` 为已发布复盘席次。起止时间齐全时，`totalDurationMin` 为各局 `endedAt - createdAt` 的分钟数之和，不含局间空档。 |
+| `overview.skills` | `saveUses` 为用解药次数，`witchSaves` 为有效救下好人的次数，其中 `firstNightSaves` 仅计首夜。`witchPoisonWolf/witchPoisonGood` 按毒死身份计数，`hunterShotWolf/hunterShotGood` 按枪决目标计数，`seerKills/seerGood` 按查杀与金水次数计数。`focusPairs` 按出现互邀对质的轮次计场，双方发言只计一次。 |
+| `overview.evolution` | `first` 取前 `Math.floor(games/2)` 局，`second` 取剩余局。两段和全程均有局数、胜和负、平均轮数、毒中狼人次数 `poisonHits`、总毒杀次数 `poisonUses` 与命中率 `poisonRate`。对比描述实测变化，不能单独证明记忆的因果作用。 |
+| `leaderboard[]` | 按模型名跨座聚合。含 `rank/model/effort/games/wins/winRate`、`goodGames/goodWins/goodRate` 和 `wolfGames/wolfWins/wolfRate`。各胜率以对应出场数为分母，和局计出场。`scores` 按局次保存参赛分数，另有 `avgScore/grade/minScore/maxScore/mvp/svp/topTags/lesson`。评级复用第 2 节阈值。依次按均分、MVP 次数、胜率、最高分降序，再按模型名升序。标签按出现次数取前三，同频按首次出现顺序。档位读取当前模型路由，心得取该模型当前最新一条经验，清空经验后留空。 |
+| `records[]` | `{kind,title,value,holders}` 分别表示综合冠军 `champion`、最多 MVP `mvp`、全席单局最高分 `peak`、最多 SVP `svp`。零次荣誉省略。`holders` 含获奖 `model`，单局最高分另含 `matchNo/role`，同一模型多次追平也逐局保留。 |
+| `matches[]` | 按清单顺序返回 `matchNo/gameId/createdAt/result/days/audioCount/postgameCount/mvp/svp/mvpComment`。局次从 1 起，两项荣誉为 `{id,model,role,score,grade}`，无败方时 `svp=null`。 |

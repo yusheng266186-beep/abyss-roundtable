@@ -9,7 +9,7 @@ import {constellationGraph,modelShort} from './charts.js'
 import {soundStage,flipTime} from './sfx.js'
 import {judgeClip,extractStance,thoughtTags,formatSpeechHtml} from './cues.js'
 import {safe,changes,seatVote,profile,journal,watermark,logPanel,hall,hallTabs,setupPanel,balance,validText,report,ceremony,finalDelay,museum,
-  heading,livePanel,healthLamps,sessionPanel,sharePanel,replayCards,reviewSection,memoryPanel} from './panels.js'
+  heading,livePanel,healthLamps,sessionPanel,sharePanel,replayCards,seriesPanel,reviewSection,memoryPanel} from './panels.js'
 
 const $=selector=>document.querySelector(selector)
 const stage=$('#stage'),sheet=$('#sheet'),voice=$('#voice'),human=$('#human'),bar=$('#bar')
@@ -1121,6 +1121,8 @@ sheet.onclick=e=>{
       return panel==='invite'?refreshPanel():paintSession()
     }
     if (b.dataset.copy || b.dataset.open) return share(b.dataset.copy || b.dataset.open,!!b.dataset.open)
+    if (b.dataset.series) return openSeries(b)
+    if (b.dataset.section) return $('#'+b.dataset.section).scrollIntoView({behavior:'smooth',block:'start'})
     if (b.dataset.watch) return playRecording(b.dataset.game,b.dataset.watch)
     if (b.dataset.remove) return removeRecording(b)
     if (b.dataset.backfill) return backfillRecording(b)
@@ -1630,11 +1632,26 @@ async function archives() {
   refreshMemory()
   const version=++archiveVersion
   try {
-    const rows=await api('replays')
-    if (panel==='live' && version===archiveVersion) $('#archive').innerHTML=replayCards(rows)
+    const [rows,series]=await Promise.all([api('replays'),api('series').catch(()=>null)])
+    if (panel!=='live' || version!==archiveVersion) return
+    $('#archive').innerHTML=replayCards(rows,series || [])
+    if (!series) notice('合集读取失败，已显示全部单局录像')
   } catch {
     if (version===archiveVersion && panel==='live') $('#archive').textContent='录像读取失败，请刷新重试'
   }
+}
+async function openSeries(button) {
+  const version=archiveVersion
+  button.disabled=true
+  try {
+    const detail=await api('series/'+encodeURIComponent(button.dataset.series))
+    if (panel!=='live' || version!==archiveVersion || !button.isConnected) return
+    const html=seriesPanel(detail)
+    openPanel('series')
+    sheet.innerHTML=html
+  } catch (error) {
+    if (panel==='live' && button.isConnected) notice(error.message)
+  } finally { button.disabled=false }
 }
 async function removeRecording(button) {
   if (!confirmAction(button,'确认删除','将同时删除本局两轨录像和全部原声')) return
@@ -1715,7 +1732,7 @@ const actions={
     publicLine(parts[0])
     playVoice()
   },
-  launch,live:()=>openPanel('live'),probe:()=>health(true),reload:archives,resumeLive:watchLive,
+  launch,live:()=>openPanel('live'),backLive:()=>openPanel('live'),probe:()=>health(true),reload:archives,resumeLive:watchLive,
   retry:()=>command('retry'),
   terminate:()=>{
     if (!changing && confirmAction($('[data-do=terminate]'),'确认终止','终止后仅可回放已归档的画面')) {

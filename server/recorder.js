@@ -5,10 +5,10 @@ import { join, resolve } from 'node:path'
 
 const defaultRoot = process.env.WEREWOLF_REPLAY_ROOT || fileURLToPath(new URL('../replays/', import.meta.url))
 const tracks = ['director', 'public']
-const validId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id)
+export const validId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id)
 const readJSON = async path => JSON.parse(await readFile(path, 'utf8'))
 
-async function atomic(path, data) {
+export async function atomic(path, data) {
   const tmp = path + '.' + randomUUID() + '.tmp'
   try {
     const content = typeof data === 'string' ? data : Array.isArray(data) ? snapshot(data) : JSON.stringify(data)
@@ -58,7 +58,7 @@ async function readTrack(dir, view) {
   })
 }
 
-async function rejectLink(path) {
+export async function rejectLink(path) {
   if ((await lstat(path)).isSymbolicLink()) throw new RangeError('录像路径无效')
 }
 

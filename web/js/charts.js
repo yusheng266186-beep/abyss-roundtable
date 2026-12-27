@@ -1,4 +1,4 @@
-// 图表只接收 project 的结果。身份、私屏密录和公开点名分轨，发言永不充当选票。
+// 单局图表只接收 project 的结果。身份、私屏密录和公开点名分轨，发言永不充当选票。
 import {directStatements} from './cues.js'
 import {accordion,roundMenu} from './controls.js'
 import {validate,numbers} from './protocol.js'
@@ -361,4 +361,57 @@ export function finaleAwards(view) {
     if (awards.length<2 && result==='和局' && !alive.length) add('轮次','同归寂静','终局无人幸存')
   }
   return '<div class="awards">'+awards.slice(0,4).join('')+'</div>'
+}
+
+// 合集只接收导演接口发布的聚合结果。节点颜色表示胜方，纵向位置只表示本局 MVP 的得分。
+export function seriesTrend(matches) {
+  const n=matches.length,split=Math.floor(n/2),width=Math.max(1120,n*98)
+  const scores=matches.map(m=>m.mvp.score)
+  const low=Math.min(...scores),span=Math.max(1,Math.max(...scores)-low)
+  const x=i=>round(width*(i+.5)/n)
+  const points=scores.map((score,i)=>[x(i),round(151-81*(score-low)/span)])
+  const cut=round(split*width/n)
+  const line='M'+points.join(' L')
+  return `<div class="series-plot"><svg class="series-trend" viewBox="0 0 ${width} 232"
+    style="min-width:${n*.95}rem" role="img" aria-label="逐局胜方、轮数与 MVP 得分走势">
+    <defs><linearGradient id="series-mist" x2="0" y2="1"><stop stop-color="#96dcca" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#96dcca" stop-opacity="0"/></linearGradient></defs>
+    ${split?`<g class="series-split"><path d="M${cut} 10V223" stroke="currentColor" stroke-dasharray="4 7"/>
+      <text x="${cut-16}" y="24" text-anchor="end">前半程</text><text x="${cut+16}" y="24" text-anchor="start">后半程</text></g>`:''}
+    <path d="${line}V171H${x(0)}Z" fill="url(#series-mist)"/>
+    <path d="${line}" fill="none" stroke="#d9e8db" stroke-width="2" stroke-linejoin="round"/>
+    ${matches.map(({matchNo,result,days,mvp},i)=>{
+      const [cx,cy]=points[i]
+      return `<g transform="translate(${cx} 0)" data-result="${safe(result)}">
+        <title>第 ${matchNo} 局 · ${safe(result)} · ${days} 轮 · ${safe(mvp.model)} ${mvp.score} 分</title>
+        <path d="M0 ${cy}V167" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="3 5"/>
+        <circle cy="${cy}" r="12" fill="currentColor" opacity=".18"/><circle cy="${cy}" r="6" fill="currentColor"/>
+        <text y="${cy-17}">${mvp.score}</text><text y="193">第 ${matchNo} 局</text><text y="222">${days} 轮</text></g>`
+    }).join('')}</svg></div>`
+}
+
+export const percent=value=>value==null?'—':round(value*100)+'%'
+const modelLabel=row=>`<strong>${safe(row.model)}</strong>${row.effort?` <small>${safe(row.effort)}</small>`:''}`
+
+export function seriesPodium(board) {
+  return '<div class="series-podium">'+board.slice(0,3).map(row=>`<article data-rank="${row.rank}">
+    <header><span>${icon(row.rank===1?'冠':'勋章')}${['冠军','亚军','季军'][row.rank-1]}</span>${modelLabel(row)}</header>
+    <div><b>${row.avgScore.toFixed(1)}</b> ${safe(row.grade)} <span>胜率 ${percent(row.winRate)}</span>
+      <span>MVP ${row.mvp}　SVP ${row.svp}</span></div>
+    ${row.lesson?`<p>「${safe(row.lesson)}」</p>`:''}</article>`).join('')+'</div>'
+}
+
+export function seriesLeaderboard(board) {
+  const camp=(rate,wins,games)=>games?`${percent(rate)} <small>${wins}/${games}</small>`:'—'
+  return `<table class="series-board" aria-label="综合实力排行榜"><thead><tr>
+    <th>名次</th><th>模型与档位</th><th>均分与评级</th><th>总胜率</th><th>好人胜率</th><th>狼人胜率</th>
+    <th>MVP / SVP</th><th>最高 / 最低</th><th>高频标签</th></tr></thead>
+    <tbody>${board.map(row=>`<tr data-rank="${row.rank}">
+      <td>${row.rank}</td><th scope="row">${modelLabel(row)}</th>
+      <td><div class="series-score"><i style="--score:${row.avgScore}%"></i>${row.avgScore.toFixed(1)}<b>${safe(row.grade)}</b></div></td>
+      <td>${percent(row.winRate)}</td><td>${camp(row.goodRate,row.goodWins,row.goodGames)}</td>
+      <td>${camp(row.wolfRate,row.wolfWins,row.wolfGames)}</td>
+      <td><span class="series-mvp">${row.mvp}</span> / <span class="series-svp">${row.svp}</span></td>
+      <td>${row.maxScore} / ${row.minScore}</td>
+      <td>${row.topTags.slice(0,2).map(tag=>`<span>${safe(tag)}</span>`).join('')}</td></tr>`).join('')}</tbody></table>`
 }
