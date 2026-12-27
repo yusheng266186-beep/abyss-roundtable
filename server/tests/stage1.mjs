@@ -1031,6 +1031,16 @@ test('全席生死沉浸、去辩论化设局、不择手段求生与发言前�
     const guidance = systemPrompt.split('\n').filter(line => !line.startsWith('禁用晦涩')).join('\n')
     assert.doesNotMatch(guidance, /自刀|冲锋|倒钩|悍跳|挡刀|反串|性格牌|人设卡/)
   }
+  const roles = ['狼人', '预言家', '女巫', '守卫', '猎人', '平民']
+  for (const [seat, role] of [[1, '狼人'], [4, '预言家'], [5, '女巫'], [7, '守卫'], [6, '猎人'], [8, '平民']]) {
+    const { systemPrompt } = compilePrompts(context({ ...game(), day: 1 }, seat, 'speak'))
+    assert.ok(systemPrompt.includes('【你的身份与使命 · ' + role + '】'), role)
+    for (const other of roles.filter(r => r !== role)) {
+      assert.ok(!systemPrompt.includes('【你的身份与使命 · ' + other + '】'), role + '->' + other)
+    }
+    const guidance = systemPrompt.split('\n').filter(line => !line.startsWith('禁用晦涩')).join('\n')
+    assert.doesNotMatch(guidance, /自刀|冲锋|倒钩|悍跳|挡刀|反串|性格牌|人设卡/)
+  }
 })
 
 test('常规发言首日精炼，次日起深挖，初票可主动弃票或跳出二选一', () => {
