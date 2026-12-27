@@ -36,6 +36,11 @@ export function publicMeta(meta) {
   return row
 }
 
+// 本机榜单的最新心得可能来自合集之外的对局。白板只展示录像里已公开的赛后心得。
+export function publicSeries(detail) {
+  return { ...detail, leaderboard: detail.leaderboard.map(row => ({ ...row, lesson: '' })) }
+}
+
 // 在写入可直链访问的公开轨和读取直播时都执行投影，只有终局公告可以翻牌。
 export function publicFrame(frame) {
   const { observer, reflectionRole, reflectionSeat, ...fields } = project(frame)

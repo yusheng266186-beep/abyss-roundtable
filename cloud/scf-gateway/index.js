@@ -3,7 +3,7 @@ import { createHash, createHmac, timingSafeEqual, randomUUID } from 'node:crypto
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 import { createCosClient } from '../cos-v5.js'
-import { audioKey, audioPaths, commandData, origins, pick, publicFrame, publicMeta, validId } from './contract.js'
+import { audioKey, audioPaths, commandData, origins, pick, publicFrame, publicMeta, publicSeries, validId } from './contract.js'
 
 const digest = text => createHash('sha256').update(text).digest()
 const equal = (a, b) => timingSafeEqual(digest(a), digest(b))
@@ -87,7 +87,7 @@ export function createCloudGateway({ cos, teacherPasscode, sessionSecret, allowe
     if (!Number.isSafeInteger(after) || after < 0) fail(400, '序号无效')
     const current = await state(teacher)
     const director = view === 'director'
-    if (director && current.human) fail(403, '真人对局只开放共屏')
+    if (director && current.game === game && current.human) fail(403, '真人对局只开放共屏')
     const count = current.game === game ? Math.min(12, current[view + 'Seq'] - after) : 0
     const frames = [], paths = new Set()
     if (count > 0) {
@@ -138,7 +138,7 @@ export function createCloudGateway({ cos, teacherPasscode, sessionSecret, allowe
       if (get && path.startsWith('/public/series/')) {
         const detail = await read('catalog/series/' + id(path.slice('/public/series/'.length)) + '.json')
         if (!detail) fail(404, '合集不存在')
-        return send(detail)
+        return send(publicSeries(detail))
       }
       if (get && path === '/public/replays') return send((await read('catalog/replays.json') || []).map(publicMeta))
       const base = teacher ? '/teacher/' : '/public/'

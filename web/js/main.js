@@ -34,14 +34,14 @@ stage.dataset.speechMode=prefs.speechMode
 stage.dataset.speechScale=prefs.speechScale
 const cloud=await detectCloud(query)
 let {admin,stream,csrfToken}=cloud?{}:await entryMode(query)
-const publicLive=()=>cloud && !admin && !!liveStream
+const publicLive=()=>cloud && !admin && !director
 let lake,sessionEpoch=0,remotePaused=false,seatCount=7,connection=''
 const drafts=new Map()
 const unlockBar=$('#unlock')
 const broadcast={pace:'manual',voice:true,memory:true}
 let liveStream,state={status:'idle',links:{}},shareOrigin=location.origin
 const pendingLive=[]
-let stateVersion=0,changing=false,probing=false,checking=false,loading,archiveVersion=0
+let stateVersion=0,refreshing,changing=false,probing=false,checking=false,loading,archiveVersion=0
 const probes={}
 const liveAuto=()=>state.pace?.mode==='auto' && !state.pace.paused && state.status==='running'
 const canJoin=()=>!!liveStream && state.blindStart && state.canTakeover
@@ -307,18 +307,14 @@ function filterReplay(name) {
 }
 function controls() {
   const playing=liveStream?liveAuto():auto
-  const mode=director?'replay':'live'
+  const mode=director?'replay':publicLive()?'public':'live'
   if (popover.dataset.mode!==mode) {
     popover.dataset.mode=mode
-    popover.innerHTML=settings(stream,!director)
+    popover.innerHTML=settings(stream || publicLive(),!director)
   }
   btn('logout').hidden=!admin
-  if (cloud) {
-    btn('logout').textContent='已解锁遥控 · 锁定退出'
-    for (const b of popover.querySelectorAll('[data-speed]')) b.disabled=!!publicLive()
-  }
-  for (const name of ['auto','back','next','view','log']) btn(name).hidden=!frame || !!stream && ['auto','back','next'].includes(name)
-  if (publicLive()) btn('auto').hidden=btn('next').hidden=true
+  if (cloud) btn('logout').textContent='已解锁遥控 · 锁定退出'
+  for (const name of ['auto','back','next','view','log']) btn(name).hidden=!frame || !!(stream || publicLive()) && ['auto','back','next'].includes(name)
   btn('setup').hidden=!!stream && !!frame
   btn('replay').disabled=!frame
   switches('voice',!voice.muted)
@@ -788,7 +784,7 @@ function visual(f,reset=false) {
   lake?.update(f,reset,$('#seats').children)
   $('#curtain').innerHTML=ceremony(f)
   $('#report').classList.remove('expanded')
-  $('#report').innerHTML=report(f,stream,!!liveStream)
+  $('#report').innerHTML=report(f,stream,!!liveStream,cloud)
   $('#report').scrollTop=0
   $('#report').style.animationDelay=f.result?finalDelay(f):'0s'
   if (f.result) for (const a of $('#report').getAnimations()) a.startTime=document.timeline.currentTime
@@ -893,6 +889,8 @@ function clearProjection() {
   for (const node of [surface,below,dots,$('#report'),$('#curtain'),$('#chapter'),$('#script'),$('#trail'),
     $('h1'),$('#scores'),$('#order'),$('#notice'),dock]) node.replaceChildren()
   surface.className=below.className=''
+  $('#script').removeAttribute('title')
+  $('#script').classList.remove('fault')
   surface.removeAttribute('title')
   surface.style.removeProperty('--volume')
   $('#summary').inert=false
@@ -1058,7 +1056,7 @@ function openPanel(name,id=0) {
   layer(sheet,true)
   sound.touch()
   if (inHall(name)) {
-    draft=structuredClone(frame?.config || preset(seatCount))
+    draft=frame?{...structuredClone(frame.config),self:preset(seatCount).self}:preset(seatCount)
     assigned=0
     perspective='god'
     btn('setup').setAttribute('aria-expanded',true)
@@ -1213,7 +1211,7 @@ sheet.onclick=e=>{
   else setupOptions()
   sheet.querySelector('[data-key="'+key+'"]'+(value?'[data-value="'+value+'"]':'')).focus({preventScroll:true})
 }
-// 草稿仅存在本页内存。切换 G 保留同一回合，撤去 turn 后才丢弃。
+// 草稿仅存在本页内存。切换私屏保留同一回合，撤去 turn 后才丢弃。
 function reconcileTurn(f) {
   const seat=f.seat,turn=seat?.turn
   const key=turn && JSON.stringify([f.game,seat.id,turn.id])
@@ -1367,8 +1365,9 @@ async function decide() {
 }
 // 白板口令仅在本次提交时读取，锁定退出同步撤下全知投影。
 function drawTeacher() {
+  $('#idle [data-do=setup]').hidden=!admin
   $('#idle .teacher')?.remove()
-  $('#idle .entrances').insertAdjacentHTML('beforeend',teacherButton(admin))
+  if (cloud.gateway) $('#idle .entrances').insertAdjacentHTML('beforeend',teacherButton(admin))
 }
 function showTeacher() {
   if (admin) return cloud.lock()
@@ -1398,10 +1397,12 @@ sheet.addEventListener('submit',async event=>{
   finally {button.disabled=false}
 })
 function lockedOut() {
+  const watching=!!liveStream
   admin=false
   state={status:'idle',links:{}}
   for (const name of Object.keys(probes)) delete probes[name]
-  enterIdle()
+  if (watching) reconnect()
+  else enterIdle()
   drawTeacher()
   notice('遥控已锁定 · 已退出全知视角')
 }
@@ -1516,7 +1517,7 @@ function listen(url,game) {
     if (game && !cloud) refreshState()
   }
   if (cloud) return cloud.connect(url,receive,status,null,state,next=>{
-    if (epoch===sessionEpoch && !changing) applyState(next)
+    if (epoch===sessionEpoch && (!changing || next.game!==game)) applyState(next)
   })
   const source=connect(url,receive,status,pace=>{
     if (epoch===sessionEpoch) syncPace(pace)
@@ -1571,7 +1572,7 @@ function applyState(next) {
     }
     if (!cloud && (state.game!==liveStream.game || liveAddress(state)!==liveStream.url && state.status==='running')) watchLive()
     else if (state.status==='failed') {
-      enterIdle('本局故障停局 · 请在真实对局与录像中查看详情')
+      enterIdle(cloud && !admin?'本局直播已停止':'本局故障停局 · 请在真实对局与录像中查看详情')
     } else {
       syncPace(state.pace)
       if (panel==='profile' && previous.canTakeover!==state.canTakeover) refreshPanel()
@@ -1588,6 +1589,7 @@ function applyState(next) {
 async function refreshState() {
   if ((!admin && !cloud) || changing) return
   const version=++stateVersion,epoch=sessionEpoch
+  refreshing=version
   try {
     const next=await api('state')
     if (epoch!==sessionEpoch || version!==stateVersion) return
@@ -1598,7 +1600,8 @@ async function refreshState() {
     if (cloud) {
       if (panel==='live') {
         $('#session').content=''
-        $('#session').innerHTML='<p>暂时无法连接家里主机，请检查网络。</p>'
+        $('#session').innerHTML=cloud.offline?.replays?.length?cloudSession({online:false},false,cloud):
+          '<p>暂时无法连接家里主机，请检查网络。</p>'
       }
       if (!frame) statusLine('')
       return
@@ -1606,7 +1609,7 @@ async function refreshState() {
     if (panel==='live') $('#session').innerHTML='<p>无法连接本机裁判</p><button data-do="reconnect">重新连接</button>'
     if (!frame) statusLine('无法连接本机裁判 · 请检查服务是否正在运行')
     else notice('暂时无法连接本机裁判')
-  }
+  } finally {if (refreshing===version) refreshing=undefined}
 }
 async function changeState(path,data) {
   if (changing) return
@@ -1733,9 +1736,15 @@ async function backfillRecording(button) {
 async function archives() {
   if (!cloud) refreshMemory()
   const version=++archiveVersion
+  const local=cloud?.offline
+  if (local?.replays?.length) {
+    if (!$('#archive').childElementCount) $('#archive').innerHTML=replayCards(local.replays,local.series,cloud)
+    if (!cloud.gateway) return
+  }
   try {
     const [rows,series]=await Promise.all([api('replays'),api('series').catch(()=>null)])
     if (panel!=='live' || version!==archiveVersion) return
+    if (rows===local?.replays && series===local?.series) return
     $('#archive').innerHTML=replayCards(rows,series || [],cloud)
     if (!series) notice('合集读取失败，已显示全部单局录像')
   } catch {
@@ -1961,7 +1970,7 @@ const actions={
   send:decide
 }
 function available(name) {
-  if (stream && ['auto','next','back'].includes(name)) return false
+  if ((stream || publicLive()) && ['auto','next','back'].includes(name)) return false
   if (['pin','skipWait','skipPass','jumpEnd','playReplay'].includes(name)) return !!director && !panel
   return !!frame || !['auto','next','back','log','replay','view','reflection','thoughts','transcript','thought'].includes(name)
 }
@@ -1987,14 +1996,19 @@ stage.addEventListener('click',e=>{
 })
 if (stream) bar.classList.add('live')
 if (cloud) {
+  enterIdle()
   admin=await cloud.restore(lockedOut)
   drawTeacher()
   setInterval(()=>{
-    if (panel==='live' && !document.hidden && (!liveStream || state.status!=='running')) refreshState()
+    if (panel==='live' && refreshing!==stateVersion && !document.hidden && (!liveStream || state.status!=='running')) refreshState()
   },3000)
+  // 口令验证期间打开的离线合集和录像不因网关超时而被清场。
+  if (admin || !panel && !director && !loading) reconnect()
+} else {
+  $('#idle [data-do=setup]').hidden=false
+  if (admin || stream) reconnect()
+  else enterIdle()
 }
-if (admin || stream || cloud) reconnect()
-else enterIdle()
 mountArt()
 if (admin && !cloud) {
   setInterval(()=>{

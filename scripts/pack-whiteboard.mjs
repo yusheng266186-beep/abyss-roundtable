@@ -1,5 +1,5 @@
-import { cp, copyFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { copyFile, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { cloudEnv, gatewayAddress, root } from './cloud-env.mjs'
@@ -8,6 +8,7 @@ import { createReplayStore, validId } from '../server/recorder.js'
 import { createSeriesStore } from '../server/series-store.js'
 import { roster } from '../server/cli/router.js'
 import { compressedAudio } from '../server/cloud-bridge.js'
+import { webResource } from './whiteboard-server.mjs'
 
 async function offline(dir, id, store, transcode) {
   const series = createSeriesStore(store, { roster })
@@ -44,7 +45,15 @@ export async function packWhiteboard({ gatewayUrl, seriesId, destination = join(
   await mkdir(dirname(destination), { recursive: true })
   const dir = await mkdtemp(destination + '-')
   try {
-    await cp(join(root,'web'), dir, { recursive: true, filter: path => !path.endsWith('/.DS_Store') })
+    const web = join(root, 'web')
+    for (const entry of await readdir(web, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      const file = join(entry.parentPath, entry.name)
+      const name = relative(web, file).split(sep).join('/')
+      if (!webResource.test(name)) continue
+      await mkdir(dirname(join(dir, name)), { recursive: true })
+      await copyFile(file, join(dir, name))
+    }
     await copyFile(join(root,'scripts/whiteboard-server.mjs'), join(dir,'serve.mjs'))
     await copyFile(join(root,'scripts/whiteboard-server.ps1'), join(dir,'serve.ps1'))
     await writeFile(join(dir,'cloud-config.json'), JSON.stringify(config))
@@ -52,6 +61,10 @@ export async function packWhiteboard({ gatewayUrl, seriesId, destination = join(
       '@echo off\r\nchcp 65001 >nul\r\ncd /d "%~dp0"\r\nwhere node >nul 2>nul\r\nif %errorlevel%==0 (\r\n  node serve.mjs\r\n) else (\r\n  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0serve.ps1"\r\n)\r\nif errorlevel 1 pause\r\n')
     await writeFile(join(dir,'启动教室白板.command'), '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexport PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"\nexec node serve.mjs\n', { mode: 0o755 })
     if (seriesId) await offline(dir, seriesId, replayStore, transcode)
+    else {
+      await mkdir(join(dir, 'offline-media'))
+      await writeFile(join(dir, 'offline-media/index.json'), JSON.stringify({ series: [], replays: [] }))
+    }
     await rm(destination, { recursive: true, force: true })
     await rename(dir, destination)
   } finally { await rm(dir, { recursive: true, force: true }) }
@@ -63,7 +76,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const env = await cloudEnv()
     const seriesId = values['with-offline-series']
     await packWhiteboard({ gatewayUrl: env.GATEWAY_URL, seriesId, replayStore: createReplayStore(env.WEREWOLF_REPLAY_ROOT) })
-    console.log('已生成 dist/whiteboard/，请在装有 Node.js 的白板双击启动。')
+    console.log('已生成 dist/whiteboard/。Windows 双击「启动教室白板.bat」，未安装 Node.js 时自动使用 PowerShell。macOS 安装 Node.js 22 或更高版本后双击「启动教室白板.command」。')
     if (!env.GATEWAY_URL) console.log('未配置网关，可用离线合集或通过 ?cloud= 指定。')
   } catch {
     console.error('打包失败，请检查网关地址、合集编号、本机录音与 ffmpeg。')

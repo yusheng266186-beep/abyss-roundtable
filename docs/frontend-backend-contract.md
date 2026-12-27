@@ -1,13 +1,13 @@
 # 《盐湖之下》前后端接口契约 V2
 
-[protocol.js](../web/js/protocol.js) 的生产公共核包括板子与纯规则函数、`choices`、`submit`、`project`、`connect` 和票型文案。[main.js](../web/js/main.js) 消费真实快照，负责演出、私屏和提交。测试状态机 `match()` 只存在于 [仓库测试夹具](../tests/fixtures/match.js)，不进入生产依赖树。判定顺序以 [游戏规则](game-design-v2.md) 为准。后端裁判统一接入四路命令行模型与常驻语音服务，浏览器只与裁判交换快照和选择。模型适配器、语音服务内部调用方式由后端管理。
+[protocol.js](../web/js/protocol.js) 的生产公共核包括板子与纯规则函数、`choices`、`submit`、`project`、`connect` 和票型文案。[main.js](../web/js/main.js) 消费真实快照，负责演出、私屏和提交。测试状态机 `match()` 只存在于 [仓库测试夹具](../tests/fixtures/match.js)，不进入生产依赖树。判定顺序以 [游戏规则](game-design-v2.md) 为准。后端裁判统一接入四路命令行模型与常驻语音服务，本机浏览器与裁判交换快照和选择，教室白板按第 8 节接入中继或离线录像。模型适配器、语音服务内部调用方式由后端管理。
 
 ## 1. 连接与生命周期
 
 1. 以 `web/` 为静态根，打开 `/?stream=%2Fgame%2Fevents%3Fs%3D凭证`。如果路径含查询参数，先对整个路径做 `encodeURIComponent`。前端以 `new URL(stream, location.href)` 解析并比较 `origin`，拒绝跨源。本机导演使用第 7 节的一次性入口。静态路由按白名单提供入口、样式、正式模块和资产，不托管 `web/tests/`、`web/README.md` 或仓库根目录的测试夹具。
 2. 每次 GET 和 POST 均须显式携带 `/game/events?s=<本局单轨凭证>`。缺失或错轨返回 403，不使用共享观演 Cookie。浏览器用原生 `EventSource` 发起 GET。响应类型为 `text/event-stream`，使用 UTF-8，每次推送一个未命名的 `message`，格式为 `data: <完整快照 JSON>` 加两个换行。避免代理缓冲。心跳可用 SSE 注释行。快照不合并增量。`onmessage` 只处理未命名消息。
 3. 每个会话在同一 `game` 内从正整数 `seq` 起严格递增。允许跳号。只接收安全整数，丢弃小于或等于当前序号的同局快照。断线由 EventSource 自动重连，重发最新完整帧即可。客户端仅保存最近的局和序号，换局允许序号重新起算，服务端不得穿插旧局。建议 SSE 的 `id` 采用局号和序号组合，客户端去重使用 JSON 内的字段。
-4. 标准发送端同时写 `v: 2` 和 `version: 2`。现有接收器用 `(v ?? version) === 2` 兼容单字段。收到新局或席位变动时清空私屏，导演流初始也按盲猜展示。后端必须按下文校验并隔离数据，前端未内置通用 Schema 验证器。
+4. 标准发送端同时写 `v: 2` 和 `version: 2`。现有接收器用 `(v ?? version) === 2` 兼容单字段。收到新局或席位变动时清空私屏。导演台按开局视角选轨，公开观演仅用盲猜视角。后端必须按下文校验并隔离数据，前端未内置通用 Schema 验证器。
 5. 同一 URL 接受同源 POST。前端只在私屏有 `seat.turn` 时提交。演播倍速、暂停、重播、语音结束和视角切换都不向裁判发送行动。线上下一幕完全由服务器推送。不要用计时器代交、扣权或判弃。
 
 连接建立和倍速、暂停改变时，服务端另发只读命名事件。导演、公开和私屏播放器用 `addEventListener('pace', …)` 接收，首帧前即可设置节奏。每个事件以空行结束。
@@ -316,7 +316,7 @@ data: {"speed":1,"paused":false}
 
 - 夜间取 `observer.source || observer.speaker`，枪决取 `shot[0]`，公开发言或对质取 `speaker`。身份按 `observer.identities[id] ?? observer.role ?? null` 查找。获得身份时 `reflectionSeat` 是该席号，`reflectionRole` 与 `view.observer.role` 为该身份。其他幕三者都为 `null`。不能从票向、目标或原话猜测。
 - 盲猜、真人共屏和真人私屏都强制三者为 `null`，不含 `identities/potions/thoughts/quote/detail/tags/dialogue`。仅授权私屏可保留 `view.seat`。即使终局翻牌也不恢复水下身份演出。倒影开关只控制绘制，不改变投影数据。
-- 仅在组与组之间完成交接。后端验证未透视、一人一席、在场及权限，继承权益、私讯和旧决定。接管请求见第 7 节，切换会话由服务端完成。点按视角按钮只改变本地显示。
+- 仅在组与组之间完成交接。后端验证未透视、一人一席、在场及权限，继承权益、私讯和旧决定。接管请求见第 7 节，切换会话由服务端完成。本机导演点按视角按钮只改变本地显示。云端老师直播切换视角时按第 8 节重新订阅相应轨道。
 
 ### 席位外观与录像兼容
 
@@ -388,6 +388,7 @@ data: {"speed":1,"paused":false}
 - 左上角「发言」等阶段主标题、公告标题、抽屉与复盘馆标题、真人定案标题、终局宣言、待机片名和操作按钮统一用常规字重宋体（`--song`，400）。阶段主标题字号为 `.78rem`，字距为 `.07em`。
 - 单句公告正文、发言全文、三行提词句、战局卷宗和赛后复盘的发言正文使用无衬线体（`--sans`，400）。可点按跳读的提词句也按正文排版。章节信息、模型名、席号和统计读数保留无衬线体（`--sans` 或 `--display`），席号、票数和统计读数使用等宽数字（`tabular-nums`）。
 - 水底心声、狼队密谋、私记、舞台氛围短注和终局副语使用常规字重楷体（`--kai`，400）。
+- 以上三类字体使用系统字体栈。文字保留单层轻影，不加粗描边、重字重、多层套框或内嵌粗阴影。
 - 短公告保留电影大字。玩家发言默认显示全文，可切换三行提词卷、调节三档字号、点句跳读。正文与心声共用四周羽化的雾面，白天正文用浅色，夜晚和强光白板用深青色。立场微签仅摘录本次公开原话中的口头声明，不读取心声、底牌或票箱，不写入裁判事实。
 - 心声超过 28 字或补充信息较长时，导演可滚动密思折卷或点击「全思」。狼队长篇密谋独立滚动。展开任一卷暂缓录像自动切幕，语音继续，最后一卷收起后恢复自动切幕。线上仍以新快照为准，撤销权限时立即清除旧视角正文及标签。
 - 优先按句末标点切分，每段以 38～60 字为宜，最长 65 字，短句不补字。句间默认停顿 220 毫秒，`pauseMs` 可取 0～5000。仅把单句内部连续超过 0.58 秒的静音压缩到 0.24 秒，在接缝处交叉淡化 15 毫秒。至少 8 字的句子若短于 0.35 秒或超过每秒 9.5 字，重试一次并采用较长的有效片段。合成为一段完整、同源可读的录音，`audio` 发送相对页面的地址或同源绝对地址。返回真实音频类型，例如 `audio/wav`。前端用 Fetch 读取整段后建立本地媒体源。
@@ -485,7 +486,7 @@ data: {"speed":1,"paused":false}
 | GET `/api/series` | 返回按合集创建时间倒序排列的可用系列赛摘要。目录不存在或没有完整合集时返回 `[]`。 |
 | GET `/api/series/:id` | 返回 `{meta,overview,leaderboard,records,matches}`。合集不存在、清单无效、缺局或尚未归档时返回 404。 |
 | GET `/api/replays/:id?view=public` | 返回单轨 `{meta,frames}`。默认公开轨。终局或停止后可取 `view=director`，运行中请求全知轨返回 403。两轨均不含私屏对象。 |
-| POST `/api/replays/:id/postgame` | 提交 `{}`，仅允许完整结束且没有复盘的录像。返回 `{game,postgameCount,postgame}`，经验写入失败时附 `warning`。重复、并发补跑或尚未结束返回 409。全部模型失败返回 502，可重试。 |
+| POST `/api/replays/:id/postgame` | 提交 `{}`，仅允许完整结束且仍缺 AI 席复盘的录像，只补缺席部分。返回 `{game,postgameCount,postgame}`，经验写入失败时附 `warning`。全席已齐、并发补跑或尚未结束返回 409。全部模型失败返回 502，可重试。 |
 | GET `/api/memory` | 按模型正式名返回 `{games,lessons,lastSummary:{game,role,result,date,summary}}`。开局只将本模型最近 12 条通用经验加入其 `private.experience`。 |
 | DELETE `/api/memory` | 清空模型经验，带 `?model=正式名` 时只清空该模型。成功返回 204。保留录像与已开局的上下文。 |
 | DELETE `/api/replays/:id` | 删除两轨及其原声，成功返回 204。当前局仍在运行时返回 409。 |
@@ -500,7 +501,7 @@ data: {"speed":1,"paused":false}
 
 真实录像保存在 `replays/<局号>/`。双轨增量日志使用 NDJSON，结束写入完整 JSON。新局判决后另存仅含座号、轮次、环节和最终选择的 `decisions.json`，只供服务端按席复盘，不随录像接口发送。旧录像仅从双轨已记录的内容恢复个人决定。启动时将遗留运行局标记为 interrupted，已写入判决和结束时间的保留为 ended。播放器只加载所选轨道，时间轴将同局连续两次终局公告合为最后一幕，继续使用第 3～4 节的投影规则。已发布的席位 WAV 通过 `/voice/<局号>/<文件名>.wav` 读取，支持 Range。导演专属 `d-<序号>-0.wav` 在直播时须附 `?s=<本局导演流凭证>`，结束后须携带全知回放接口返回的 `X-Replay-Session` 响应头作为请求头。公开与私屏链接均无权读取。[ReplayDirector](../web/js/replay-director.js) 按路径去重预载该轨的公开原声（含赛后复盘）、获授权的导演夜间录音与所需的静态法官片段。预载可取消，缺失按路径计数。命中缓存可断网回放。缓存为空时只按需补取当前获准的录音，按同一路径缓存，失败时保留原文。公开请求不附带导演凭证，私密请求校验局号、幕次和视角，禁止重定向。
 
-底部控制条默认展开，点按「收起」或「展开操控」切换。[录像时间轴](../web/js/replay-transport.js) 按当前视角和过滤条件生成，按住滑块预览，松手或取消即淡出。当前幕仍可访问时，过滤只更新步数与时间条。阅读、倒影、心声和白板偏好不重载人声。同一授权会话切换视角时仅保留两边共有的公开原声，私密文字、媒体、倒影和时间条标记同步撤除。换局或授权失效时清空媒体及待显示快照。
+舞台全程支持触屏点按与拖动，无自定义快捷键。底部控制条默认展开，点按「收起」或「展开操控」切换。[录像时间轴](../web/js/replay-transport.js) 按当前视角和过滤条件生成，按住滑块预览，松手或取消即淡出。当前幕仍可访问时，过滤只更新步数与时间条。阅读、倒影、心声和白板偏好不重载人声。同一授权会话切换视角时仅保留两边共有的公开原声，私密文字、媒体、倒影和时间条标记同步撤除。换局或授权失效时清空媒体及待显示快照。
 
 ### 7.4 启动与退出
 
@@ -550,7 +551,7 @@ data: {"speed":1,"paused":false}
 
 本机裁判负责发牌、模型 CLI、Ming-3.0 语音、复盘和录像。桥接器只向独立私有 COS 桶推送已发布快照、转码原声、录像和系列赛统计，并处理遥控队列。SCF 没有模型调用、语音推理、任意 URL 转发、文件浏览或执行脚本的接口。白板向 SCF 取状态、增量和授权，直接向 COS 取大文件。模型凭据、个人决定、私屏、本机导演链接及 WAV 原档均留在本机。
 
-本机仍可使用 `npm start`。未配置云地址时，原导演入口、同源会话、SSE、真人接管和 WAV 回放遵循第 7 节。便携页优先读 `?cloud=<网关源>`，其次读同目录 `cloud-config.json` 的唯一字段 `gatewayUrl`。普通本机页面遇到 404 静默回落。网关使用 HTTPS，本机仿真允许回环 HTTP。解锁前应核对口令栏显示的网关域名。
+本机仍可使用 `npm start`。未配置云地址时，原导演入口、同源会话、SSE、真人接管和 WAV 回放遵循第 7 节。便携页优先读 `?cloud=<网关源>`，其次读同目录 `cloud-config.json` 的唯一字段 `gatewayUrl`。本机裁判在该路径返回 `{}` 表示本机模式。仅携带 `offline-media/index.json` 和对应媒体时，缺少白板配置也能进入离线放映。网关使用 HTTPS，本机仿真允许回环 HTTP。解锁前应核对口令栏显示的网关域名。
 
 配置保存在仓库根目录的 `.env.cloud.local`，同名进程环境变量优先。该文件、构建目录和压缩缓存均不入 Git。请使用独立凭据，避免在命令行、网页地址或日志中填写口令。
 
@@ -568,7 +569,7 @@ data: {"speed":1,"paused":false}
 - `node scripts/deploy-cloud.mjs --dry-run` 校验白名单并在本机打包，不发请求。只有去掉预演参数才部署。目标固定为 `default` 下的 `werewolf-arena-relay`，Nodejs20.19 HTTP 函数，128 MB、30 秒，不设置预置并发。启动文件在压缩包根目录，使用 LF 和 0755 权限。
 - `node scripts/cloud-sync.mjs` 增量同步已结束录像和完整合集。桥接器与脚本共用本机 `ffmpeg`，优先使用 `aac_at`，失败后用 `aac`，单声道 64 kbps。缓存位于录像根目录的 `.cloud-cache/<局号>/`。只统计本次上传的压缩前后体积。
 - `node scripts/cloud-host.mjs` 启动本机导演台与单个桥接器。云端导演轨接入即视为已透视，盲猜是白板初始视角。云端开局不提供真人接管。真人局只推公开直播。
-- `node scripts/pack-whiteboard.mjs --with-offline-series gpt9-evolution-10games` 生成 `dist/whiteboard/`。省略合集参数可只带网页。整目录复制到装有 Node.js 22 或更高版本的白板，双击对应系统的启动文件。临时静态服务只监听回环随机端口，不提供测试或说明文件。离线包只带公开轨、公开原声、赛后复盘和榜单。未部署时网关地址可留空，仍可离线放映。
+- `node scripts/pack-whiteboard.mjs --with-offline-series gpt9-evolution-10games` 生成 `dist/whiteboard/`。省略合集参数可只带网页。将整个目录复制到白板。Windows 双击 `启动教室白板.bat`，优先运行 Node.js，未安装时自动使用系统 PowerShell。macOS 需安装 Node.js 22 或更高版本，双击 `启动教室白板.command`。临时静态服务只监听回环随机端口，不提供测试或说明文件。离线包只带公开轨、公开原声、赛后复盘和榜单。未部署时网关地址可留空，仍可离线放映。录像馆先显示离线索引，在线再合并同局号去重的云端目录。合集详情与公开录像优先从包内读取。
 
 ### 8.2 COS 对象与提交顺序
 
@@ -589,7 +590,7 @@ data: {"speed":1,"paused":false}
 
 ### 8.3 网关 HTTP 接口
 
-所有响应禁止缓存。OPTIONS 只允许已配置来源和 `Authorization`、`Content-Type` 请求头。POST 使用 JSON。老师解锁后仅在当前标签页的 `sessionStorage` 按网关源保留票据，请求携带 `Authorization: Bearer <token>`。凭据不随 COS、素材或离线请求发出。锁定、过期或老师授权失效时同步清除投影和媒体。
+所有响应禁止缓存。OPTIONS 只允许已配置来源和 `Authorization`、`Content-Type` 请求头。POST 使用 JSON。老师解锁后仅在当前标签页的 `sessionStorage` 按网关源保留票据，请求携带 `Authorization: Bearer <token>`。凭据不随 COS、素材或离线请求发出。锁定、过期或老师授权失效时同步撤下遥控、故障详情、全知投影和媒体，切断导演流。若正在直播，则重新请求公开状态并接回可用的公开轨。
 
 | 方法与路径 | 返回与约束 |
 | --- | --- |
@@ -597,11 +598,13 @@ data: {"speed":1,"paused":false}
 | POST `/teacher/unlock` | 提交 `{passcode}`，成功返回 `{token,expiresAt}`。HMAC-SHA256 票据有效 12 小时，时间戳为毫秒。单实例内同一来源连续失败 5 次后限流 30 秒 |
 | GET `/teacher/session` | `{unlocked:true,expiresAt}`。除解锁与预检外，老师接口缺少合法票据均返回 403 |
 | GET `/public/state`、`/teacher/state` | 公开仅含 `online,status,game,day,phase,pace,publicSeq,heartbeatAt`，省略预演进度。老师可见导演序号、体检和故障 |
-| GET `/public/series`、`/public/series/:id`、`/public/replays` | 公开合集列表、排行榜和单局列表，结构沿用第 7 节 |
+| GET `/public/series`、`/public/series/:id`、`/public/replays` | 公开合集列表、排行榜和单局列表，结构沿用第 7 节。公开榜单 `lesson` 留空，单局终局仍展示已公开的复盘与心得 |
 | GET `/public/replays/:game`、`/teacher/replays/:game?view=director` | 返回 `{meta,trackUrl,audioUrls}`。直链默认有效 600 秒。逻辑 WAV 路径映射到 M4A。优先读离线文件，原声按路径缓存在本页 |
 | GET `/public/live/poll?game=<id>&after=<seq>`、`/teacher/live/poll?game=<id>&after=<seq>&view=director` | 返回 `{state,frames,audioUrls}`，从 after 后一帧开始，单次最多连续 12 帧，局号不符返回空帧。白板每 1.5 秒轮询，隐藏时改为 10 秒。老师两类取轨接口也接受 `view=public` |
 | POST `/teacher/command` | 校验后返回 202 和 `{cmdId,status:"queued"}`。桥接器按时间顺序读取，先删再执行，避免重复开局 |
 | GET `/teacher/command/:cmdId` | `status` 为 `pending`、`ok` 或 `error`，可附同步统计或错误说明。执行后重新读取状态 |
+
+白板把 `frame.audio`、授权轨的 `frame.observer.audio` 和 `frame.postgame[].audio` 视为逻辑键。直播、重听与赛后连播都按原帧的 `audioUrls` 取签名 M4A，直链过期时从原局原轨重取本幕映射。录像优先用 `offlineUrls`，缺失时可取云端映射。映射不可用时保留字幕，白板不向本地请求 `/voice/`。静态法官 WAV 仍取自 `assets/audio/`。
 
 仅允许四种指令。开局与控制可附 `expectedGame`，本机串行核对局号，防止迟到指令误操作新局。单主机按 1.5 秒间隔检查指令，连续空闲 5 分钟后改为 5 秒。超过两分钟仍未取走的旧指令返回失败。体检和同步独立回执，期间允许处理节奏指令。
 

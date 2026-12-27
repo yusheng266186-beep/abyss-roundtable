@@ -7,9 +7,10 @@ const local=async(path,signal)=>{
 export async function detectCloud(query) {
   if (!query.has('cloud') && ['boot','stream','s'].some(key=>query.has(key))) return
   const config=query.has('cloud')?{gatewayUrl:query.get('cloud')}:await local('./cloud-config.json').catch(()=>null)
-  if (typeof config?.gatewayUrl!=='string') return
+  if (config && typeof config.gatewayUrl!=='string') return
   const offline=await local('./offline-media/index.json').catch(()=>null)
-  try {return createCloudTransport(config.gatewayUrl,offline)}
+  if (!config && !offline) return
+  try {return createCloudTransport(config?.gatewayUrl,offline)}
   catch {return createCloudTransport('',offline)}
 }
 
@@ -37,19 +38,19 @@ export function createCloudTransport(address,offline) {
     clearTimeout(expiry)
     expiry=setTimeout(lock,Math.max(0,value.expiresAt-Date.now()))
   }
-  async function request(path,data,signal) {
+  async function request(path,data,signal,ticket=session) {
     const auth=path.startsWith('/teacher/') && path!=='/teacher/unlock'
-    if (auth && locked()) throw Error('请先解锁老师遥控')
+    if (auth && !(ticket?.expiresAt>Date.now())) throw Error('请先解锁老师遥控')
     if (!gateway) throw Error('未配置中继网关')
     const version=generation
     const timeout=AbortSignal.timeout(15000)
     const res=await fetch(gateway+path,{method:data?'POST':'GET',mode:'cors',credentials:'omit',redirect:'error',
       referrerPolicy:'no-referrer',signal:signal?AbortSignal.any([timeout,signal]):timeout,
-      headers:{...(auth && {Authorization:'Bearer '+session.token}),...(data && {'Content-Type':'application/json'})},
+      headers:{...(auth && {Authorization:'Bearer '+ticket.token}),...(data && {'Content-Type':'application/json'})},
       body:data && JSON.stringify(data)}).catch(()=>{throw Error('暂时无法连接云中继')})
+    if (auth && res.status===403 && version===generation) lock()
     const value=await res.json()
     if (version!==generation) throw Error('已退出遥控')
-    if (auth && res.status===403) lock()
     if (!res.ok) throw Error(value.error || '中继请求失败')
     return value
   }
@@ -57,12 +58,11 @@ export function createCloudTransport(address,offline) {
     onLock=callback
     try {
       const value=JSON.parse(sessionStorage.getItem(key))
-      if (!value?.token || value.expiresAt<=Date.now()) {
+      if (globalThis.opener || !value?.token || value.expiresAt<=Date.now()) {
         sessionStorage.removeItem(key)
         return false
       }
-      session=value
-      const {expiresAt}=await request('/teacher/session')
+      const {expiresAt}=await request('/teacher/session',undefined,undefined,value)
       save({token:value.token,expiresAt})
       return true
     } catch {session=null;return false}
@@ -84,11 +84,13 @@ export function createCloudTransport(address,offline) {
   }
   async function command(type,data,signal) {
     if (locked()) throw Error('请先解锁老师遥控')
+    const version=generation
     if (!(await current(signal)).online) throw Error('家里主机当前离线')
     const {cmdId}=await request('/teacher/command',{...data,type},signal)
     const end=Date.now()+(type==='sync'?1800000:90000)
     for (let i=0;Date.now()<end;i++) {
       await pause(i<5?750:3000)
+      if (version!==generation) throw Error('已退出遥控')
       const ack=await request('/teacher/command/'+cmdId,undefined,signal)
       if (ack.status==='pending') continue
       if (ack.status!=='ok') throw Error(ack.error || '遥控未执行')
@@ -105,6 +107,7 @@ export function createCloudTransport(address,offline) {
     if (path==='sync') return command('sync',{},signal)
     if (['series','replays'].includes(path)) {
       const items=offline?.[path] || []
+      if (!gateway) return items
       try {
         const remote=await request('/public/'+path,undefined,signal)
         const key=path==='series'?'id':'game'
@@ -113,30 +116,37 @@ export function createCloudTransport(address,offline) {
     }
     const id=path.match(/^series\/([\w-]+)$/)?.[1]
     if (id) {
-      if (offline?.series.some(item=>item.id===id)) return local('./offline-media/series/'+id+'.json',signal)
+      if (offline?.series?.some(item=>item.id===id)) {
+        const detail=await local('./offline-media/series/'+id+'.json',signal).catch(()=>null)
+        if (detail) return detail
+        if (!gateway) throw Error('离线合集不完整')
+      }
       return request('/public/'+path,undefined,signal)
     }
     const replay=path.match(/^replays\/([\w-]+)\?view=(public|director)$/)
     if (!replay) throw Error('白板不支持此操作')
     const [,game,track]=replay
-    const stored=offline?.replays.some(item=>item.game===game) &&
+    if (track==='director' && locked()) throw Error('请先解锁老师遥控')
+    let stored=offline?.replays?.some(item=>item.game===game) &&
       await local('./offline-media/replays/'+game+'.json',signal).catch(()=>null)
+    if (stored && (stored.meta?.game!==game || !stored.frames?.length ||
+        stored.frames.some(f=>f.game!==game || f.seat || f.observer))) stored=null
     if (track==='public' && stored) {
       // 便携包完整时无需取签名，缺少本地文件才统一请求一次音频映射。
       let links
-      if (gateway) stored.fallbackUrls=()=>links??=request('/public/'+path,undefined,signal).then(value=>value.audioUrls)
-      return stored
+      const fallbackUrls=gateway?()=>links??=request('/public/'+path,undefined,signal).then(value=>value.audioUrls):undefined
+      return {meta:stored.meta,frames:stored.frames,offlineUrls:stored.offlineUrls || {},fallbackUrls}
     }
     const {meta,trackUrl,audioUrls}=await request((track==='public'?'/public/':'/teacher/')+path,undefined,signal)
     const response=await fetch(trackUrl,{signal,mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'})
     if (!response.ok) throw Error('录像直链已失效，请重新载入')
     const frames=await response.json()
     if (frames.some(f=>f.game!==game || f.seat || track==='public' && f.observer)) throw Error('录像轨道无效')
-    return {meta,frames,audioUrls,offlineUrls:stored?.offlineUrls}
+    return {meta,frames,audioUrls:audioUrls || {},offlineUrls:stored?.offlineUrls}
   }
 
   function connect(view,onFrame,onStatus,onPace,state=lastState,onState) {
-    if (!state?.game || !state.links[view]) throw Error('请先接入获准的直播轨道')
+    if (!state?.game || !state.links[view] || view==='director' && locked()) throw Error('请先接入获准的直播轨道')
     const controller=new AbortController()
     const {signal}=controller
     const {game}=state
@@ -156,8 +166,10 @@ export function createCloudTransport(address,offline) {
           if ((frame.v??frame.version)!==2 || frame.game!==game || frame.seq!==after+1 ||
               frame.seat || view==='public' && frame.observer) throw Error('直播轨道无效')
           after=frame.seq
-          frame.audioUrls=batch.audioUrls
-          frame.audioUrl=batch.audioUrls[frame.audio || frame.observer?.audio]
+          frame.audioUrls=batch.audioUrls || {}
+          frame.audioUrl=frame.audioUrls[frame.audio || frame.observer?.audio]
+          // 长时间暂停或阅读后，仍只从原局原轨取本幕的新签名。
+          frame.refreshUrls=async()=> (await request(path+(frame.seq-1),undefined,signal)).audioUrls
           onFrame(frame)
         }
         if (next.status==='ended' && after>=next[view+'Seq']) return
@@ -170,5 +182,5 @@ export function createCloudTransport(address,offline) {
     send.close=()=>{clearTimeout(timer);controller.abort()}
     return send
   }
-  return {api,connect,restore,unlock,lock,get unlocked(){return !locked()},gateway}
+  return {api,connect,restore,unlock,lock,get unlocked(){return !locked()},gateway,offline}
 }

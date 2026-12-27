@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createReplayStore, rejectLink, validId } from './recorder.js'
 import { createSeriesStore } from './series-store.js'
-import { audioKey, audioPaths, commandData, pick, publicFrame, publicMeta } from '../cloud/scf-gateway/contract.js'
+import { audioKey, audioPaths, commandData, pick, publicFrame, publicMeta, publicSeries } from '../cloud/scf-gateway/contract.js'
 
 const run = promisify(execFile)
 export async function transcodeAudioToM4a(wavPath, m4aPath) {
@@ -108,7 +108,7 @@ export async function syncCatalogToCloud({ cos, replayStore = createReplayStore(
     if (!summary.gameIds.every(game => games.has(game))) continue
     const detail = await seriesStore.loadSeries(summary.id)
     if (!detail) continue
-    await cos.putJson(prefix + 'catalog/series/' + summary.id + '.json', detail)
+    await cos.putJson(prefix + 'catalog/series/' + summary.id + '.json', publicSeries(detail))
     list.push(summary)
   }
   await cos.putJson(prefix + 'catalog/series.json', list)

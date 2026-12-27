@@ -225,6 +225,7 @@ async function theatre(t, overrides = {}) {
 test('根路径管理全链路、主动体检、盲猜未透视接管、双屏权限与终止归档', async t => {
   browser(t)
   const { app, api, request, control } = await theatre(t)
+  assert.deepEqual((await request('/cloud-config.json')).json,{})
   const idle = (await api('state')).json
   assert.equal(idle.status, 'idle')
   assert.deepEqual(idle.lanOrigins, [])
@@ -700,7 +701,7 @@ test('预取为空按需补取，公开路径不带令牌，导演夜行限制�
 })
 
 // 在隔离上下文运行正式入口的事件处理器。只替换画布、排版测量与浏览器时钟，不向生产页注入测试入口。
-async function playbackStage() {
+async function playbackStage(cloud) {
   const {runInNewContext}=await import('node:vm')
   const url=new URL('../../web/js/main.js',import.meta.url)
   const source=await readFile(url,'utf8')
@@ -714,7 +715,7 @@ async function playbackStage() {
         toggle(name,on=!classes.has(name)){if (on) classes.add(name);else classes.delete(name);return on}},
       matches:selector=>classes.has(selector.slice(1)),querySelector:selector=>element(key+selector),
       querySelectorAll:()=>[],getContext(){},getAttribute(){},setAttribute(){},removeAttribute(){},
-      replaceChildren(){this.innerHTML=''},scrollTo(){},addEventListener(name,fn){handlers[name]=fn},
+      replaceChildren(){this.innerHTML=''},scrollTo(){},scrollIntoView(){},addEventListener(name,fn){handlers[name]=fn},
       fire(name,event){handlers[name](event)}}
     nodes.set(key,node)
     return node
@@ -726,19 +727,21 @@ async function playbackStage() {
     pause(){this.pauses++;this.paused=true},load(){this.loads++},
     async play(){this.plays++;this.paused=false;this.currentSrc=this.src}})
   const env={URL,URLSearchParams,AbortController,performance,location:new URL(origin),
-    document:{querySelector:element,createElement:element,addEventListener(){}},
+    document:{querySelector:element,querySelectorAll:()=>[],createElement:element,addEventListener(){}},
     setTimeout(fn){timers.add(fn);return fn},clearTimeout(fn){timers.delete(fn)},
     getComputedStyle:()=>({lineHeight:'45px'}),cancelAnimationFrame(){}}
   for (const [,file] of source.matchAll(/from '(\.\/[^']+\.js)'/g))
     Object.assign(env,await import(new URL(file,url)))
   env.bindRounds=()=>{}
+  if (cloud) env.detectCloud=async()=>cloud
   const body=source.slice(source.indexOf('const $='),source.lastIndexOf("if (stream) bar.classList")).replace('export {pages}','')
   const app=await runInNewContext(`(async()=>{
     ${body}
     visual=()=>{}
     prefs.pinTransport=false
-    return {actions,changeReading,schedule,seekPart,drainLive,
+    return {actions,changeReading,schedule,seekPart,drainLive,toggleReview,
       start(d){director=d;auto=true;render(d.frame,true,true)},
+      live(f){director=null;auto=false;liveStream={game:f.game};showLive(f)},
       queue(f){director=null;stream='公开';pendingLive.push(f);drainLive()},
       current:()=>frame,clip:()=>clip,timer:()=>timer,stop}
   })()`,env)
@@ -751,6 +754,40 @@ async function playbackStage() {
   await wait(0)
   return {app,media,element,timers,replay}
 }
+
+test('白板舞台播放与重听保留帧映射，第二次终局更新后按座号连播新映射',async t=>{
+  const {app,media,replay}=await playbackStage({gateway:'https://gateway.invalid'})
+  t.after(app.stop)
+  const calls=[]
+  t.mock.method(globalThis,'fetch',async url=>{
+    calls.push(url)
+    return new Response(voice)
+  })
+  const day={...replay.frame,observer:undefined}
+  const link=name=>'https://memory.invalid/audio/game/'+name+'.m4a?authorized'
+  day.audioUrls={[day.audio]:link('1-1')}
+  const playing=async()=>{
+    await app.clip().ready
+    await wait(0)
+    assert.equal(media.paused,false)
+  }
+  app.live(day)
+  await playing()
+  app.actions.replay()
+  await playing()
+  const end={...day,phase:'end',result:'和局',audio:'/voice/game/2-0.wav',audioUrls:{'/voice/game/2-0.wav':link('2-0')}}
+  app.live(end)
+  await playing()
+  const postgame=[2,1].map(id=>({id,model:config.seats[id-1].model,role:'平民',speech:'复盘。',lessons:['核对票型'],
+    audio:'/voice/game/p-'+id+'.wav',cues:[[0,'复盘。']]}))
+  app.live({...end,postgame,audioUrls:Object.fromEntries(postgame.map(item=>[item.audio,link('p-'+item.id)]))})
+  app.toggleReview('all')
+  await playing()
+  media.ended=true
+  media.fire('ended')
+  await playing()
+  assert.deepEqual(calls,['1-1','1-1','2-0','p-1','p-2'].map(link))
+})
 
 test('玩家和法官原声结束前定时器不能抢切，过期结束事件无效，正常结束后才自动前进',async t=>{
   const {app,media,timers,replay}=await playbackStage()
@@ -828,7 +865,7 @@ test('三字体视觉均衡契约：主标题与操作按钮用宋体，发言�
   const css=await readFile(new URL('../../web/salt-lake.css',import.meta.url),'utf8')
   for (const font of ['sans','display']) assert.match(css,new RegExp('--'+font+':[^;]*sans-serif;'))
   assert.match(css,/--song:[^;]*Songti SC[^;]*serif;/)
-  assert.match(css,/--kai:[^;]*Kaiti SC[^;]*serif;/)
+  assert.match(css,/--kai:[^;]*Kaiti SC[^;]*"KaiTi"[^;]*serif;/)
   assert.doesNotMatch(css,/SimSun|Georgia|Times New Roman|text-stroke/i)
   assert.doesNotMatch(css,/font(?:-weight)?\s*:\s*(?:[\w-]+\s+)*(?:[7-9]\d\d|1000|bold(?:er)?)\b|box-shadow\s*:[^;}]*\binset\b/i)
   for (const [,shadow] of css.matchAll(/text-shadow:\s*([^;}]+)/g))

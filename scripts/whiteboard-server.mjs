@@ -6,16 +6,21 @@ import { fileURLToPath } from 'node:url'
 
 const directory = await realpath(fileURLToPath(new URL('.', import.meta.url)))
 const types = { '.html':'text/html; charset=utf-8', '.js':'text/javascript; charset=utf-8',
-  '.css':'text/css; charset=utf-8', '.webp':'image/webp', '.json':'application/json',
+  '.css':'text/css; charset=utf-8', '.webp':'image/webp', '.json':'application/json; charset=utf-8',
+  '.woff2':'font/woff2', '.woff':'font/woff', '.ttf':'font/ttf', '.otf':'font/otf',
   '.wav':'audio/wav', '.m4a':'audio/mp4' }
+
+export const webResource = /^(?:index\.html|salt-lake\.css|js\/[A-Za-z0-9_-]+\.js|assets\/(?:art|audio|fx)\/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:webp|json|wav)|assets\/fonts\/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:woff2?|ttf|otf))$/
+const portableResource = /^(?:cloud-config\.json|offline-media\/(?:index\.json|(?:series|replays)\/[A-Za-z0-9_-]{1,100}\.json|audio\/[A-Za-z0-9_-]{1,100}\/(?:p-(?:[1-9]|1[0-2])|[1-9][0-9]*-(?:[0-9]|1[0-2]))\.m4a))$/
 
 export async function serve(req, res) {
   try {
-    if (!['GET','HEAD'].includes(req.method) || !/^127\.0\.0\.1:\d+$/.test(req.headers.host)) return res.writeHead(403).end()
-    let file = decodeURIComponent(req.url.split('?')[0]).slice(1) || 'index.html'
-    if (!/^(?:index\.html|salt-lake\.css|cloud-config\.json|js\/[\w-]+\.js|assets\/(?:art|audio|fx)\/[\w.-]+\.(?:webp|json|wav)|offline-media\/(?:[\w-]+\/)*[\w-]+\.(?:m4a|json))$/.test(file)) {
-      return res.writeHead(404).end()
-    }
+    if (!['GET','HEAD'].includes(req.method) || !/^127\.0\.0\.1:\d+$/.test(req.headers.host) ||
+        req.socket && req.headers.host !== '127.0.0.1:' + req.socket.localPort) return res.writeHead(403).end()
+    const raw = req.url.split('?')[0]
+    if (!raw.startsWith('/')) return res.writeHead(404).end()
+    const file = decodeURIComponent(raw.slice(1)) || 'index.html'
+    if (!webResource.test(file) && !portableResource.test(file)) return res.writeHead(404).end()
     const path = await realpath(join(directory, file))
     if (path !== directory + sep + file.split('/').join(sep)) return res.writeHead(403).end()
     const bytes = await readFile(path)

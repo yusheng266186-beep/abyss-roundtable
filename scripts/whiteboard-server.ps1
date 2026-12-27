@@ -7,10 +7,14 @@ $types = @{
   '.css'  = 'text/css; charset=utf-8'
   '.webp' = 'image/webp'
   '.json' = 'application/json; charset=utf-8'
+  '.woff2' = 'font/woff2'
+  '.woff' = 'font/woff'
+  '.ttf'  = 'font/ttf'
+  '.otf'  = 'font/otf'
   '.wav'  = 'audio/wav'
   '.m4a'  = 'audio/mp4'
 }
-$allow = '^(?:index\.html|salt-lake\.css|cloud-config\.json|js/[\w-]+\.js|assets/(?:art|audio|fx)/[\w.-]+\.(?:webp|json|wav)|offline-media/(?:[\w-]+/)*[\w-]+\.(?:m4a|json))$'
+$allow = '^(?:index\.html|salt-lake\.css|js/[A-Za-z0-9_-]+\.js|assets/(?:art|audio|fx)/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:webp|json|wav)|assets/fonts/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:woff2?|ttf|otf)|cloud-config\.json|offline-media/(?:index\.json|(?:series|replays)/[A-Za-z0-9_-]{1,100}\.json|audio/[A-Za-z0-9_-]{1,100}/(?:p-(?:[1-9]|1[0-2])|[1-9][0-9]*-(?:[0-9]|1[0-2]))\.m4a))\z'
 
 if ($Port -le 0) {
   $tcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
@@ -32,13 +36,23 @@ try {
     $req = $ctx.Request
     $res = $ctx.Response
     try {
-      if ($req.HttpMethod -notin @('GET', 'HEAD')) { $res.StatusCode = 403; $res.Close(); continue }
-      $raw = [System.Uri]::UnescapeDataString($req.Url.AbsolutePath).TrimStart('/')
+      if ($req.HttpMethod -cnotin @('GET', 'HEAD') -or $req.Headers['Host'] -cne "127.0.0.1:$Port") {
+        $res.StatusCode = 403; $res.Close(); continue
+      }
+      # 在 URI 规范化之前检验原始路径，只解码一次。
+      $path = $req.RawUrl.Split('?')[0]
+      if (-not $path.StartsWith('/')) { $res.StatusCode = 404; $res.Close(); continue }
+      $raw = [System.Uri]::UnescapeDataString($path.Substring(1))
       if ([string]::IsNullOrEmpty($raw)) { $raw = 'index.html' }
-      if ($raw -notmatch $allow) { $res.StatusCode = 404; $res.Close(); continue }
-      $full = [System.IO.Path]::GetFullPath((Join-Path $root ($raw -replace '/', '\')))
-      if (-not $full.StartsWith($root + '\', [System.StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $full -PathType Leaf)) {
-        $res.StatusCode = 404; $res.Close(); continue
+      if ($raw -cnotmatch $allow) { $res.StatusCode = 404; $res.Close(); continue }
+      $full = $root
+      foreach ($part in $raw.Split('/')) {
+        $full = [System.IO.Path]::Combine($full, $part)
+        $link = [System.IO.File]::GetAttributes($full) -band [System.IO.FileAttributes]::ReparsePoint
+        if ($link) { break }
+      }
+      if ($link) {
+        $res.StatusCode = 403; $res.Close(); continue
       }
       $ext = [System.IO.Path]::GetExtension($full).ToLowerInvariant()
       $bytes = [System.IO.File]::ReadAllBytes($full)

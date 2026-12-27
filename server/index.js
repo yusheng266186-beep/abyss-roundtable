@@ -407,6 +407,8 @@ export function createApp(options = {}) {
     }
 
     if (!get && method !== 'HEAD') error(405, '请求方式无效')
+    // 正式裁判明确使用本机模式，白板配置只由便携目录提供。
+    if (path === '/cloud-config.json') return send(res, 200, {})
     if (path.startsWith('/voice/')) {
       const match = /^\/voice\/([^/]+)\/([^/]+)$/.exec(path)
       if (!match) error(404, '录音不存在')

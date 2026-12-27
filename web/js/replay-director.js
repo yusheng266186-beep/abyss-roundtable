@@ -2,7 +2,9 @@ import {judgeClip} from './cues.js'
 
 export async function mappedAudio(recording,path,signal) {
   const direct=path===(recording.audio || recording.observer?.audio) && recording.audioUrl
+  const load=url=>fetch(url,{signal,mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'}).catch(()=>null)
   for (const source of ['offline','remote']) {
+    signal.throwIfAborted()
     let url=source==='offline'?recording.offlineUrls?.[path]:recording.audioUrls?.[path] || direct
     if (!url && source==='remote' && recording.fallbackUrls) {
       const links=await recording.fallbackUrls().catch(()=>null)
@@ -10,7 +12,15 @@ export async function mappedAudio(recording,path,signal) {
     }
     if (!url) continue
     signal.throwIfAborted()
-    const response=await fetch(url,{signal,mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'}).catch(()=>null)
+    let response=await load(url)
+    if (response?.status===403 && recording.refreshUrls && !signal.aborted) {
+      const urls=await recording.refreshUrls()
+      signal.throwIfAborted()
+      if (urls?.[path]) {
+        recording.audioUrls=urls
+        response=await load(urls[path])
+      }
+    }
     if (!response?.ok) continue
     const blob=await response.blob().catch(()=>null)
     if (blob?.size) return blob

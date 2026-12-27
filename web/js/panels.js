@@ -129,9 +129,10 @@ export function logPanel(f,tab=1) {
 
 export const hallTabs=[['setup','自由组局'],['live','真实对局与录像']]
 export function hall(cloud) {
+  const tabs=cloud && !cloud.unlocked?hallTabs.filter(([key])=>key==='live'):hallTabs
   return corners+`<div class="sheet-title">${stamp('setup')}<h2>剧场大厅</h2>
-    <div class="tabs" role="tablist" aria-label="剧场大厅">${hallTabs.map(([key,name])=>
-      `<button id="tab-${key}" role="tab" data-hall="${key}" aria-controls="hall-body">${icon(key)}${name}</button>`).join('')}</div>${cloud?teacherButton(cloud.unlocked):''}${closeButton}</div>
+    <div class="tabs" role="tablist" aria-label="剧场大厅">${tabs.map(([key,name])=>
+      `<button id="tab-${key}" role="tab" data-hall="${key}" aria-controls="hall-body">${icon(key)}${name}</button>`).join('')}</div>${cloud?.gateway?teacherButton(cloud.unlocked):''}${closeButton}</div>
     <div id="hall-body" role="tabpanel"></div>`
 }
 
@@ -206,12 +207,13 @@ export function reviewSection(f) {
       </article>`).join('')}</div>`
 }
 
-export function report(f,stream,live=false) {
+export function report(f,stream,live=false,cloud) {
   if (!f.result) return f.phase==='reveal'?'<button data-do="matrix">'+icon('亮票')+'查看完整票型</button>':''
   const ratings=matchRatings(f)
   return corners+`<div class="scroll-title">${stamp('勋章')}<h2>盐湖真相复盘馆</h2><small id="review-status">${f.postgame?.length?f.postgame.length+' 席复盘可回看':icon('趋势')+'逐轮存活与减员'}</small>
     <button data-do="matrix">${icon('星盘')}关系星盘</button>
-    ${stream?'':'<button data-do="restart">'+icon('replay')+(live?'本局录像':'重演本局')+'</button><button data-do="setup">开启新局 '+icon('next')+'</button>'}
+    ${stream?'':'<button data-do="restart">'+icon('replay')+(live?'本局录像':'重演本局')+'</button>'}
+    ${stream || cloud && !cloud.unlocked?'':'<button data-do="setup">开启新局 '+icon('next')+'</button>'}
     <button data-do="recap" aria-controls="recap" aria-expanded="false">${icon('fold')}<span>展开复盘</span></button></div>
     <div class="recap" id="recap" inert>
       ${finaleMvp(f,ratings)}
@@ -428,7 +430,8 @@ export function seriesPanel(detail,cloud) {
 }
 
 export function cloudSession(state,watching,cloud) {
-  const {online,status,pace,fault,day}=state
+  const {online,status,pace,day}=state
+  const fault=cloud.unlocked && state.fault
   const running=online && status==='running'
   const label=!cloud.gateway?'离线放映':online?'家里主机在线':'家里主机当前离线'
   const control=(action,name)=>`<button class="secondary" data-remote="${action}">${name}</button>`

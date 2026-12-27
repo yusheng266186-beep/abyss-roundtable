@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -11,9 +11,9 @@ import { createCosClient, createMemoryCos } from '../../cloud/cos-v5.js'
 import { createCloudGateway } from '../../cloud/scf-gateway/index.js'
 import { createCloudBridge, syncCatalogToCloud, transcodeAudioToM4a } from '../cloud-bridge.js'
 import { createApp } from '../index.js'
-import { preset } from '../../web/js/protocol.js'
+import { GPT_MODELS, preset, project } from '../../web/js/protocol.js'
 import { createCloudTransport, detectCloud } from '../../web/js/cloud-transport.js'
-import { ReplayDirector } from '../../web/js/replay-director.js'
+import { mappedAudio, ReplayDirector } from '../../web/js/replay-director.js'
 import { replayAudio } from '../../web/js/replay-transport.js'
 import { hall, livePanel, cloudSession, setupPanel, replayCards, seriesPanel } from '../../web/js/panels.js'
 import { deploy, gatewayZip, tc3 } from '../../scripts/deploy-cloud.mjs'
@@ -139,6 +139,14 @@ test('公开层丢弃私轨、底牌、预演状态和异常音频，拒绝路�
   await cos.putJson('arena/live/state.json',{...state,heartbeatAt:Date.now()-46000})
   assert.equal((await send('/public/state')).data.online,false)
   assert.equal((await send('/teacher/state',null,token)).data.directorSeq,30)
+  await cos.putJson('arena/live/state.json',{...state,game:'human',human:1})
+  const changed=await send('/teacher/live/poll?game=g&view=director',null,token)
+  assert.equal(changed.status,200)
+  assert.equal(changed.data.state.game,'human')
+  assert.deepEqual(changed.data.frames,[])
+  assert.equal((await send('/teacher/live/poll?game=human&view=director',null,token)).status,403)
+  await cos.putJson('arena/catalog/series/old.json',{leaderboard:[{lesson:'本机其他局的经验',powerScore:81}]})
+  assert.deepEqual((await send('/public/series/old')).data.leaderboard,[{lesson:'',powerScore:81}])
   for (const cmd of [{type:'delete'},{type:'control',action:'speed',speed:99},{type:'control',action:'takeover'},
     {type:'start',seed:9},{type:'start',config:{n:4}},{type:'start',config:{seats:[{model:'未知'}]}},{type:'probe',url:'外部'}]) {
     assert.equal((await send('/teacher/command',cmd,token)).status,400)
@@ -181,6 +189,7 @@ const voice=await readFile(new URL('../../web/assets/audio/judge-night.wav',impo
 test('真实裁判接收遥控、双轨直播、赛后自动归档十局合集及增量同步', {timeout:30000},async t=>{
   const root=await temporary(t)
   const app=createApp({replayRoot:root,memoryRoot:join(root,'memory'),measure:()=>0,invoke,
+    modelMemory:{listAllMemory:()=>({[preset(5).seats[0].model]:{lessons:['合集之外的本机经验']}})},
     healthCheck:async()=>({codex:{executable:true,probe:true,path:'不公开'}}),
     ttsClient:{health:async()=>({ok:true,ready:true}),async synthesize({text},{outputPath}) {
       await writeFile(outputPath,voice)
@@ -237,6 +246,10 @@ test('真实裁判接收遥控、双轨直播、赛后自动归档十局合集�
   assert.equal((await send('/public/series')).data[0].gameCount,10)
   const detail=(await send('/public/series/ten')).data
   assert.equal(detail.matches.length,10)
+  assert.ok((await app.seriesStore.loadSeries('ten')).leaderboard.some(row=>row.lesson))
+  assert.ok((await cos.getJson('arena/catalog/series/ten.json')).leaderboard.every(row=>!row.lesson))
+  assert.ok(detail.leaderboard.every(row=>!row.lesson && row.powerScore===row.avgScore &&
+    Number.isFinite(row.balancedScore) && Number.isFinite(row.rawAvgScore)))
   for (const track of ['public','director']) {
     const director=track==='director'
     const read=path=>director?teacher(path):send('/public/'+path)
@@ -282,6 +295,7 @@ test('真实裁判接收遥控、双轨直播、赛后自动归档十局合集�
   const local=JSON.parse(await readFile(join(offline,'replays',game+'.json')))
   assert.ok(local.offlineUrls['/voice/'+game+'/p-1.wav'].endsWith('.m4a'))
   assert.ok(!local.frames.some(f=>f.observer))
+  assert.deepEqual(JSON.parse(await readFile(join(offline,'series/ten.json'))),detail)
   const {serve}=await import(pathToFileURL(join(portable,'serve.mjs')))
   for (const path of ['/','/cloud-config.json','/tests/rules.mjs','/../.env.cloud.local','/README.md']) {
     const res={writeHead(code){this.status=code;return this},end(){}}
@@ -315,6 +329,8 @@ async function verifyBrowser(t,{cos,request,game,detail,listing,local}) {
   })
   const cloud=createCloudTransport(gatewayUrl)
   assert.match(hall(cloud),/老师遥控解锁/)
+  assert.doesNotMatch(hall(cloud),/自由组局/)
+  assert.doesNotMatch(cloudSession({status:'running',online:true,pace:{},fault:{message:'内部明细'}},true,cloud),/内部明细|data-remote|terminate/)
   assert.doesNotMatch(livePanel(cloud),/主动探活|清空/)
   assert.doesNotMatch(replayCards(listing,[],cloud)+seriesPanel(detail,cloud),/全知回放|删除|补跑/)
   assert.match(cloudSession(await cloud.api('state'),false,cloud),/家里主机在线/)
@@ -387,6 +403,40 @@ test('云模式自动识别、票据按网关隔离、增量直播和全知回�
   assert.equal(calls.length,count)
   restored.lock()
   assert.equal(storage.size,0)
+  assert.throws(()=>restored.connect('director',()=>{},()=>{},null,state),/获准/)
+})
+
+test('白板验证旧票据前保持公开，锁定后丢弃迟到的导演状态与无效凭证',async t=>{
+  const storage=new Map(),key='arena.teacher.'+gatewayUrl
+  globalThis.sessionStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}
+  t.after(()=>{delete globalThis.sessionStorage})
+  const ticket={token:randomUUID(),expiresAt:Date.now()+60000}
+  storage.set(key,JSON.stringify(ticket))
+  const validating=Promise.withResolvers(),state=Promise.withResolvers()
+  t.mock.method(globalThis,'fetch',async url=>{
+    if (url.endsWith('/teacher/session')) return validating.promise
+    if (url.endsWith('/teacher/state')) return state.promise
+    if (url.endsWith('/teacher/unlock')) return Response.json(ticket)
+    if (url.endsWith('/public/state')) return Response.json({status:'idle'})
+    return new Response(null,{status:403})
+  })
+  const cloud=createCloudTransport(gatewayUrl)
+  let locks=0
+  const ready=cloud.restore(()=>locks++)
+  assert.equal(cloud.unlocked,false)
+  assert.doesNotMatch(livePanel(cloud),/主动探活|同步录像/)
+  validating.resolve(Response.json({expiresAt:ticket.expiresAt}))
+  assert.equal(await ready,true)
+  const pending=cloud.api('state')
+  cloud.lock()
+  state.resolve(Response.json({fault:{message:'不公开'}}))
+  await assert.rejects(pending,/已退出遥控/)
+  assert.deepEqual((await cloud.api('state')).links,{public:'public'})
+  await cloud.unlock('测试口令')
+  await assert.rejects(cloud.api('replays/g?view=director'))
+  assert.equal(locks,2)
+  assert.equal(storage.size,0)
+  assert.equal(cloud.unlocked,false)
 })
 
 test('部署预演零请求、压缩包启动位和 TC3 请求通过检查，拒绝其他资源与同名未认领函数',async t=>{
@@ -493,4 +543,199 @@ test('体检在途仍按序遥控，停机等待回执，迟到指令不能改�
     await bridge.flush()
     assert.equal((await ack(probing)).status,'ok')
   } finally {probe.resolve({});await bridge.stop()}
+})
+
+test('便携包按生产资源白名单复制，双启动器对齐路径、媒体类型与安全头',async t=>{
+  const root=await temporary(t),dir=join(root,'白板')
+  await packWhiteboard({destination:dir})
+  const {serve}=await import(pathToFileURL(join(dir,'serve.mjs')))
+  const ps=await readFile(join(dir,'serve.ps1'),'utf8')
+  const bat=await readFile(join(dir,'启动教室白板.bat'),'utf8')
+  assert.match(bat,/where node[\s\S]+node serve\.mjs[\s\S]+else[\s\S]+powershell [^\r\n]*serve\.ps1/)
+  const files=await readdir(dir,{recursive:true})
+  assert.ok(!files.some(name=>/(^|[/\\])(?:\.|tests|README|server|fixtures)/.test(name)))
+  assert.deepEqual(JSON.parse(await readFile(join(dir,'cloud-config.json'))),{gatewayUrl:''})
+  const types=Object.fromEntries([...ps.matchAll(/'(\.\w+)'\s*=\s*'([^']+)'/g)].map(m=>m.slice(1)))
+  const pattern=ps.match(/\$allow = '(.+)'/)[1].replace('\\z','$')
+  const allowed=new RegExp(pattern)
+  assert.match(ps,/\$req\.RawUrl/)
+  assert.match(ps,/\$raw -cnotmatch \$allow/)
+  assert.match(ps,/FileAttributes\]::ReparsePoint/)
+  assert.match(ps,/Headers\['Host'\] -cne "127\.0\.0\.1:\$Port"/)
+  const headers=Object.fromEntries([...ps.matchAll(/AddHeader\('([^']+)', '([^']+)'\)/g)].map(m=>m.slice(1)))
+  assert.equal(Object.keys(headers).length,5)
+  async function get(url,method='GET',host='127.0.0.1:4831') {
+    const res={writeHead(status,headers){Object.assign(this,{status,headers});return this},end(body){this.body=body}}
+    await serve({url,method,headers:{host},socket:{localPort:4831}},res)
+    return res
+  }
+  const assets=(await readdir(new URL('../../web/',import.meta.url),{recursive:true,withFileTypes:true}))
+    .filter(file=>file.isFile()).map(file=>join(file.parentPath,file.name).replaceAll('\\','/').split('/web/').at(-1))
+    .filter(name=>/^(?:assets|js)\/|^(?:index\.html|salt-lake\.css)$/.test(name))
+  const extras=['assets/fonts/board.woff2','assets/fonts/board.woff','assets/fonts/board.ttf','assets/fonts/board.otf',
+    'offline-media/series/ten.json','offline-media/replays/g.json','offline-media/audio/g/2-0.m4a','offline-media/audio/g/p-12.m4a']
+  for (const file of extras) {
+    await mkdir(join(dir,file,'..'),{recursive:true})
+    await writeFile(join(dir,file),'测试')
+  }
+  for (const file of [...assets,'cloud-config.json','offline-media/index.json',...extras]) {
+    assert.ok(allowed.test(file),file)
+    const {status,headers:actual,body}=await get('/'+file+'?v=1','HEAD')
+    assert.equal(status,200,file)
+    assert.equal(body,undefined)
+    assert.ok(actual['Content-Length']>0)
+    assert.ok(actual['Content-Type'])
+    assert.equal(actual['Content-Type'],types[file.slice(file.lastIndexOf('.'))],file)
+    for (const [key,value] of Object.entries(headers)) assert.equal(actual[key],value)
+  }
+  assert.equal((await get('/offline-media/audio/g/p-12.m4a')).headers['Content-Type'],'audio/mp4')
+  assert.equal((await get('/','POST')).status,403)
+  assert.equal((await get('/','GET','127.0.0.1:9000')).status,403)
+  for (const bad of ['//index.html','/js/../index.html','/%2e%2e/index.html','/js%5cmain.js','/js/Main.JS','/.env.cloud.local',
+    '/js/main.js%00','/assets/art/.secret.json','/offline-media/audio/g/d-1-0.m4a','/offline-media/replays/g/director.json']) {
+    assert.equal(allowed.test(decodeURIComponent(bad.slice(1))),false,bad)
+    assert.equal((await get(bad)).status,404,bad)
+  }
+  await symlink(join(dir,'index.html'),join(dir,'js/linked.js'))
+  await symlink(join(dir,'js'),join(dir,'offline-media/audio/other'))
+  await writeFile(join(dir,'js/1-0.m4a'),'禁止读取')
+  assert.equal((await get('/js/linked.js')).status,403)
+  assert.equal((await get('/offline-media/audio/other/1-0.m4a')).status,403)
+})
+
+test('白板指令经网关和桥接器回到裁判，九席专场、步进、重试、终止与独立回执一致',async t=>{
+  const root=await temporary(t)
+  const {keys,cos,request}=relay()
+  let fail=true
+  const app=createApp({replayRoot:root,memoryRoot:join(root,'memory'),measure:()=>60000,
+    invoke:async(...args)=>{
+      if (fail) {fail=false;throw Error('测试断点')}
+      return invoke(...args)
+    }})
+  const bridge=createCloudBridge({app,cos,healthCheck:async()=>({cli:{codex:{probe:true,path:'内部路径'}},tts:{ready:true}})})
+  const cloud=createCloudTransport(gatewayUrl)
+  await bridge.start()
+  t.after(async()=>{cloud.lock();await app.close();await bridge.stop()})
+  const later=globalThis.setTimeout
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>later(fn,ms===750?0:ms,...args))
+  let pending=0
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const target=new URL(url)
+    assert.equal(target.origin,gatewayUrl)
+    const {status,data}=await request(target.pathname,options)
+    if (data.status==='pending') {
+      pending++
+      await bridge.poll()
+      await bridge.flush()
+    }
+    return Response.json(data,{status})
+  })
+  await assert.rejects(cloud.api('games',{data:{}}),/解锁/)
+  await cloud.unlock(keys.teacherPasscode)
+  const config={...preset(9),sheriff:true,focus:true}
+  config.seats.forEach((seat,i)=>{seat.model=GPT_MODELS[i]})
+  const start=await cloud.api('games',{data:{config,human:0,pace:'manual',speed:1,voice:false,
+    memory:false,blindStart:true,expectedGame:null}})
+  const {engine}=app.getActive()
+  assert.deepEqual(engine.config.seats.map(s=>s.model).sort(),GPT_MODELS.toSorted())
+  assert.ok(engine.config.focus && engine.config.sheriff && start.blindStart)
+  assert.equal(engine.config.self,'全程')
+  assert.ok(!engine.voice && !engine.useMemory && engine.postgame)
+  const control=(action,speed)=>cloud.api('director/control',{data:{expectedGame:start.game,action,speed}})
+  assert.equal((await control('pause')).pace.paused,true)
+  assert.equal((await control('speed',2)).pace.speed,2)
+  assert.equal((await control('resume')).pace.paused,false)
+  await control('step')
+  assert.ok(engine.fault?.retryable)
+  assert.equal((await control('retry')).fault,undefined)
+  assert.equal((await control('auto')).pace.mode,'auto')
+  assert.equal((await control('manual')).pace.mode,'manual')
+  const health=await cloud.api('health/probe')
+  assert.deepEqual(health.cli.codex,{probe:true})
+  assert.equal((await cloud.api('sync')).games,0)
+  await assert.rejects(cloud.api('director/control',{data:{action:'stop',expectedGame:'other'}}),/对局状态已变更/)
+  assert.equal(app.state().status,'running')
+  assert.equal((await control('stop')).status,'stopped')
+  assert.ok(pending>0)
+})
+
+test('直播公开发言、夜行重听与终局连播逐路径取签名，过期后只刷新原轨',async t=>{
+  const {cos,request,keys}=relay()
+  const prefix='/voice/g/',speech=prefix+'1-1.wav',privatePath=prefix+'d-2-0.wav'
+  const cues=[[0,'发言']]
+  const postgame=[1,2].map(id=>({id,audio:prefix+'p-'+id+'.wav',cues}))
+  const frames=[
+    {phase:'speak',audio:speech,cues},
+    {phase:'night',observer:{fx:'knife',audio:privatePath,cues}},
+    {phase:'end',postgame}
+  ].map((f,i)=>({...f,game:'g',seq:i+1,v:2}))
+  for (const f of frames) await cos.putJson('arena/live/frames/g/director/'+f.seq+'.json',f)
+  await cos.putJson('arena/live/state.json',{status:'ended',game:'g',directorSeq:3,heartbeatAt:Date.now()})
+  const media=[],polls=[]
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const target=new URL(url,origin)
+    if (target.origin===gatewayUrl) {
+      if (target.pathname.endsWith('/poll')) polls.push(target.search)
+      const {status,data}=await request(target.pathname+target.search,options)
+      return Response.json(data,{status})
+    }
+    media.push([target.hostname,target.pathname,options.headers])
+    if (media.length===3) return new Response(null,{status:403})
+    return new Response(voice)
+  })
+  const cloud=createCloudTransport(gatewayUrl)
+  t.after(cloud.lock)
+  await cloud.unlock(keys.teacherPasscode)
+  const ready=Promise.withResolvers(),received=[]
+  const source=cloud.connect('director',f=>{received.push(f);if(f.seq===3)ready.resolve()},()=>{},null,
+    {game:'g',links:{director:'director'},directorSeq:1})
+  t.after(source.close)
+  await ready.promise
+  const [day,night,end]=received,{signal}=new AbortController()
+  assert.equal(project(night).audio,undefined)
+  for (const [f,path] of [[day,project(day).audio],[night,project(night,true).audio],[night,privatePath],
+    ...project(end).postgame.map(item=>[end,item.audio])]) {
+    assert.equal((await mappedAudio(f,path,signal)).size,voice.length)
+  }
+  assert.equal(await mappedAudio(day,prefix+'unknown.wav',signal),undefined)
+  assert.deepEqual(media.map(([,path])=>path),['audio/g/1-1','audio-director/g/d-2-0','audio-director/g/d-2-0',
+    'audio-director/g/d-2-0','audio/g/p-1','audio/g/p-2'].map(key=>'/arena/'+key+'.m4a'))
+  assert.ok(media.every(([host,,headers])=>host==='memory.invalid' && !headers))
+  assert.deepEqual(polls,['?game=g&view=director&after=0','?game=g&view=director&after=1'])
+})
+
+test('只带离线目录也能观演，网关断开不丢合集，缺少映射时不回落到本机录音接口',async t=>{
+  const audio='/voice/g/1-1.wav',url='./offline-media/audio/g/1-1.m4a'
+  const meta={game:'g',status:'ended'}
+  const index={series:[{id:'ten'}],replays:[meta]}
+  const data={meta,frames:[{phase:'speak',game:'g',audio,cues:[[0,'发言']]}],offlineUrls:{[audio]:url}}
+  const calls=[]
+  t.mock.method(globalThis,'fetch',async(path,options)=>{
+    calls.push(path)
+    assert.equal(options.headers?.Authorization,undefined)
+    if (path.startsWith(gatewayUrl)) throw Error('断网')
+    if (path==='./offline-media/index.json') return Response.json(index)
+    if (path==='./offline-media/series/ten.json') return Response.json({leaderboard:[{powerScore:83}]})
+    if (path==='./offline-media/replays/g.json') return Response.json(data)
+    if (path===url) return new Response(voice)
+    return new Response(null,{status:404})
+  })
+  const offline=await detectCloud(new URLSearchParams())
+  assert.equal(offline.gateway,'')
+  assert.doesNotMatch(hall(offline),/老师遥控|自由组局/)
+  for (const transport of [offline,createCloudTransport(gatewayUrl,index)]) {
+    assert.deepEqual(await transport.api('series'),index.series)
+    assert.deepEqual(await transport.api('replays'),index.replays)
+    assert.equal((await transport.api('series/ten')).leaderboard[0].powerScore,83)
+    const replay=new ReplayDirector(await transport.api('replays/g?view=public'))
+    const {signal}=new AbortController()
+    assert.equal(await replay.preload(signal),0)
+    assert.equal((await replayAudio(replay,audio,replay.frame,false,signal)).size,voice.length)
+  }
+  delete data.offlineUrls
+  const broken=new ReplayDirector(await offline.api('replays/g?view=public'))
+  assert.equal(await broken.preload(new AbortController().signal),1)
+  assert.ok(!calls.some(p=>p.startsWith('/voice/')))
+  data.frames[0].observer={role:'狼人'}
+  await assert.rejects(offline.api('replays/g?view=public'))
 })
