@@ -884,14 +884,16 @@ test('代码助手结构化终稿允许重复回显与说明，拒绝冲突和�
   assert.equal(parse({result:JSON.stringify(valid)+' '+JSON.stringify(other)}), null)
 })
 
-test('全席鼓励自由博弈，禁用黑话的例词不变成打法教学', () => {
+test('全席生死沉浸、公开淘汰施压与长远推演，不植入人设框死或具体打法事例', () => {
   for (const kind of Object.keys(ACTIONS)) {
     const { systemPrompt } = compilePrompts(forKind(kind))
-    assert.match(systemPrompt, /人心、信任与信息的博弈.*别把.*公开辩论赛/)
-    assert.match(systemPrompt, /想象力.*撒谎.*搅乱局势.*打破常规节奏.*大胆/)
+    assert.match(systemPrompt, /生死存亡.*不要当.*看客.*裁判.*辩论者/s)
+    assert.match(systemPrompt, /公开淘汰.*公开评分与排名.*垫底出局/)
+    assert.match(systemPrompt, /一切欺骗.*无论身处哪个阵营，诚实都不是义务.*畅所欲言/)
+    assert.match(systemPrompt, /跳出眼前这一回合.*未来几轮的走势与连锁反应/)
     assert.match(systemPrompt, /真假掺半/)
     const guidance = systemPrompt.split('\n').filter(line => !line.startsWith('禁用晦涩')).join('\n')
-    assert.doesNotMatch(guidance, /自刀|冲锋|倒钩|悍跳/)
+    assert.doesNotMatch(guidance, /自刀|冲锋|倒钩|悍跳|挡刀|反串|性格牌|人设卡/)
   }
 })
 
@@ -911,8 +913,8 @@ test('全席行动、发言和复盘均用通俗中文，赛后答卷只含三�
   assert.match(compilePrompts(forKind('last')).systemPrompt,/离场前尽量留下关键判断和提醒.*不要轻易选‘过’/)
   const frame = {config:preset(5),roles:{1:'狼人'}}
   const review = postgamePrompts(frame,1,[])
-  assert.match(review.systemPrompt, /心理博弈.*信任.*出奇制胜.*被对手牵着走/)
-  assert.match(review.systemPrompt, /lessons.*时机.*虚实.*信息的节奏/)
+  assert.match(review.systemPrompt, /生死角力.*长远布局.*虚实欺骗.*被对手牵着走/)
+  assert.match(review.systemPrompt, /lessons.*预判后续走势.*打破常规.*以假乱真/)
   assert.deepEqual(review.jsonSchema.required,['speech','lessons','voice_emotion'])
   assert.equal(review.jsonSchema.additionalProperties,false)
   assert.equal(review.jsonSchema.properties.lessons.items.maxLength,60)
