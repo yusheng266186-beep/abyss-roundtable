@@ -127,6 +127,7 @@ test('六种身份物理隔离，只有本席私记，夜间全桌共用公开�
   assert.doesNotMatch(JSON.stringify(context(s, 4, 'check').private), /守卫|刀口|knife/)
   assert.doesNotMatch(JSON.stringify(context(s, 7, 'guard').private), /knife|check|poison|守中|成功/)
   assert.deepEqual(context(s, 8, 'medicine').turn.choices, [])
+  assert.throws(() => compilePrompts(context(s, 8, 'medicine')), /无行动资格/)
 })
 
 test('狼队每轮齐交才可见，队序裁决平票，离场后不获新夜情报', () => {
@@ -152,12 +153,14 @@ test('守卫空守清禁，女巫不可自救仍见刀、无解药时连空刀�
     const c = context(s, 5, 'medicine')
     assert.equal(c.private.knife, 5)
     assert.equal(c.turn.choices.some(a => a.action === '救'), self === '全程')
+    assert.equal(compilePrompts(c).systemPrompt.includes('全程自救'), self === '全程')
     assert.ok(!c.turn.choices.some(a => a.action === '毒' && a.target === 5))
   }
   s.knife = undefined
   assert.equal(context(s, 5, 'medicine').private.knife, '空刀')
   s.heal = false
   const blind = context(s, 5, 'medicine')
+  assert.doesNotMatch(compilePrompts(blind).systemPrompt, /全程自救|把解药留/)
   s.knife = 4
   assert.deepEqual(context(s, 5, 'medicine'), blind)
   assert.doesNotMatch(JSON.stringify(blind), /knife|空刀|guard|previousGuard/)
@@ -881,11 +884,35 @@ test('代码助手结构化终稿允许重复回显与说明，拒绝冲突和�
   assert.equal(parse({result:JSON.stringify(valid)+' '+JSON.stringify(other)}), null)
 })
 
+test('全席鼓励自由博弈，禁用黑话的例词不变成打法教学', () => {
+  for (const kind of Object.keys(ACTIONS)) {
+    const { systemPrompt } = compilePrompts(forKind(kind))
+    assert.match(systemPrompt, /人心、信任与信息的博弈.*别把.*公开辩论赛/)
+    assert.match(systemPrompt, /想象力.*撒谎.*搅乱局势.*打破常规节奏.*大胆/)
+    assert.match(systemPrompt, /真假掺半/)
+    const guidance = systemPrompt.split('\n').filter(line => !line.startsWith('禁用晦涩')).join('\n')
+    assert.doesNotMatch(guidance, /自刀|冲锋|倒钩|悍跳/)
+  }
+})
+
+test('常规发言首日精炼，次日起深挖，初票可主动弃票或跳出二选一', () => {
+  for (const day of [1, 2, 3]) {
+    const { systemPrompt } = compilePrompts(context({ ...game(), day }, 8, 'speak'))
+    assert.match(systemPrompt, day === 1 ? /建议40～90字/ : /建议80～160字/)
+    assert.doesNotMatch(systemPrompt, day === 1 ? /80～160字/ : /40～90字/)
+    assert.match(systemPrompt, /判断、试探或立场.*只有确无新信息.*选‘过’/)
+  }
+  const { systemPrompt } = compilePrompts(forKind('vote'))
+  assert.match(systemPrompt, /除自己外的任一在场活人.*信息不足.*平安日.*主动选择「弃票」/)
+  assert.match(systemPrompt, /不必.*二选一/)
+})
+
 test('全席行动、发言和复盘均用通俗中文，赛后答卷只含三项', () => {
-  assert.match(compilePrompts(forKind('speak')).systemPrompt,/除非确无新信息.*怀疑对象或站边理由/)
   assert.match(compilePrompts(forKind('last')).systemPrompt,/离场前尽量留下关键判断和提醒.*不要轻易选‘过’/)
   const frame = {config:preset(5),roles:{1:'狼人'}}
   const review = postgamePrompts(frame,1,[])
+  assert.match(review.systemPrompt, /心理博弈.*信任.*出奇制胜.*被对手牵着走/)
+  assert.match(review.systemPrompt, /lessons.*时机.*虚实.*信息的节奏/)
   assert.deepEqual(review.jsonSchema.required,['speech','lessons','voice_emotion'])
   assert.equal(review.jsonSchema.additionalProperties,false)
   assert.equal(review.jsonSchema.properties.lessons.items.maxLength,60)

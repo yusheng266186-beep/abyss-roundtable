@@ -57,7 +57,7 @@ export function preset(n=7) {
   const gods = {5:[0],6:[0,2],7:[0,1],8:[0,1,3],9:[0,1,2]}[n] || [0,1,2,3]
   const wolves = Math.floor(n/3)
   return {n, wolves, gods:gods.map(i=>GODS[i]), villagers:n-wolves-gods.length,
-    self:SELF[1], focus:false, sheriff:false, judgeVoice:JUDGE_VOICE,
+    self:SELF[2], focus:false, sheriff:false, judgeVoice:JUDGE_VOICE,
     seats:ids(n).map(id=>{
       const gender=presetGender(id)
       return {id,model:MODELS[id-1],voice:defaultVoice(gender,id),gender,coat:defaultCoat(gender,id)}

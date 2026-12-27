@@ -22,7 +22,10 @@ import {locks,loadPrefs,savePrefs} from '../js/controls.js'
 import {Director,scenes,examples,highlight,startCustom} from '../../tests/fixtures/mock-director.js'
 
 test('全部预设与自定义边界',()=>{
+  assert.deepEqual(SELF,['禁止','仅首夜','全程'])
+  assert.equal(preset().self,'全程')
   for (let n=5;n<=12;n++) {
+    assert.equal(preset(n).self,'全程')
     assert.deepEqual(validate(preset(n)),{errors:[],goal:n>=8?'屠边':'屠城'})
   }
   assert.deepEqual(preset().gods,['预言家','女巫'])
@@ -46,6 +49,8 @@ test('名单、连守、自救、越权和每种行动的第三次兜底',()=>{
   assert.deepEqual(targets('check'),[2,4])
   assert.deepEqual(targets('knife'),[1,2,4])
   assert.deepEqual(targets('revote'),[2])
+  assert.deepEqual(targets('medicine'),[1,2,4])
+  s.config.self='仅首夜'
   assert.deepEqual(targets('medicine'),[2,4])
   s.day=1
   assert.deepEqual(targets('medicine'),[1,2,4])

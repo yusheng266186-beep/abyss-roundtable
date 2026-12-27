@@ -1,5 +1,5 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto'
-import { ACTIONS, COATS_BY_GENDER, GODS, JUDGE_VOICE, MODELS, SELF, VOICES_BY_GENDER, around, choices, dawn,
+import { ACTIONS, COATS_BY_GENDER, GODS, JUDGE_VOICE, MODELS, VOICES_BY_GENDER, around, choices, dawn,
   defaultCoat, defaultVoice, describeBallot, hasLastWords, ids, isSpeech, knifeResult, label, mutual, numbers, preset, project,
   stripVoiceTags, tally, totals, validate, verdict, voiceGender } from '../web/js/protocol.js'
 import { rateMatch } from '../web/js/scoring.js'
@@ -18,7 +18,7 @@ export function normalizeConfig(input = {}) {
   if (!Number.isInteger(n) || n < 5 || n > 12) throw new RangeError('人数应为 5 至 12')
   const defaults = preset(n)
   const { wolves = defaults.wolves, gods = defaults.gods, villagers = n - wolves - gods?.length,
-    self = SELF[1], sheriff = false, focus = false, judgeVoice = defaults.judgeVoice, seats = [] } = input
+    self = defaults.self, sheriff = false, focus = false, judgeVoice = defaults.judgeVoice, seats = [] } = input
   if (!Array.isArray(gods) || !Array.isArray(seats) || seats.length > n ||
       typeof sheriff !== 'boolean' || typeof focus !== 'boolean' || typeof judgeVoice !== 'string') {
     throw new RangeError('板子格式无效')

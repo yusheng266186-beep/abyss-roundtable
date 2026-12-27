@@ -319,8 +319,10 @@ test('守卫离场无续守，空守清除禁令，重复查验只交付阵营',
 })
 
 test('三档自救、仅首夜不顺延、原始刀口与空刀、盲毒、双空瓶不请求', async () => {
+  assert.equal(normalizeConfig().self, '全程')
   for (const self of SELF) {
     const config = { n: 7, self }
+    assert.equal(normalizeConfig(config).self, self)
     const { witch } = setup(config)
     for (const day of [1, 2]) {
       const { calls } = await play(config, c => c.day === day && c.kind === 'knife' && choose(c, witch))
