@@ -1,7 +1,7 @@
 import {detectCloud} from './cloud-transport.js'
 import {assetUrl,fetchAsset,registerAssets,singleHtml} from './assets.js'
 import {preset,validate,ids,project,isSpeech,label,connect,totals,MODELS,GPT_MODELS} from './protocol.js'
-import {transport,replayAudio,replaySteps,nearestStep,previewStep,updateReplayTransport} from './replay-transport.js'
+import {transport,replayAudio,replaySteps,nearestStep,correspondingIndex,previewStep,updateReplayTransport} from './replay-transport.js'
 import {ReplayDirector,mappedAudio} from './replay-director.js'
 import {teacherButton,settings,lock,locks,bindRounds,entryMode,clearAdmin,liveAddress,shareAddress,loadPrefs,savePrefs} from './controls.js'
 import {mountLake} from './salt-lake-gl.js'
@@ -19,7 +19,10 @@ const query=new URLSearchParams(location.search)
 const dock=$('#dock'),dots=$('#parts'),popover=$('#popover')
 let speed=1,steps=[],scrubbing=false
 let clip,playRequest=0,nightEntry=false
-const observing=()=>!stream && god && !!frame?.observer && !frame.human && !frame.seat
+const authorized=()=>!!admin && !stream && (!cloud || cloud.unlocked)
+const humanGame=(f=frame)=>!!(f?.human || f?.seat || director?.hasHuman || liveStream && state.human)
+const canUpgrade=()=>authorized() && !humanGame()
+const observing=(f=frame)=>!stream && (!cloud || authorized()) && god && !!f?.observer && !humanGame(f)
 const sound=soundStage(voice)
 const prefs=loadPrefs()
 function prefer(patch) {
@@ -42,7 +45,8 @@ const unlockBar=$('#unlock')
 const broadcast={pace:'manual',voice:true,memory:true}
 let liveStream,state={status:'idle',links:{}},shareOrigin=cloud?'':location.origin
 const pendingLive=[]
-let stateVersion=0,refreshing,changing=false,probing=false,checking=false,loading,archiveVersion=0
+let stateVersion=0,refreshing,changing=false,probing=false,checking=false,loading,upgrading,archiveVersion=0
+let playingBeforeHall=false
 const probes={}
 const liveAuto=()=>state.pace?.mode==='auto' && !state.pace.paused && state.status==='running'
 const canJoin=()=>!!liveStream && state.blindStart && state.canTakeover
@@ -324,19 +328,18 @@ function controls() {
   for (const input of popover.querySelectorAll('[data-vol]')) volumeDisplay(input)
   for (const b of popover.querySelectorAll('[data-speech-mode],[data-speech-scale]'))
     b.setAttribute('aria-pressed',b.dataset.speechMode===prefs.speechMode || b.dataset.speechScale===prefs.speechScale)
-  const reason=locks(frame || {},god,stream)
-  if (cloud && admin && liveStream && !state.human && state.status==='running') reason.view=''
+  const reason=locks(humanGame()?{human:true,seat:frame?.seat}:frame || {},god,stream || !authorized(),canUpgrade())
   for (const [name,enabled,title] of [['reflection',prefs.showReflections,'身份倒影'],['thoughts',prefs.showThoughts,'导演心声']]) {
     for (const b of stage.querySelectorAll('[data-do="'+name+'"]')) {
       b.hidden=!frame && bar.contains(b)
       lock(b,frame?reason[name]:'请先进入导演透视',title)
-      b.setAttribute('aria-checked',!!frame && enabled && !reason[name])
+      b.setAttribute('aria-checked',observing() && enabled && !reason[name])
     }
   }
   if (!frame) return updateTransport()
   btn('auto').innerHTML=icon(playing?'pause':'auto')+(playing?'暂停':'自动演播')
   btn('auto').classList.toggle('playing',playing)
-  const label=frame.seat?(privateSeat?'本席私屏':'共屏 · 进入私屏'):frame.human?'真人共屏':observing()?'上帝透视':'学生盲猜'
+  const label=frame.seat?(privateSeat?'本席私屏':'共屏 · 进入私屏'):humanGame()?'真人共屏':observing()?'上帝透视':'学生盲猜'
   btn('view').innerHTML=icon(reason.view?'锁定':'view')+label
   lock(btn('view'),reason.view,frame.seat?'共屏与本席私屏切换':god?'切换到学生盲猜':'切换到上帝透视')
   const blocked=frame.seat?.turn?'请先在本席私屏定案，再重播本幕':''
@@ -906,7 +909,8 @@ function leaveStage() {
   stateVersion++
   archiveVersion++
   loading?.abort()
-  loading=null
+  upgrading?.abort()
+  loading=upgrading=null
   liveStream?.source.close()
   send?.close()
   director=liveStream=send=null
@@ -985,6 +989,7 @@ function closeSheet(clear=false) {
   if (inHall(panel)) btn('setup').setAttribute('aria-expanded',false)
   if (panel) sound.touch()
   panel=''
+  playingBeforeHall=false
   layer(sheet,false,clear)
   stage.classList.remove('setup','overlay')
   if (setupOpen && !clear) {
@@ -1024,6 +1029,7 @@ function refreshPanel() {
   sheet.scrollTop=0
 }
 function switchHall(name) {
+  let refreshed
   if (panel==='setup' && name!==panel) {
     stage.classList.remove('setup')
     if (view) visual(view,true)
@@ -1048,14 +1054,15 @@ function switchHall(name) {
       return
     }
     body.innerHTML=livePanel(cloud)
-    if (!cloud) $('.memory-library').ontoggle=refreshMemory
+    if (!cloud || admin) $('.memory-library').ontoggle=refreshMemory
     paintSession()
-    refreshState()
+    refreshed=refreshState()
     if (!cloud) health()
     archives()
   }
   body.scrollTop=0
   updateTransport()
+  return refreshed
 }
 function openPanel(name,id=0) {
   if (clip?.review) clearVoice()
@@ -1067,6 +1074,7 @@ function openPanel(name,id=0) {
     return switchHall(name)
   }
   closeSheet()
+  playingBeforeHall=!!director && auto && inHall(name)
   if (director) pause()
   sheet.className=name
   stage.classList.add('overlay')
@@ -1093,10 +1101,23 @@ function seekStep(position) {
   render(director.seek(steps[position-1].index),false,true)
   scrubbing=false
 }
-function showPreview(input) {
-  input.parentElement.classList.add('previewing')
-  previewStep(input.parentElement,steps,+input.value,observing(),director,privateSeat)
+function showPreview(input,position=+input.value) {
+  const track=input.parentElement
+  track.classList.add('previewing')
+  previewStep(track,steps,position,observing(),director,privateSeat)
+  const bubble=track.querySelector('.preview')
+  if (bubble.offsetWidth) {
+    const {left}=track.getBoundingClientRect(),edge=bubble.offsetWidth/2+8
+    bubble.style.left='clamp('+(edge-left)+'px,'+bubble.style.left+','+(innerWidth-left-edge)+'px)'
+  }
 }
+for (const event of ['pointerover','focusin']) dock.addEventListener(event,e=>{
+  const mark=e.target.closest('.marks button')
+  if (mark) showPreview(dock.querySelector('.track input'),+mark.dataset.mark)
+})
+for (const event of ['pointerout','focusout']) dock.addEventListener(event,e=>{
+  if (e.target.closest('.marks button')) e.target.closest('.track').classList.remove('previewing')
+})
 dock.addEventListener('pointerdown',e=>{
   if (!e.target.matches('.track input')) return
   e.target.setPointerCapture(e.pointerId)
@@ -1158,9 +1179,9 @@ sheet.onclick=e=>{
     if (b.dataset.series) return openSeries(b)
     if (b.dataset.section) return scrollSeries(b.dataset.section)
     if (b.dataset.watch) return playRecording(b.dataset.game,b.dataset.watch)
-    if (b.dataset.remove) return removeRecording(b)
-    if (b.dataset.backfill) return backfillRecording(b)
-    if (b.dataset.clear!==undefined) return clearMemory(b)
+    if (admin && b.dataset.remove) return removeRecording(b)
+    if (admin && b.dataset.backfill) return backfillRecording(b)
+    if (admin && b.dataset.clear!==undefined) return clearMemory(b)
   }
   if (b.dataset.hall) {
     if (b.dataset.hall!==panel) openPanel(b.dataset.hall)
@@ -1384,7 +1405,7 @@ async function decide() {
 function drawTeacher() {
   $('#idle [data-do=setup]').hidden=!admin
   $('#idle .teacher')?.remove()
-  if (cloud.gateway) $('#idle .entrances').insertAdjacentHTML('beforeend',teacherButton(admin))
+  if (cloud.gateway && !cloud.spectator) $('#idle .entrances').insertAdjacentHTML('beforeend',teacherButton(admin))
 }
 function showTeacher() {
   if (admin) return cloud.lock()
@@ -1407,11 +1428,18 @@ sheet.addEventListener('submit',async event=>{
     await attempt
     if (!form.isConnected || !inHall(panel)) return cloud.lock()
     admin=true
-    const page=panel
-    enterIdle()
+    const page=panel,watching=liveStream
     drawTeacher()
-    openPanel(page)
-    if (page==='setup') refreshState()
+    controls()
+    sheet.innerHTML=hall(cloud)
+    const refreshed=switchHall(page)
+    if (watching) {
+      await (refreshed || refreshState())
+      if (watching!==liveStream || !authorized()) return
+      watchLive(canUpgrade()?'director':'public')
+    } else if (director && canUpgrade() && !frame.observer) {
+      return upgradeReplay(playingBeforeHall)
+    } else if (page==='setup') refreshState()
     notice('老师遥控已解锁')
   } catch (error) {notice(error.message)}
   finally {button.disabled=false}
@@ -1450,7 +1478,7 @@ function logout(message='已退出导演台 · 重新授权请使用新的导演
 }
 async function api(path,{data,method=data?'POST':'GET',signal}={}) {
   const epoch=sessionEpoch
-  if (cloud) return cloud.api(path,{data,signal})
+  if (cloud) return cloud.api(path,{data,method,signal})
   if (!admin) throw Error('仅本机导演可操作')
   const res=await fetch('/api/'+path,{method,signal,credentials:'same-origin',
     headers:{'X-Admin-Session':csrfToken,...(data && {'Content-Type':'application/json'})},
@@ -1472,9 +1500,9 @@ function paintSession() {
   if (panel!=='live') return
   const target=$('#session')
   const html=cloud?cloudSession(state,!!liveStream,cloud):sessionPanel(state,!!liveStream,shareOrigin)
-  if (cloud && admin && state.health && !probing) {
+  if (cloud && admin && !probing) {
     const lamps=$('#lamps')
-    const report=healthLamps(state.health,probes)
+    const report=state.health?healthLamps(state.health,probes):state.online?'正在读取家里主机状态…':'等待家里主机上线'
     if (lamps.content!==report) {lamps.innerHTML=report;lamps.content=report}
   }
   if (target.content!==html) {
@@ -1507,13 +1535,13 @@ function drainLive() {
     showLive(pendingLive.shift())
   }
 }
-function listen(url,game) {
+function listen(url,game,switching=false) {
   let epoch=sessionEpoch
   const status=value=>{
     if (epoch!==sessionEpoch) return
     if (value==='closed') return enterIdle(connectionText.closed)
     connection=value
-    statusLine(frame && value==='connected'?'':connectionText[value])
+    statusLine(frame && (value==='connected' || value==='connecting')?'':connectionText[value])
   }
   const receive=f=>{
     if (epoch!==sessionEpoch) return
@@ -1526,6 +1554,12 @@ function listen(url,game) {
       clearProjection()
     }
     if (connection==='connecting') connection='connected'
+    if (switching && frame) {
+      switching=false
+      replaceProjection(f)
+      if (!cloud) refreshState()
+      return
+    }
     // 私屏待决、撤权和跨局从不排队。其余同局快照可在原声收尾后依序显示。
     if (f.seat?.turn || frame?.seat?.turn || paused || (frame?.result && f.result)) {
       pendingLive.length=0
@@ -1545,16 +1579,28 @@ function listen(url,game) {
   return source
 }
 function watchLive(track) {
-  if (state.status!=='running') return
+  const switching=!!liveStream && liveStream.game===state.game
+  if (state.status!=='running' && !(switching && state.status==='ended')) return
   const {game,links,pace}=state
-  const chosen=track || (liveStream?.game===game && liveStream.url)
-  const url=cloud?(links[chosen] || liveAddress(state) || links.public):liveAddress(state)
-  if (liveStream?.url===url && connection==='connected') return closeSheet()
-  enterIdle()
-  god=url===links.director
+  const chosen=track || (switching && liveStream.track)
+  const url=!authorized() || state.human?links.public:links[chosen] || liveAddress(state) || links.public
+  if (switching && liveStream.url===url && liveStream.admin===admin && connection==='connected') return closeSheet()
+  if (switching) {
+    liveStream.source.close()
+    pendingLive.length=0
+    closeSheet(true)
+    showSettings(false)
+    // 降权先同步撤下旧轨的文字、倒影、音源与签名，不等公开轨到达。
+    if (frame?.observer && url===links.public) {
+      god=false
+      const {observer,...shared}=project(frame)
+      replaceProjection(shared)
+    }
+  } else enterIdle()
+  god=!!links.director && url===links.director
   syncPace(pace)
-  liveStream={game,url,source:listen(url,game)}
-  statusLine(connectionText.connecting)
+  liveStream={game,url,track:god?'director':'public',admin,source:listen(url,game,switching && !!frame)}
+  controls()
 }
 async function reconnect() {
   if (stream) {
@@ -1580,18 +1626,18 @@ function applyState(next) {
   const previous=state
   state={lanOrigins:previous.lanOrigins,...next}
   if (!cloud && shareOrigin!==location.origin && !state.lanOrigins?.includes(shareOrigin)) shareOrigin=location.origin
-  if ((state.status==='stopped' && previous.status==='running') || (liveStream && state.status==='idle')) {
+  if (liveStream && state.status==='idle' ||
+      !director && !loading && previous.status==='running' && state.status==='stopped') {
     enterIdle()
     return notice('本局已终止 · 录像已归档')
   }
   if (liveStream) {
-    if (cloud && (state.game!==liveStream.game || liveStream.url==='director' && !state.links.director)) {
+    if (state.game!==liveStream.game || !state.links[liveStream.track]) {
       enterIdle()
-      if (state.status==='running' && state.online) watchLive()
+      if (state.status==='running' && (!cloud || state.online)) watchLive()
       return
     }
-    if (!cloud && (state.game!==liveStream.game || liveAddress(state)!==liveStream.url && state.status==='running')) watchLive()
-    else if (state.status==='failed') {
+    if (state.status==='failed') {
       enterIdle(cloud && !admin?'本局直播已停止':'本局故障停局 · 请在真实对局与录像中查看详情')
     } else {
       syncPace(state.pace)
@@ -1700,7 +1746,10 @@ async function health(active=false) {
   try {
     const status=await api(active?'health/probe':'health',active?{data:{}}:{})
     if (epoch!==sessionEpoch) return
-    if (cloud) notice('家里主机已完成体检')
+    if (cloud) {
+      state.health=status
+      notice('家里主机已完成体检')
+    }
     if (active) for (const [key,value] of Object.entries(status.cli)) probes[key]=value.probe
     if (panel==='live' && (active || !probing)) $('#lamps').innerHTML=healthLamps(status,probes)
   } catch {
@@ -1743,8 +1792,8 @@ async function backfillRecording(button) {
   try {
     const result=await api('replays/'+encodeURIComponent(button.dataset.backfill)+'/postgame',{data:{}})
     if (epoch!==sessionEpoch) return
-    const count=result.postgame.filter(item=>item.audio).length
-    notice(result.warning || result.postgameCount+' 席赛后复盘已归档 · '+count+' 段原声')
+    const audio=result.postgame?' · '+result.postgame.filter(item=>item.audio).length+' 段原声':''
+    notice(result.warning || result.postgameCount+' 席赛后复盘已归档'+audio)
     if (panel==='live') archives()
   } catch (error) {
     if (epoch!==sessionEpoch) return
@@ -1754,7 +1803,7 @@ async function backfillRecording(button) {
   }
 }
 async function archives() {
-  if (!cloud) refreshMemory()
+  if (!cloud || admin) refreshMemory()
   const version=++archiveVersion
   const local=cloud?.offline
   if (local?.replays?.length) {
@@ -1799,6 +1848,10 @@ async function removeRecording(button) {
   try {
     await api('replays/'+encodeURIComponent(button.dataset.remove),{method:'DELETE'})
     if (epoch!==sessionEpoch) return
+    if (director && frame.game===button.dataset.remove) {
+      enterIdle()
+      return openPanel('live')
+    }
     await refreshState()
     if (epoch===sessionEpoch && panel==='live') archives()
   } catch (error) {
@@ -1808,6 +1861,7 @@ async function removeRecording(button) {
   }
 }
 async function playRecording(game,track) {
+  if (track==='director' && !authorized()) return
   enterIdle()
   const epoch=sessionEpoch,controller=loading=new AbortController()
   const {signal}=controller
@@ -1816,12 +1870,13 @@ async function playRecording(game,track) {
     const record=await api('replays/'+encodeURIComponent(game)+'?view='+track,{signal})
     if (epoch!==sessionEpoch || signal.aborted) return
     const replay=new ReplayDirector(record)
+    replay.hasHuman=!!(record.meta?.hasHuman || record.meta?.human)
     const missing=await replay.preload(signal)
     if (epoch!==sessionEpoch || signal.aborted) return
     loading=null
     statusLine('')
     director=replay
-    god=track==='director'
+    god=track==='director' && !replay.hasHuman
     auto=true
     render(director.frame,true,true)
     notice(missing?missing+' 段录音缺失 · 保留字幕':'录像与原声已载入 · 可断网回放')
@@ -1829,6 +1884,34 @@ async function playRecording(game,track) {
     if (epoch===sessionEpoch && !signal.aborted) enterIdle(error.message)
   } finally {
     if (loading===controller) loading=null
+  }
+}
+async function upgradeReplay(resume=false) {
+  if (!director || !canUpgrade() || upgrading) return
+  const source=director,controller=upgrading=new AbortController()
+  const {signal}=controller
+  const game=frame.game
+  notice('正在接入本局全知回放…')
+  try {
+    const record=await api('replays/'+encodeURIComponent(game)+'?view=director',{signal})
+    if (signal.aborted || director!==source || !canUpgrade()) return
+    const replay=new ReplayDirector(record)
+    if (record.meta?.hasHuman || record.meta?.human || replay.frames.some(f=>f.game!==game || f.human || f.seat)) {
+      throw Error('无法切换至本局导演轨')
+    }
+    const next=replay.seek(correspondingIndex(source,replay))
+    if (!next.observer) throw Error('本幕没有可用的导演轨')
+    // 保留公开原声缓存，夜行录音在切换后预取，不让整局下载拖住当前幕。
+    replay.audio=source.audio
+    director=replay
+    god=true
+    replaceProjection(next,resume)
+    notice('上帝透视 · 已接入本局全知回放')
+    await replay.preload(signal)
+  } catch (error) {
+    if (!signal.aborted) notice(error.message)
+  } finally {
+    if (upgrading===controller) upgrading=null
   }
 }
 function samePublicVoice(next) {
@@ -1858,6 +1941,34 @@ function refreshProjection(next) {
   }
   controls()
   if (auto && !due && voice.ended) schedule(320)
+}
+function replaceProjection(target,resume=false) {
+  const frozen=paused && !resume
+  const same=frame.day===target.day && frame.phase===target.phase && frame.speaker===target.speaker
+  const next=project(target,observing(target),privateSeat)
+  if (resume) auto=true
+  if (same && !target.seat && (samePublicVoice(next) || !clip && !next.audio && next.line===view.line)) {
+    frame=target
+    refreshProjection(next)
+    if (resume) resumeStage()
+  } else {
+    showSettings(false)
+    closeSheet(true)
+    render(target,!frozen && (!director || auto || !voice.paused),true)
+    if (frozen && !remotePaused) pause()
+  }
+}
+function switchView(forceGod=false) {
+  if (frame.seat) privateSeat=!privateSeat
+  else {
+    if (stream || humanGame() || cloud && !authorized()) return
+    if (liveStream) return watchLive(forceGod || !god?'director':'public')
+    if (!frame.observer) return upgradeReplay()
+    god=forceGod || !god
+  }
+  replaceProjection(frame)
+  notice(frame.seat?(privateSeat?'本席私屏 · 请勿共屏':'共屏 · 仅公开信息'):god?'上帝透视':'学生盲猜')
+  drainLive()
 }
 const actions={
   teacher:showTeacher,cancelTeacher:()=>$('#teacher-access')?.remove(),cloudSync:syncCloud,
@@ -1940,36 +2051,23 @@ const actions={
   full:()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>notice('当前浏览器未开放全屏')),
   fold:()=>{showSettings(false);bar.hidden=!bar.hidden;$('#unfold').hidden=!bar.hidden;updateTransport()},
   reflection:()=>{
-    prefer({showReflections:!prefs.showReflections})
+    if (!observing() && !canUpgrade()) return
+    prefer({showReflections:!observing() || !prefs.showReflections})
     lake?.toggleReflections(prefs.showReflections)
+    if (!observing()) return switchView(true)
     controls()
     notice('身份倒影 · '+(prefs.showReflections?'开':'关'))
   },
   thoughts:()=>{
+    if (!observing() && !canUpgrade()) return
     if (below.matches('.expanded')) toggleRoll(below)
-    prefer({showThoughts:!prefs.showThoughts})
+    prefer({showThoughts:!observing() || !prefs.showThoughts})
+    if (!observing()) return switchView(true)
     if (!view.dialogue) innerVoice(view)
     controls()
     notice('导演心声 · '+(prefs.showThoughts?'开':'关'))
   },
-  view:()=>{
-    if (cloud && liveStream && admin && state.status==='running' && !state.human) {
-      return watchLive(god?'public':'director')
-    }
-    if (frame.seat) privateSeat=!privateSeat
-    else god=!god
-    const next=project(frame,observing(),privateSeat)
-    if (samePublicVoice(next)) {
-      refreshProjection(next)
-    } else {
-      const current=frame,frozen=paused
-      clearProjection()
-      render(current,!frozen,true)
-      if (frozen && !remotePaused) pause()
-    }
-    notice(frame.seat?(privateSeat?'本席私屏 · 请勿共屏':'共屏 · 仅公开信息'):god?'上帝透视':'学生盲猜')
-    drainLive()
-  },
+  view:switchView,
   setup:()=>{if (!stream || !frame) openPanel(cloud && !admin?'live':'setup')},log:()=>openPanel('log'),matrix:()=>openPanel('log',1),close:()=>closeSheet(),
   own:()=>openPanel('journal'),thread:()=>openPanel('log','thread'),
   recap:()=>{

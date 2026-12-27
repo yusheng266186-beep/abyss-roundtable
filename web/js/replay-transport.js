@@ -69,6 +69,21 @@ export function nearestStep(steps,index) {
   return next
 }
 
+// 两轨各自编号。先折叠导演轨多出的夜行，按公开幕次核对发言人，再兼容缺帧旧录像。
+export function correspondingIndex(source,replay) {
+  const current=source.frame
+  const shared=timeline(replay,false)
+  const matches=step=>{
+    const f=replay.frames[step.index]
+    return f.day===current.day && f.phase===current.phase && f.speaker===current.speaker && f.kind===current.kind
+  }
+  const same=shared[source.index]
+  if (same && matches(same)) return same.index
+  const candidates=shared.filter(matches)
+  const distance=({index})=>Math.abs((replay.frames[index].seq ?? index)-(current.seq ?? source.index))
+  return (candidates.length?candidates:shared).reduce((best,step)=>distance(step)<distance(best)?step:best).index
+}
+
 export function transport() {
   return '<div class="quick-nav"><div class="rounds" role="group" aria-label="轮次快跳"></div>'+
     toggle('skipWait','跳过等待')+'<button data-do="jumpEnd" hidden>'+icon('卷宗')+'直达复盘馆</button></div>'+
@@ -77,7 +92,7 @@ export function transport() {
     '<span class="preview" aria-hidden="true"></span><div class="marks"></div></div>'+speeds()+toggle('pin','固定时间条')+'</div>'
 }
 
-export function previewStep(track,steps,position,observer,director,privateSeat) {
+function stepLabel(steps,position,observer,director,privateSeat) {
   const step=steps[position-1]
   const f=project(director.frames[step.index],observer,privateSeat)
   const when='第 '+f.day+(f.phase==='night'?' 夜':' 天')
@@ -86,8 +101,12 @@ export function previewStep(track,steps,position,observer,director,privateSeat) 
   const mark=f.phase==='night' && f.fx==='night'?nodes.night:step.mark
   const title=speeches[f.phase] && f.speaker?seat+f.config.seats[f.speaker-1].model+' '+speeches[f.phase]:
     seat+(mark || f.title.replace(/^第 \d+ [夜天] · /,''))
+  return '第 '+position+' 幕 · '+when+' · '+title
+}
+
+export function previewStep(track,steps,position,observer,director,privateSeat) {
   const bubble=track.querySelector('.preview')
-  bubble.textContent='第 '+position+' 幕 · '+when+' · '+title
+  bubble.textContent=stepLabel(steps,position,observer,director,privateSeat)
   bubble.style.left=(position-1)*100/Math.max(1,steps.length-1)+'%'
   return bubble.textContent
 }
@@ -108,19 +127,21 @@ export function updateReplayTransport(root,{director,observer,current,steps,auto
   input.disabled=steps.length===1
   input.style.setProperty('--progress',(current-1)*100/Math.max(1,steps.length-1)+'%')
   bar.querySelector('output').textContent=current+' / '+steps.length+' 幕'
-  input.setAttribute('aria-valuetext',previewStep(input.parentElement,steps,current,observer,director,privateSeat))
+  input.setAttribute('aria-valuetext',stepLabel(steps,current,observer,director,privateSeat))
   const play=bar.querySelector('[data-do=playReplay]')
   play.innerHTML=icon(auto?'pause':'auto')
   play.disabled=!!(frame.seat?.turn || frame.result)
   const marks=bar.querySelector('.marks')
   const key=[frame.game,observer,steps.map(s=>s.index).join(',')].join('/')
   if (key!==marks.dataset.key) {
+    input.parentElement.classList.remove('previewing')
+    bar.querySelector('.preview').textContent=''
     marks.dataset.key=key
     marks.style.setProperty('--intervals',Math.max(1,steps.length-1))
     root.querySelector('.rounds').innerHTML=roundButtons(steps)
     root.querySelector('[data-do=jumpEnd]').hidden=!steps.some(step=>step.mark===nodes.end)
     marks.innerHTML=steps.map(({mark,day},i)=>mark?'<button data-mark="'+(i+1)+'" data-event="'+mark+
-      '" style="left:'+i*100/Math.max(1,steps.length-1)+'%" title="第 '+safe(day)+' 轮 · '+mark+' · 第 '+(i+1)+' 幕" aria-label="第 '+safe(day)+' 轮'+mark+'"></button>':'').join('')
+      '" style="left:'+i*100/Math.max(1,steps.length-1)+'%" aria-label="第 '+safe(day)+' 轮 · '+mark+' · 第 '+(i+1)+' 幕"></button>':'').join('')
   }
   for (const button of root.querySelectorAll('[data-round-jump]')) {
     const active=+button.dataset.roundJump===frame.day

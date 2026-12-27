@@ -7,7 +7,7 @@ import {logPanel,profile,report,journal,seatVote} from '../js/panels.js'
 import assert from 'node:assert/strict'
 import {simulations,story,annotate} from '../../tests/fixtures/sim-scenarios.js'
 import {timeline} from '../../tests/fixtures/fixture-timeline.js'
-import {timeline as replayTimeline,nearestStep} from '../js/replay-transport.js'
+import {timeline as replayTimeline,nearestStep,correspondingIndex} from '../js/replay-transport.js'
 import {audit} from '../../tests/fixtures/projection-audit.js'
 import {match} from '../../tests/fixtures/match.js'
 import {readFileSync,readdirSync} from 'node:fs'
@@ -18,7 +18,7 @@ import {paintLake} from '../js/lake-fx.js'
 import {soundStage,seatPan,flipTime} from '../js/sfx.js'
 import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,stripVoiceTags,ACTIONS,
   COATS_BY_GENDER,voiceGender,seatGender,defaultCoat,MODELS} from '../js/protocol.js'
-import {locks,loadPrefs,savePrefs} from '../js/controls.js'
+import {locks,loadPrefs,savePrefs,teacherForm} from '../js/controls.js'
 import {Director,scenes,examples,highlight,startCustom} from '../../tests/fixtures/mock-director.js'
 
 test('全部预设与自定义边界',()=>{
@@ -1747,6 +1747,39 @@ test('身份倒影和心声偏好不授予透视权限，私屏只允许切换�
     else if (god) assert.ok(reason.view)
   }
   assert.deepEqual(locks(director,true),{view:'',reflection:'',thoughts:''})
+})
+
+test('老师解锁栏不展示地址，缩放白板保留晶体、倍速和固定开关',()=>{
+  const form=teacherForm('https://gateway.invalid')
+  assert.match(form,/id="teacher-code"/)
+  assert.doesNotMatch(form,/gateway|https?:\/\//)
+  const css=readFileSync(new URL('../salt-lake.css',import.meta.url),'utf8')
+  const desktop=css.replace(/@media \(max-width:640px\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/g,'')
+  assert.doesNotMatch(desktop,/(?:\.marks|#dock [^{}]*(?:\.segments|data-do=pin))[^{}]*\{[^{}]*display:\s*none/)
+  const colors=['毒药','奶穿','揭票'].map(event=>css.match(new RegExp(
+    '\\.marks \\[data-event='+event+'\\]\\s*\\{--crystal:(#[a-f0-9]+)'))?.[1])
+  assert.ok(colors.every(Boolean))
+  assert.equal(new Set(colors).size,3)
+})
+
+test('授权导演可从公开轨或盲猜直开三项开关，独立观众和真人局不获透视',()=>{
+  const full=highlight(1).frame
+  for (const frame of [full,{...full,observer:undefined}]) {
+    for (const god of [false,true]) {
+      assert.deepEqual(locks(frame,god,false,true),{view:'',reflection:'',thoughts:''})
+      for (const restricted of [locks(frame,god,true,true),locks({...frame,human:1},god,false,true)]) {
+        assert.ok(restricted.view && restricted.reflection && restricted.thoughts)
+      }
+      const seat=locks({...frame,seat:{id:1}},god,false,true)
+      assert.ok(seat.reflection && seat.thoughts)
+    }
+  }
+  const publicOnly=locks({...full,observer:undefined},false,false,false)
+  assert.ok(publicOnly.view && publicOnly.reflection && publicOnly.thoughts)
+  const source={index:1,frame:{seq:12,day:2,phase:'speak',speaker:3}}
+  const frames=[{seq:1,day:1,phase:'night'},{seq:2,day:1,phase:'dawn'},
+    {...source.frame,seq:7},{...source.frame,seq:12,speaker:2},{...source.frame,seq:13}]
+  assert.equal(correspondingIndex(source,{frames}),4)
 })
 
 test('回放过滤兼容原签名，保留首幕、遗言、关键事件与终局，重算最近合法幕次',()=>{

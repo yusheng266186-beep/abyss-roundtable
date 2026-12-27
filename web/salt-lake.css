@@ -367,12 +367,14 @@ h1 .etch {width:.62em;height:.62em;color:#936549;stroke-width:1.12}
 .transport {display:flex;align-items:center;gap:.15rem;white-space:nowrap;font:500 .21rem var(--sans);min-height:.64rem}
 .transport output {min-width:1.28rem;font-variant-numeric:tabular-nums}
 .transport [data-do=playReplay] {color:var(--gold);font-size:.27rem;padding:.07rem}
-.track {position:relative;flex:1;margin:0 .24rem 0 .06rem;height:.74rem}
-.track input {--progress:0%;position:absolute;inset:0 auto auto 0;width:100%;height:.46rem;margin:0;cursor:ew-resize;touch-action:none;
+.track {position:relative;flex:1;margin:0 .24rem 0 .06rem;height:max(49px,.74rem);
+  --thumb:max(12px,.15rem);--events:max(22px,.29rem)}
+.track input {--progress:0%;position:absolute;inset:0 auto auto 0;width:100%;height:calc(100% - var(--events));margin:0;cursor:ew-resize;touch-action:none;
   background:linear-gradient(90deg,var(--gold) var(--progress),#deeff036 var(--progress)) center/100% .02rem no-repeat}
 .track input::-webkit-slider-runnable-track {height:.02rem;background:transparent}
 .track input::-moz-range-track {height:.02rem;background:transparent}
-.track input::-webkit-slider-thumb {margin-top:-.065rem}
+.track input[type=range]::-webkit-slider-thumb {width:var(--thumb);height:var(--thumb);margin-top:calc((.02rem - var(--thumb)) / 2)}
+.track input[type=range]::-moz-range-thumb {width:var(--thumb);height:var(--thumb)}
 input[type=range]::-webkit-slider-thumb {appearance:none;width:.15rem;height:.15rem;border:0;border-radius:50%;
   background:currentColor;box-shadow:0 0 .08rem #f3d8a668}
 input[type=range]::-moz-range-thumb {width:.15rem;height:.15rem;border:0;border-radius:50%;
@@ -383,17 +385,25 @@ input[type=range]:focus-visible::-webkit-slider-thumb {box-shadow:0 0 0 .06rem r
 input[type=range]:focus-visible::-moz-range-thumb {box-shadow:0 0 0 .06rem rgba(240,213,164,.26),0 0 .14rem #f3d8a6cc}
 .track input:disabled {opacity:.53;cursor:default}
 .preview {position:absolute;bottom:176%;z-index:1;transform:translateX(-50%);opacity:0;pointer-events:none;transition:opacity .22s;
-  border-radius:.14rem;background:#06212edb;box-shadow:0 .06rem .25rem #010a1230;
+  width:max-content;max-width:70vw;white-space:normal;
+  border-radius:.14rem;background:#06212ef7;box-shadow:0 .06rem .25rem #010a1230;
   padding:.065rem .15rem;color:var(--gold);font-size:.2rem}
 .track.previewing .preview {opacity:1}
-.marks {position:absolute;inset:.46rem .075rem auto}
-.marks button {position:absolute;display:grid;place-items:center;transform:translateX(-50%);width:min(.35rem,100% / var(--intervals));min-height:0;height:.27rem;padding:0}
-.marks button:before {content:"";background:#e2cb9d;width:.055rem;height:.055rem;border-radius:.01rem;transform:rotate(45deg)}
-.marks [data-event=入夜]:before,.marks [data-event=黎明]:before {border-radius:50%;background:transparent;border:1px solid #a6def4}
-.marks [data-event=黎明]:before {background:#a6def4}
-.marks [data-event=开枪]:before {border-radius:50%;background:#ff8869}
-.marks [data-event=终局]:before {background:#ff8869}
-.marks button:hover:before {box-shadow:0 0 .08rem #ffe2ac88}
+/* 晶体中心与滑块的有效行程对齐，热区在手柄下方，相邻事件各占一幕。 */
+.marks {position:absolute;inset:auto calc(var(--thumb) / 2) 0;height:var(--events)}
+.marks button {position:absolute;display:grid;place-items:center;transform:translateX(-50%);padding:0;
+  width:min(34px,100% / var(--intervals));height:100%;--crystal:var(--gold)}
+.marks button:before {content:"";width:clamp(4px,61%,max(7px,.085rem));aspect-ratio:1;border-radius:18%;transform:rotate(45deg);
+  background:linear-gradient(135deg,#ffffffad,transparent 47%,#0002),var(--crystal);
+  box-shadow:0 0 max(4px,.075rem) color-mix(in srgb,var(--crystal) 58%,transparent);transition:scale .18s,filter .18s}
+.marks :is([data-event=入夜],[data-event=黎明]) {--crystal:#93deff}
+.marks :is([data-event=入夜],[data-event=黎明]):before {border-radius:50%}
+.marks :is([data-event=密谋],[data-event=落刀],[data-event=放逐],[data-event=开枪],[data-event=终局]) {--crystal:#ff5262}
+.marks :is([data-event=守护],[data-event=查验],[data-event=解药]) {--crystal:#58e8c4}
+.marks [data-event=毒药] {--crystal:#bd91ff}
+.marks [data-event=奶穿] {--crystal:#ff4bb0}
+.marks [data-event=揭票] {--crystal:#ffcd62}
+.marks button:is(:hover,:focus-visible):before {scale:1.4;filter:brightness(1.25)}
 #dock {position:absolute;bottom:.79rem;left:.54rem;right:.54rem;z-index:3;padding:.03rem .18rem;color:var(--paper);
   background:rgba(4,20,30,.62);-webkit-backdrop-filter:blur(.16rem);backdrop-filter:blur(.16rem);
   border:1px solid var(--line);border-radius:.17rem;animation:float-in .36s both}
@@ -407,8 +417,6 @@ input[type=range]:focus-visible::-moz-range-thumb {box-shadow:0 0 0 .06rem rgba(
 .quick-nav .toggle {background:var(--layer)}
 .rounds [aria-current=true],.quick-nav [aria-checked=true] {color:var(--gold);background:var(--selected)}
 .quick-nav [data-do=jumpEnd] {color:#ffe4ae}
-.marks :is([data-event=密谋],[data-event=落刀],[data-event=放逐]):before {background:#ff9677}
-.marks :is([data-event=守护],[data-event=查验],[data-event=解药]):before {background:#84dbc9}
 .docked #notice {bottom:var(--safe-bottom)}
 .overlay #notice {bottom:auto;top:.5rem;background:#052433bf;border-radius:.35rem;padding:.05rem .23rem}
 
@@ -867,11 +875,9 @@ th {color:var(--gold);font-weight:500}
   #dock button,#stage #popover button,.volume input {min-width:44px;min-height:44px}
   #dock .rounds button {flex:none;padding-inline:10px}
   #dock .transport output {min-width:80px}
-  #dock .transport .segments,#dock [data-do=pin],#dock .marks {display:none}
-  .track,.track input {height:44px}
-  .track input::-webkit-slider-thumb {width:16px;height:16px;margin-top:-7px}
-  .track input::-moz-range-thumb {width:16px;height:16px}
-  .preview {bottom:223%;font-size:14px;padding:6px 9px;max-width:70vw;white-space:normal;width:max-content}
+  #dock .segments [data-speed],#dock [data-do=playReplay] {font-size:14px;padding-inline:6px}
+  .track {height:49px;--thumb:16px;--events:22px;margin-inline:4px 10px}
+  .preview {bottom:210%;font-size:14px;padding:6px 9px}
   #popover {bottom:var(--bar-height);right:6px;width:min(410px,96vw);max-height:calc(100dvh - var(--bar-height) - 6px);
     padding:10px 15px;font-size:15px}
   #popover :is(h3,button,.volume output) {font-size:15px}
@@ -978,6 +984,9 @@ th {color:var(--gold);font-weight:500}
 #stage.paused :is(#seats,#report,#summary,#curtain,#surface,#below),
 #stage.paused :is(#seats,#report,#summary,#curtain,#surface,#below) * {animation-play-state:paused}
 @media (max-width:640px) {
+  #dock .transport .segments,#dock [data-do=pin] {display:none}
+  #dock .transport {gap:2px}
+  #dock .transport output {min-width:0;margin-right:6px;font-size:13px}
   #human,#human:has(textarea) {inset:auto 8px max(60px,env(safe-area-inset-bottom));max-height:calc(100dvh - 130px);
     border-radius:10px;padding:14px;font-size:16px;line-height:1.5;overscroll-behavior:contain}
   #human header,#human .row,#human .choices {gap:8px;flex-wrap:wrap}
@@ -1137,6 +1146,9 @@ th {color:var(--gold);font-weight:500}
 .series-match b {font-size:.19rem;margin-right:.055rem}
 #sheet .series-match small {font-size:.205rem}
 .series-match button[data-watch=public] {color:var(--jade)}
+.recording .row:last-child {flex-wrap:wrap;row-gap:.05rem}
+#sheet [data-watch=director] {color:#ffe5b0;background:linear-gradient(110deg,#f8d08830,#efbf701a)}
+#sheet [data-watch=director]:is(:hover,:focus-visible) {background-color:#f6c07121}
 .series-match [data-result] {font-weight:500}
 
 /* 白板的动态码和远程节奏沿用剧场的薄雾、宋体与心跳灯。 */
@@ -1147,16 +1159,21 @@ th {color:var(--gold);font-weight:500}
 #sheet .teacher {white-space:nowrap}
 .teacher svg {margin-right:.09rem}
 #teacher-access,.remote-pace {display:flex;align-items:center;gap:.14rem;flex-wrap:wrap}
-#teacher-access {justify-content:center;padding:.14rem;color:var(--paper);font:400 .24rem var(--song)}
-#teacher-title {margin-right:.16rem;color:var(--gold)}
-#teacher-hint {display:block;margin-top:.05rem}
-#teacher-access input {
-  width:2.45rem;min-height:44px;padding:.06rem .18rem;border:0;border-radius:.3rem;
-  background:var(--soft);font:400 .28rem var(--display);color:inherit;text-align:center;
-  font-variant-numeric:tabular-nums;letter-spacing:.15em
+#teacher-access {justify-content:center;gap:max(6px,.12rem);padding:.13rem 0;color:var(--paper);flex:none;
+  font:400 max(16px,.24rem)/1.35 var(--song)}
+#teacher-title {color:var(--gold);letter-spacing:.06em}
+#teacher-hint {display:block;margin-top:.025rem}
+#teacher-code {
+  width:max(130px,2.1rem);min-height:40px;padding:.07rem .12rem;border:0;border-radius:.12rem;
+  background:var(--layer);font:400 max(18px,.27rem)/1.5 var(--sans);color:inherit;text-align:center;
+  font-variant-numeric:tabular-nums;letter-spacing:.15em;transition:background-color .2s,box-shadow .2s
 }
-#teacher-access input::placeholder {color:var(--muted);font:400 .23rem var(--sans);letter-spacing:.04em}
+#teacher-code:focus {outline:none;background:var(--soft);box-shadow:0 0 0 1px #f1d7a94d,0 0 .18rem #e8c17b15}
+#teacher-code::placeholder {color:var(--muted);font:400 max(14px,.205rem) var(--sans);letter-spacing:.04em}
+#teacher-access button {font-size:max(15px,.22rem);padding-inline:.15rem;white-space:nowrap}
+#teacher-access [type=submit] {background:var(--selected);border-radius:.32rem}
+#teacher-access [data-do=cancelTeacher] {color:var(--muted)}
 .remote-pace [aria-pressed=true] {color:var(--jade);background:var(--selected);border-radius:.3rem}
 /* 远程席位只读，模型名和声线仍需在教室后排清晰可见。 */
 #sheet.hall:has(.teacher) #cast-list button:disabled {opacity:1;cursor:default;color:var(--paper)}
-#teacher-access small {font:400 .2rem/1.35 var(--sans);color:var(--muted);overflow-wrap:anywhere}
+#teacher-access small {font:400 max(12px,.185rem)/1.4 var(--sans);color:var(--muted)}

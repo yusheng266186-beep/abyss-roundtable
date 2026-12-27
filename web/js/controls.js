@@ -100,8 +100,9 @@ export function settings(stream,isLive=false) {
     '<button data-do="logout" hidden>退出导演台</button></div>'
 }
 
-export function locks(frame,god,stream=false) {
+export function locks(frame,god,stream=false,canUpgrade=false) {
   const human=frame.human || frame.seat
+  if (canUpgrade && !stream && !human) return {view:'',reflection:'',thoughts:''}
   const view=frame.seat?'':human?'真人对局仅允许共屏，无法切换上帝透视':
     stream || !frame.observer?'当前为公开观战流，未获上帝透视权限':''
   const reflection=human?'真人对局为保公平已锁定隐藏身份倒影':
@@ -163,10 +164,9 @@ export function teacherButton(unlocked) {
     (unlocked?'已解锁遥控 · 锁定退出':'老师动态码解锁')+'</button>'
 }
 
-export function teacherForm(gateway) {
+export function teacherForm() {
   return `<form id="teacher-access" aria-labelledby="teacher-title">
     <div><label id="teacher-title" for="teacher-code">老师动态码解锁</label>
-      <small>${safe(new URL(gateway).host)}</small>
       <small id="teacher-hint">请输入验证器 6 位动态码（每组有效约 100 秒，单次使用）</small></div>
     <input id="teacher-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7"
       placeholder="6 位动态码" aria-describedby="teacher-hint" required>

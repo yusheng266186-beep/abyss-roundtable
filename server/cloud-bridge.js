@@ -152,6 +152,13 @@ export async function syncCatalogToCloud({ cos, replayStore = createReplayStore(
     stats.games++
   }
   await cos.putJson(prefix + 'catalog/replays.json', catalog.sort((a,b) => b.createdAt.localeCompare(a.createdAt)))
+  stats.series = await syncSeries({ cos, prefix, seriesStore }, catalog)
+  return stats
+}
+
+async function syncSeries({ cos, prefix, seriesStore }, catalog) {
+  const index = prefix + 'catalog/series.json'
+  const previous = await cos.getJson(index) || []
   const games = new Set(catalog.map(row => row.game))
   const list = []
   for (const summary of await seriesStore.listSeries()) {
@@ -159,11 +166,18 @@ export async function syncCatalogToCloud({ cos, replayStore = createReplayStore(
     const detail = await seriesStore.loadSeries(summary.id)
     if (!detail) continue
     await cos.putJson(prefix + 'catalog/series/' + summary.id + '.json', publicSeries(detail))
+    await cos.putJson(prefix + 'private/series/' + summary.id + '.json', detail)
     list.push(summary)
   }
-  await cos.putJson(prefix + 'catalog/series.json', list)
-  stats.series = list.length
-  return stats
+  // 缺局后同时撤下两份详情，旧书签也不能继续打开残缺的合集。
+  const retained = new Set(list.map(row => row.id))
+  for (const { id } of previous) {
+    if (!validId(id) || retained.has(id)) continue
+    await cos.deleteObject(prefix + 'catalog/series/' + id + '.json')
+    await cos.deleteObject(prefix + 'private/series/' + id + '.json')
+  }
+  await cos.putJson(index, list)
+  return list.length
 }
 
 function healthSummary({ cli = {}, tts = {} }) {
@@ -186,10 +200,32 @@ export function createCloudBridge({ app, cos, replayStore = app.store, seriesSto
     writes = job.catch(onError)
     return job
   }
-  function sync(onlyGame) {
-    const job = catalog.then(() => syncCatalogToCloud({ ...config, onlyGame }))
+  // 全量同步、单局归档和删除共用目录写队列，避免迟到的上传重新发布已删除的录像。
+  function updateCatalog(work) {
+    const job = catalog.then(work)
     catalog = job.catch(onError)
     return job
+  }
+  async function syncMemory() {
+    if (app.modelMemory) await cos.putJson(prefix + 'private/memory.json', app.modelMemory.listAllMemory())
+  }
+  function sync(onlyGame) {
+    return updateCatalog(async () => {
+      const stats = await syncCatalogToCloud({ ...config, onlyGame })
+      await syncMemory()
+      return stats
+    })
+  }
+  async function deleteReplay(game) {
+    await app.deleteReplay(game)
+    const index = prefix + 'catalog/replays.json'
+    const rows = (await cos.getJson(index) || []).filter(row => row.game !== game)
+    await cos.putJson(index, rows)
+    await syncSeries(config, rows)
+    for (const dir of ['replays/', 'audio/', 'audio-director/', 'live/frames/']) {
+      const keys = await cos.listObjects(prefix + dir + game + '/')
+      for (const key of keys) await cos.deleteObject(key)
+    }
   }
   function reset(game) {
     uploaded.clear()
@@ -262,6 +298,17 @@ export function createCloudBridge({ app, cos, replayStore = app.store, seriesSto
     if (type === 'control') await app.control(data)
     if (type === 'probe') health = healthSummary(await healthCheck())
     if (type === 'sync') return sync()
+    if (type === 'clearMemory') return updateCatalog(async () => {
+      app.modelMemory.clearMemory(data.model || undefined)
+      await syncMemory()
+      if (seriesStore) await syncSeries(config, await cos.getJson(prefix + 'catalog/replays.json') || [])
+    })
+    if (type === 'deleteReplay') return updateCatalog(() => deleteReplay(data.game))
+    if (type === 'backfill') {
+      const result = await app.backfillReplay(data.game)
+      await sync(data.game)
+      return pick(result, ['game','postgameCount','warning'])
+    }
   }
   async function acknowledge(command) {
     const { cmdId } = command
@@ -282,8 +329,8 @@ export function createCloudBridge({ app, cos, replayStore = app.store, seriesSto
       const command = await cos.getJson(key)
       if (!command || !validId(command.cmdId) || key !== dir + command.cmdId + '.json') continue
       await cos.deleteObject(key)
-      // 体检和历史转码耗时较长，独立回执，不阻塞随后的暂停、停止等指令。
-      if (['sync','probe'].includes(command.type)) background(acknowledge(command))
+      // 体检、补跑和目录写入独立回执，不阻塞随后的暂停、停止等指令。
+      if (['sync','probe','backfill','deleteReplay','clearMemory'].includes(command.type)) background(acknowledge(command))
       else await acknowledge(command)
     }
   }
@@ -321,7 +368,14 @@ export function createCloudBridge({ app, cos, replayStore = app.store, seriesSto
         }))
       }
     })
-    await serial(() => snapshot())
+    await Promise.all([serial(() => snapshot()), updateCatalog(syncMemory)])
+    if (app.health) background((async () => {
+      const status = await app.health(false)
+      // 主动探活可能先完成，不让较早的常规检查覆盖它。
+      if (health) return
+      health = healthSummary(status)
+      await serial(() => snapshot())
+    })())
     beat()
     check()
   }

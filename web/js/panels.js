@@ -134,10 +134,11 @@ export function logPanel(f,tab=1) {
 export const hallTabs=[['setup','自由组局'],['live','真实对局与录像']]
 export function hall(cloud) {
   const tabs=cloud && !cloud.unlocked?hallTabs.filter(([key])=>key==='live'):hallTabs
+  const teacher=cloud?.gateway && !cloud.spectator
   return corners+`<div class="sheet-title">${stamp('setup')}<h2>剧场大厅</h2>
     <div class="tabs" role="tablist" aria-label="剧场大厅">${tabs.map(([key,name])=>
-      `<button id="tab-${key}" role="tab" data-hall="${key}" aria-controls="hall-body">${icon(key)}${name}</button>`).join('')}</div>${cloud?.gateway?teacherButton(cloud.unlocked):''}${closeButton}</div>
-    ${cloud?.gateway && !cloud.unlocked?`<template id="teacher-prompt">${teacherForm(cloud.gateway)}</template>`:''}
+      `<button id="tab-${key}" role="tab" data-hall="${key}" aria-controls="hall-body">${icon(key)}${name}</button>`).join('')}</div>${teacher?teacherButton(cloud.unlocked):''}${closeButton}</div>
+    ${teacher && !cloud.unlocked?`<template id="teacher-prompt">${teacherForm()}</template>`:''}
     <div id="hall-body" role="tabpanel"></div>`
 }
 
@@ -239,12 +240,12 @@ export const finalDelay=f=>finaleTime(f.config.n,f.result)+'s'
 // 联机演播台各区独立更新，体检和轮次变化不打断录像馆滚动。
 export function livePanel(cloud) {
   const diagnosis=cloud && !cloud.unlocked?'':`<section class="diagnosis"><div class="row">
-    <h3>${icon('审计')}系统体检</h3><small>${cloud?'由家里主机检查模型和语音':'常规检查读取本机状态，主动探活会实际调用模型'}</small>
+    <h3>${icon('审计')}系统体检</h3><small>常规检查读取${cloud?'家里主机':'本机'}状态，主动探活会实际调用模型</small>
     ${cloud?'<button class="secondary" data-do="cloudSync">同步录像与合集</button>':''}
     <button class="secondary" data-do="probe">${icon('live')}主动探活</button></div>
-    <div id="lamps">${cloud?'点击主动探活查看状态':'正在读取本机状态…'}</div></section>`
+    <div id="lamps">${cloud?'正在读取家里主机状态…':'正在读取本机状态…'}</div></section>`
   return diagnosis+`<div class="broadcast-desk"><section><h3>${icon('live')}联机演播台</h3><div id="session"></div>
-      ${cloud?'':accordion(icon('密录')+'模型跨局经验库','<div id="model-memory">展开查看个人经验</div>','memory-library')}</section>
+      ${!cloud || cloud.unlocked?accordion(icon('密录')+'模型跨局经验库','<div id="model-memory">展开查看个人经验</div>','memory-library'):''}</section>
     <section><h3>${icon('recording')}历史真实录像馆<button data-do="reload">${icon('replay')}刷新</button></h3>
     <div id="archive">正在读取录像…</div></section></div>`
 }
@@ -309,13 +310,14 @@ export function memoryPanel(data) {
     </article>`).join('')
 }
 
-function watchButtons(game,running=false,cloud) {
+function watchButtons(game,publicOnly,cloud) {
   const id=safe(game)
-  return (running || cloud && !cloud.unlocked?'':`<button data-watch="director" data-game="${id}">${icon('view')}全知回放</button>`)+
+  return (publicOnly || cloud && !cloud.unlocked?'':`<button data-watch="director" data-game="${id}">${icon('view')}全知回放</button>`)+
     `<button data-watch="public" data-game="${id}">${icon('auto')}公开回放</button>`
 }
 
 function recordings(rows,cloud) {
+  const manage=!cloud || cloud.unlocked
   return rows.map(({game,createdAt,config:c,result,status,frames,audioCount,human,hasHuman=!!human,postgameCount=0})=>{
     const id=safe(game),running=status==='running'
     const aiCount=c.n-(hasHuman?1:0)
@@ -326,9 +328,9 @@ function recordings(rows,cloud) {
         <b class="outcome ${result==='狼人胜'?'danger':''}">${safe(result || gameStatus[status])}</b></div>
       <p>${c.n} 人 · ${c.wolves} 狼 · ${safe(c.gods.join('、') || '无神职')} · ${c.villagers} 民${c.sheriff?' · 警长':''}${c.focus?' · 对质':''}${hasHuman?' · 含真人':''}</p>
       <div class="row"><small>${frames.director??frames.public} 幕 · ${audioCount} 段原声${postgameCount?' · '+postgameCount+' 席复盘':''}</small>
-        ${!cloud && status==='ended' && postgameCount<aiCount?`<button data-backfill="${id}">${icon('voice')}${backfill}</button>`:''}
-        ${watchButtons(game,running,cloud)}
-        ${cloud?'':`<button data-remove="${id}" class="danger" ${running?'disabled':''}>删除</button>`}</div></article>`
+        ${watchButtons(game,running || hasHuman,cloud)}
+        ${manage && status==='ended' && postgameCount<aiCount?`<button data-backfill="${id}">${icon('voice')}${backfill}</button>`:''}
+        ${manage?`<button data-remove="${id}" class="danger" ${running?'disabled':''}>删除</button>`:''}</div></article>`
   }).join('')
 }
 

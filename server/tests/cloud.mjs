@@ -20,8 +20,8 @@ import { createCloudTransport, detectCloud } from '../../web/js/cloud-transport.
 import { assetUrl, registerAssets } from '../../web/js/assets.js'
 import { judgeClip } from '../../web/js/cues.js'
 import { mappedAudio, ReplayDirector } from '../../web/js/replay-director.js'
-import { replayAudio } from '../../web/js/replay-transport.js'
-import { hall, livePanel, cloudSession, setupPanel, replayCards, seriesPanel, watermark } from '../../web/js/panels.js'
+import { replayAudio, correspondingIndex } from '../../web/js/replay-transport.js'
+import { hall, livePanel, cloudSession, setupPanel, replayCards, seriesPanel, watermark, healthLamps } from '../../web/js/panels.js'
 import { deploy, gatewayZip, tc3 } from '../../scripts/deploy-cloud.mjs'
 import { packWhiteboard } from '../../scripts/pack-whiteboard.mjs'
 import { packSingleHtml } from '../../scripts/pack-single-html.mjs'
@@ -257,7 +257,7 @@ test('公开层丢弃私轨、底牌、预演状态和异常音频，拒绝路�
   const secret='/voice/g/d-2-0.wav'
   for (let seq=1;seq<=14;seq++) await cos.putJson('arena/live/frames/g/public/'+seq+'.json',{
     game:'g',phase:'night',seq,roles:{1:'狼人'},observer:{audio:secret},seat:{role:'狼人'},audio:secret,cues:[[0,'内部']]})
-  for (const path of ['session','state','live/poll?game=g','command/1','replays/g?view=director']) {
+  for (const path of ['session','state','live/poll?game=g','command/1','replays/g?view=director','memory','series/old']) {
     assert.equal((await send('/teacher/'+path)).status,403)
   }
   for (const path of ['/teacher/command','/public/command']) assert.equal((await send(path,{type:'start'})).status,403)
@@ -280,9 +280,22 @@ test('公开层丢弃私轨、底牌、预演状态和异常音频，拒绝路�
   assert.equal(changed.data.state.game,'human')
   assert.deepEqual(changed.data.frames,[])
   assert.equal((await send('/teacher/live/poll?game=human&view=director',null,token)).status,403)
+  await cos.putJson('arena/replays/human/manifest.json',{
+    meta:{game:'human',status:'ended',hasHuman:true},audio:['/voice/human/d-1-0.wav']})
+  const humanReplay=(await send('/teacher/replays/human?view=director',null,token)).data
+  assert.match(humanReplay.trackUrl,/\/public\.json\?/)
+  assert.deepEqual(humanReplay.audioUrls,{})
   await cos.putJson('arena/catalog/series/old.json',{leaderboard:[{lesson:'本机其他局的经验',powerScore:81}]})
   assert.deepEqual((await send('/public/series/old')).data.leaderboard,[{lesson:'',powerScore:81}])
+  assert.deepEqual((await send('/teacher/series/old',null,token)).data,(await send('/public/series/old')).data)
+  assert.equal((await send('/teacher/series/../control',null,token)).status,400)
+  assert.equal((await send('/teacher/series/missing',null,token)).status,404)
+  assert.deepEqual((await send('/teacher/memory',null,token)).data,{})
+  assert.equal((await send('/public/memory')).status,404)
   for (const cmd of [{type:'delete'},{type:'control',action:'speed',speed:99},{type:'control',action:'takeover'},
+    ...['backfill','deleteReplay'].flatMap(type=>[{}, {game:''},{game:'../g'},{game:1},{game:'g',path:'私有'},
+      {game:'g'.repeat(101)}].map(data=>({type,...data}))),
+    ...[null,false,3,[],{},' '].map(model=>({type:'clearMemory',model})),{type:'clearMemory',game:'g'},
     {type:'start',seed:9},{type:'start',config:{n:4}},{type:'start',config:{seats:[{model:'未知'}]}},{type:'probe',url:'外部'}]) {
     assert.equal((await send('/teacher/command',cmd,token)).status,400)
   }
@@ -384,6 +397,10 @@ test('真实裁判接收遥控、双轨直播、赛后自动归档十局合集�
   const detail=(await send('/public/series/ten')).data
   assert.equal(detail.matches.length,10)
   assert.ok((await app.seriesStore.loadSeries('ten')).leaderboard.some(row=>row.lesson))
+  const privateDetail=(await teacher('series/ten')).data
+  assert.deepEqual(privateDetail,await cos.getJson('arena/private/series/ten.json'))
+  assert.ok(privateDetail.leaderboard.some(row=>row.lesson==='合集之外的本机经验'))
+  assert.deepEqual((await teacher('memory')).data,app.modelMemory.listAllMemory())
   assert.ok((await cos.getJson('arena/catalog/series/ten.json')).leaderboard.every(row=>!row.lesson))
   assert.ok(detail.leaderboard.every(row=>!row.lesson && row.powerScore===row.avgScore &&
     Number.isFinite(row.balancedScore) && Number.isFinite(row.rawAvgScore)))
@@ -422,6 +439,14 @@ test('真实裁判接收遥控、双轨直播、赛后自动归档十局合集�
   assert.deepEqual(stats,full.result)
   const listing=(await send('/public/replays')).data
   assert.equal(listing.length,10)
+  const shared=new ReplayDirector(await app.store.loadReplay(game,'public'))
+  const complete=new ReplayDirector(await app.store.loadReplay(game,'director'))
+  assert.ok(complete.frames.length>shared.frames.length)
+  for (const [index,frame] of shared.frames.entries()) {
+    shared.seek(index)
+    const aligned=complete.seek(correspondingIndex(shared,complete))
+    for (const key of ['day','phase','speaker','title','line']) assert.equal(aligned[key],frame[key])
+  }
   const portable=join(root,'portable')
   await packWhiteboard({gatewayUrl,seriesId:'ten',destination:portable,replayStore:app.store,transcode})
   const offline=join(portable,'offline-media')
@@ -467,6 +492,7 @@ async function verifyBrowser(t,{cos,request,game,detail,listing,local}) {
   const cloud=createCloudTransport(gatewayUrl)
   const prompt=hall(cloud)
   assert.match(prompt,/老师动态码解锁/)
+  assert.doesNotMatch(prompt,/gateway\.invalid|https?:\/\/gateway/)
   assert.match(prompt,/请输入验证器 6 位动态码（每组有效约 100 秒，单次使用）/)
   assert.match(prompt,/type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7"\s+placeholder="6 位动态码"/)
   assert.doesNotMatch(prompt,/type="password"/)
@@ -488,6 +514,141 @@ async function verifyBrowser(t,{cos,request,game,detail,listing,local}) {
   await mixed.preload(signal)
   assert.equal(hits.length,loaded)
 }
+
+test('白板从常规体检到私有经验、补跑、清空与删局都走老师票据，并撤回失效的合集',async t=>{
+  const root=await temporary(t),checks=[]
+  const {cos,keys,request,send}=relay()
+  const app=createApp({replayRoot:root,memoryRoot:join(root,'memory'),measure:()=>0,invoke,
+    healthCheck:async({activeProbe})=>{
+      checks.push(activeProbe)
+      return {codex:{executable:true,authMarker:true,path:'内部路径',...(activeProbe && {probe:true})}}
+    },
+    ttsClient:{health:async()=>({ok:true,ready:true}),async synthesize({text},{outputPath}) {
+      await writeFile(outputPath,voice)
+      return {ok:true,cues:[[0,text || '复盘']],duration:1}
+    }}})
+  const config=preset(5),model=config.seats[0].model
+  app.modelMemory.recordLessons(model,{game:'old',lessons:['先核对身份声明']})
+  const bridge=createCloudBridge({app,cos,transcode})
+  const cloud=createCloudTransport(gatewayUrl,{series:[{id:'test'}]})
+  t.after(async()=>{cloud.lock();await bridge.stop();await app.close()})
+  await bridge.start()
+  await bridge.flush()
+  const later=globalThis.setTimeout
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>later(fn,ms===750?0:ms,...args))
+  const commands=[]
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const target=new URL(url)
+    assert.equal(target.origin,gatewayUrl)
+    const {status,data}=await request(target.pathname+target.search,options)
+    if (target.pathname==='/teacher/command') {
+      commands.push(JSON.parse(options.body))
+      await bridge.poll()
+      await bridge.flush()
+    }
+    return Response.json(data,{status})
+  })
+  const remove={method:'DELETE'},post={method:'POST'}
+  for (const [path,options] of [['memory'],['memory',remove],['replays/g',remove],['replays/g/postgame',post]]) {
+    await assert.rejects(cloud.api(path,options),/解锁/)
+  }
+  assert.deepEqual(commands,[])
+  assert.deepEqual(checks,[false])
+  assert.equal((await cloud.api('state')).health,undefined)
+  await cloud.unlock(currentTotp(keys.teacherTotpSecret).code)
+  const {health}=await cloud.api('state')
+  assert.deepEqual(health.cli.codex,{executable:true,authMarker:true})
+  assert.equal(healthLamps(health).match(/lamp lit/g).length,2)
+  assert.ok((await cloud.api('health/probe')).cli.codex.probe)
+  assert.deepEqual(checks,[false,true])
+  assert.match(livePanel(cloud),/模型跨局经验库/)
+  assert.deepEqual(await cloud.api('memory'),app.modelMemory.listAllMemory())
+  const {game}=await app.start({config,voice:false,memory:true,postgame:false,pace:'auto'})
+  await app.seriesStore.saveSeries({id:'test',gameIds:[game],title:'单局',createdAt:new Date().toISOString()})
+  await app.getActive().done
+  await bridge.flush()
+  const cards=()=>cloud.api('replays').then(rows=>replayCards(rows,[],cloud))
+  assert.match(await cards(),/全知回放.*公开回放[\s\S]*补跑赛后复盘[\s\S]*删除/)
+  const before=await cloud.api('series/test')
+  assert.match(seriesPanel(before,cloud),/全知回放.*公开回放/)
+  assert.ok(before.leaderboard.some(row=>row.lesson==='先核对身份声明'))
+  assert.doesNotMatch(JSON.stringify((await send('/public/series/test')).data),/先核对身份声明/)
+  const path='replays/'+game
+  assert.deepEqual(await cloud.api(path+'/postgame',post),{game,postgameCount:5})
+  assert.deepEqual(commands.at(-1),{type:'backfill',game})
+  assert.doesNotMatch(await cards(),/补跑赛后复盘|补齐缺失复盘/)
+  assert.equal((await cloud.api('series/test')).matches[0].postgameCount,5)
+  assert.equal((await cloud.api('memory'))[model].lessons.at(-1),'核对票型')
+  for (const track of ['public','director']) {
+    const frames=await cos.getJson('arena/'+path+'/'+track+'.json')
+    assert.equal(frames.at(-1).postgame.length,5)
+  }
+  await cloud.api('memory?model='+encodeURIComponent(model),remove)
+  assert.deepEqual(commands.at(-1),{type:'clearMemory',model})
+  assert.equal((await cloud.api('memory'))[model],undefined)
+  assert.equal(Object.keys(await cloud.api('memory')).length,4)
+  await cloud.api('memory',remove)
+  assert.deepEqual(commands.at(-1),{type:'clearMemory'})
+  assert.deepEqual(await cloud.api('memory'),{})
+  assert.deepEqual(app.modelMemory.listAllMemory(),{})
+  assert.ok((await cloud.api('series/test')).leaderboard.every(row=>!row.lesson))
+  app.modelMemory.recordLessons(model,{game,lessons:['注意投票顺序']})
+  await cloud.api('sync')
+  assert.deepEqual((await cloud.api('memory'))[model].lessons,['注意投票顺序'])
+  await cos.putObject('arena/audio-director/'+game+'/d-1-0.m4a',voice)
+  const neighbor='arena/audio/'+game+'-other/1-1.m4a'
+  await cos.putObject(neighbor,voice)
+  await cloud.api(path,remove)
+  assert.deepEqual(commands.at(-1),{type:'deleteReplay',game})
+  assert.deepEqual(await app.store.listReplays(),[])
+  for (const folder of ['audio','audio-director','replays','live/frames']) {
+    assert.deepEqual(await cos.listObjects('arena/'+folder+'/'+game+'/'),[])
+  }
+  assert.ok(await cos.headObject(neighbor))
+  for (const table of ['series','replays']) assert.deepEqual((await send('/public/'+table)).data,[])
+  for (const folder of ['private','catalog']) assert.equal(await cos.getJson('arena/'+folder+'/series/test.json'),null)
+  await assert.rejects(cloud.api('series/test'),/合集不存在/)
+  assert.equal((await send('/public/'+path)).status,404)
+  assert.deepEqual(await cloud.api('memory'),app.modelMemory.listAllMemory())
+})
+
+test('补跑后台等待时仍可暂停，迟到的启动体检不会覆盖主动探活',async()=>{
+  const {cos,login,send}=relay(),{token}=await login()
+  const filling=Promise.withResolvers(),checking=Promise.withResolvers()
+  const actions=[]
+  const app={state:()=>({game:'active',status:'running'}),control:async data=>actions.push(data.action),
+    health:active=>active?Promise.resolve({cli:{codex:{probe:true}}}):checking.promise,
+    modelMemory:{listAllMemory:()=>({}),clearMemory:model=>actions.push(model)},
+    store:{listReplays:async()=>[]},seriesStore:{listSeries:async()=>[]},
+    backfillReplay:game=>{actions.push(game);return filling.promise}}
+  const bridge=createCloudBridge({app,cos})
+  await bridge.start()
+  const enqueue=async data=>{
+    const {cmdId}=(await send('/teacher/command',data,token)).data
+    await bridge.poll()
+    return async()=>(await send('/teacher/command/'+cmdId,null,token)).data
+  }
+  try {
+    const backfill=await enqueue({type:'backfill',game:'previous'})
+    const pause=await enqueue({type:'control',action:'pause'})
+    assert.equal((await pause()).status,'ok')
+    assert.equal((await backfill()).status,'pending')
+    const probe=await enqueue({type:'probe'})
+    const clear=await enqueue({type:'clearMemory',model:''})
+    checking.resolve({cli:{codex:{executable:false}}})
+    filling.resolve({game:'previous',postgameCount:3,postgame:['不回传'],warning:'经验库写入失败'})
+    await bridge.flush()
+    assert.deepEqual(actions,['previous','pause',undefined])
+    assert.equal((await clear()).status,'ok')
+    assert.equal((await probe()).status,'ok')
+    assert.equal((await cos.getJson('arena/live/state.json')).health.cli.codex.probe,true)
+    assert.deepEqual((await backfill()).result,{game:'previous',postgameCount:3,warning:'经验库写入失败'})
+  } finally {
+    checking.resolve({})
+    filling.resolve({})
+    await bridge.stop()
+  }
+})
 
 test('云模式自动识别、票据按网关隔离、增量直播和全知回放按授权取音',async t=>{
   const {cos,request,keys}=relay()
@@ -517,10 +678,16 @@ test('云模式自动识别、票据按网关隔离、增量直播和全知回�
     return new Response(await cos.getObject(target.pathname.slice(1)))
   })
   assert.equal(await detectCloud(new URLSearchParams()),undefined)
+  assert.equal(await detectCloud(new URLSearchParams({stream:'公开',cloud:gatewayUrl})),undefined)
   config={gatewayUrl}
   const cloud=await detectCloud(new URLSearchParams())
   await cloud.unlock(currentTotp(keys.teacherTotpSecret).code)
   t.after(cloud.lock)
+  const spectator=createCloudTransport(gatewayUrl,undefined,true)
+  assert.equal(await spectator.restore(),false)
+  assert.doesNotMatch(hall(spectator),/老师动态码解锁/)
+  await assert.rejects(spectator.unlock('012345'),/独立观战/)
+  await assert.rejects(spectator.api('replays/g?view=director'),/解锁/)
   assert.ok(!JSON.stringify([...storage]).includes(keys.teacherTotpSecret))
   assert.equal(await createCloudTransport('https://other.invalid').restore(),false)
   const restored=await detectCloud(new URLSearchParams({cloud:gatewayUrl}))
@@ -545,6 +712,111 @@ test('云模式自动识别、票据按网关隔离、增量直播和全知回�
   restored.lock()
   assert.equal(storage.size,0)
   assert.throws(()=>restored.connect('director',()=>{},()=>{},null,state),/获准/)
+})
+
+test('白板解锁与三个视角开关原位升级公开回放，保留节奏，直播同局换轨并立即撤下私密内容',async()=>{
+  const config=preset(5),game='same'
+  const base={game,config,day:1,phase:'night',seq:1,line:'天黑了。',title:'入夜'}
+  const speech={...base,phase:'speak',seq:2,title:'公开发言',speaker:2,line:'先听大家的意见。'}
+  const full={...speech,seq:3,observer:{quote:'仅导演可见',identities:{2:'平民'}}}
+  const tracks={public:[base,speech],director:[{...base,observer:{}},{...base,seq:2,observer:{fx:'inspect'}},full]}
+  const nodes=new Map(),requests=[],noop=()=>{}
+  function element(key) {
+    if (nodes.has(key)) return nodes.get(key)
+    const el={dataset:{},style:{removeProperty:noop},events:{},isConnected:true,paused:true,children:[],
+      matches:()=>false,classList:{add:noop,remove:noop,toggle:noop,contains:()=>false},
+      querySelector:element,querySelectorAll:()=>[],addEventListener(name,fn){this.events[name]=fn},
+      getContext:noop,getAttribute:noop,setAttribute:noop,removeAttribute:noop,insertAdjacentHTML:noop,remove:noop,
+      replaceChildren:noop,pause:noop}
+    nodes.set(key,el)
+    return el
+  }
+  let receive,delayed,live=false
+  const cloud={gateway:gatewayUrl,unlocked:false,async unlock(){this.unlocked=true},
+    async api(path){
+      if (path==='state') return live?{game,status:'running',online:true,pace:{speed:1,paused:false},
+        links:{public:'public',...(this.unlocked && {director:'director'})}}:{status:'idle',links:{}}
+      if (['replays','series'].includes(path)) return []
+      requests.push(path)
+      if (delayed) await delayed.promise
+      return {frames:tracks[path.split('=')[1]]}
+    },
+    connect(track,onFrame){requests.push(track);receive=onFrame;return {close:noop}}}
+  // 运行实际入口的表单、切轨、投影和权限逻辑，只替换画布、排版与浏览器时钟。
+  const url=new URL('../../web/js/main.js',import.meta.url),source=await readFile(url,'utf8')
+  const context=createContext({URLSearchParams,AbortController,structuredClone,performance,location:new URL(origin),
+    document:{querySelector:element,querySelectorAll:()=>[],createElement:element,addEventListener:noop},
+    setTimeout:noop,clearTimeout:noop,cancelAnimationFrame:noop,noop})
+  for (const [,file] of source.matchAll(/from '(\.\/[^']+\.js)'/g)) Object.assign(context,await import(new URL(file,url)))
+  context.detectCloud=async()=>cloud
+  context.bindRounds=noop
+  const body=source.slice(source.indexOf('const $='),source.lastIndexOf('if (stream) bar.classList')).replace('export {pages}','')
+  const stage=await new Script(`(async()=>{
+    ${body}
+    visual=layer=setScript=innerVoice=noop
+    prefs.pinTransport=false
+    voice.muted=true
+    return {actions,prefs,lockedOut,pause,openPanel,reconnect,
+      async shared(){await playRecording('same','public');render(director.seek(1))},
+      current:()=>({epoch:sessionEpoch,game:frame?.game,seq:frame?.seq,observer:observing(),quote:view?.quote,auto,paused})}
+  })()`).runInContext(context)
+  const unlock=async()=>{
+    stage.openPanel('live')
+    const target=element('form')
+    target.id='teacher-access'
+    await element('#sheet').events.submit({target,preventDefault:noop})
+  }
+  for (const playing of [true,false]) {
+    cloud.unlocked=false
+    stage.lockedOut()
+    await stage.shared()
+    if (!playing) stage.pause()
+    const {epoch}=stage.current()
+    await stage.actions.thoughts()
+    assert.equal(requests.at(-1),'replays/same?view=public')
+    await unlock()
+    assert.deepEqual({...stage.current()},{epoch,game,seq:3,observer:true,quote:'仅导演可见',auto:playing,paused:!playing})
+  }
+  for (const action of ['view','thoughts','reflection']) {
+    await stage.shared()
+    stage.pause()
+    const pref=action==='thoughts'?'showThoughts':'showReflections'
+    stage.prefs[pref]=false
+    await stage.actions[action]()
+    assert.equal(requests.at(-1),'replays/same?view=director')
+    assert.equal(stage.current().quote,'仅导演可见')
+    assert.equal(stage.current().paused,true)
+    if (action!=='view') assert.equal(stage.prefs[pref],true)
+    stage.actions.view()
+    assert.equal(stage.current().quote,undefined)
+    stage.actions[action]()
+    assert.equal(stage.current().observer,true)
+  }
+  await stage.shared()
+  delayed=Promise.withResolvers()
+  const pending=stage.actions.view()
+  cloud.unlocked=false
+  stage.lockedOut()
+  delayed.resolve()
+  await pending
+  assert.equal(stage.current().game,undefined)
+  live=true
+  await stage.reconnect()
+  receive(speech)
+  const {epoch}=stage.current()
+  await unlock()
+  assert.equal(requests.at(-1),'director')
+  receive(full)
+  assert.equal(stage.current().epoch,epoch)
+  assert.equal(stage.current().quote,'仅导演可见')
+  stage.actions.view()
+  assert.equal(requests.at(-1),'public')
+  assert.equal(stage.current().quote,undefined)
+  receive(speech)
+  stage.actions.reflection()
+  assert.equal(requests.at(-1),'director')
+  receive(full)
+  assert.equal(stage.current().observer,true)
 })
 
 test('白板验证旧票据前保持公开，锁定后丢弃迟到的导演状态与无效凭证',async t=>{
@@ -808,6 +1080,7 @@ test('白板指令经网关和桥接器回到裁判，九席专场、步进、�
   const {keys,cos,request}=relay()
   let fail=true
   const app=createApp({replayRoot:root,memoryRoot:join(root,'memory'),measure:()=>60000,
+    healthCheck:async()=>({}),ttsClient:{health:async()=>({ready:true,ok:true})},
     invoke:async(...args)=>{
       if (fail) {fail=false;throw Error('测试断点')}
       return invoke(...args)
@@ -1076,6 +1349,7 @@ test('单文件优先查询网关，禁用存储时仍能解锁，法官预取�
   })
   const detect=params=>detectCloud(new URLSearchParams(params))
   assert.equal((await detect({cloud:gatewayUrl})).gateway,gatewayUrl)
+  assert.equal((await detect({cloud:gatewayUrl,s:'公开'})).spectator,true)
   assert.equal((await detect({boot:'忽略'})).gateway,'')
   globalThis.__ARENA_SINGLE_HTML__={gatewayUrl}
   delete globalThis.location

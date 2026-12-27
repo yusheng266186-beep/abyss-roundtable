@@ -173,15 +173,21 @@ export function createCloudGateway({ cos, env = process.env, teacherTotpSecret =
       if (!teacher && (view !== 'public' || path.startsWith('/public/command') || method !== 'GET')) fail(403, '仅限老师')
       if (!['director','public'].includes(view)) fail(400, '视角无效')
       if (get && path === '/teacher/session') return send({ unlocked: true, expiresAt })
+      if (get && path === '/teacher/memory') return send(await read('private/memory.json') ?? {})
       if (get && path === '/public/assets') return send(await staticAssets())
       if (get && path === '/public/series') return send(await read('catalog/series.json') || [])
-      if (get && path.startsWith('/public/series/')) {
-        const detail = await read('catalog/series/' + id(path.slice('/public/series/'.length)) + '.json')
+      const base = teacher ? '/teacher/' : '/public/'
+      if (get && path.startsWith(base + 'series/')) {
+        const file = 'series/' + id(path.slice((base + 'series/').length)) + '.json'
+        if (teacher) {
+          const full = await read('private/' + file)
+          if (full) return send(full)
+        }
+        const detail = await read('catalog/' + file)
         if (!detail) fail(404, '合集不存在')
         return send(publicSeries(detail))
       }
       if (get && path === '/public/replays') return send((await read('catalog/replays.json') || []).map(publicMeta))
-      const base = teacher ? '/teacher/' : '/public/'
       if (get && path === base + 'state') return send(await state(teacher))
       if (get && path === base + 'live/poll') return send(await poll(teacher, view, params))
       if (get && path.startsWith(base + 'replays/')) {
@@ -189,9 +195,9 @@ export function createCloudGateway({ cos, env = process.env, teacherTotpSecret =
         const folder = 'replays/' + game + '/'
         const manifest = await read(folder + 'manifest.json')
         if (manifest?.meta?.game !== game || manifest.meta.status !== 'ended') fail(404, '录像不存在')
-        const director = view === 'director'
+        const director = view === 'director' && !manifest.meta.hasHuman && !manifest.meta.human
         return send({ meta: director ? manifest.meta : publicMeta(manifest.meta),
-          trackUrl: cos.presignGet(prefix + folder + view + '.json'),
+          trackUrl: cos.presignGet(prefix + folder + (director ? 'director' : 'public') + '.json'),
           audioUrls: audioUrls(game, manifest.audio, director) })
       }
       if (method === 'POST' && path === '/teacher/command') {

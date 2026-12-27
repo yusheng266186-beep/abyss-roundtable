@@ -246,6 +246,42 @@ export function createApp(options = {}) {
     return state()
   }
 
+  function deleteReplay(id) {
+    return serial(async () => {
+      if (backfills.has(id)) error(409, '这局正在补跑复盘')
+      if (active?.engine.game === id) {
+        if (active.status === 'running') error(409, '当前录像尚未结束')
+        await stop()
+        active = undefined
+      }
+      replaySessions.delete(id)
+      await store.deleteReplay(id)
+    })
+  }
+
+  async function backfillReplay(id) {
+    let warning
+    const job = await serial(() => {
+      if (closed || backfills.has(id) || active?.engine.game === id && active.status === 'running') {
+        error(409, '这局仍在进行或正在复盘')
+      }
+      const task = runPostgameForReplay(id, { store, modelMemory, invoke: options.invoke,
+        ttsClient: tts, signal: lifetime.signal, onMemoryError: message => { warning = message } })
+      backfills.set(id, task)
+      return { task }
+    })
+    try {
+      const postgame = await job.task
+      if (active?.engine.game === id) {
+        for (const item of postgame) if (item.audio) active.recorder.audio.add(item.audio)
+        active.recorder.meta.audioCount = active.recorder.audio.size
+        active.recorder.meta.postgameCount = postgame.length
+        active.engine.hub.publishPostgame(postgame, false)
+      }
+      return { game: id, postgameCount: postgame.length, postgame, warning }
+    } finally { backfills.delete(id) }
+  }
+
   async function handle(req, res) {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -346,42 +382,14 @@ export function createApp(options = {}) {
       if (post && backfill) {
         const id = backfill[1]
         if (headers['transfer-encoding'] || Number(headers['content-length'])) await body(req)
-        let warning
-        const job = await serial(() => {
-          if (closed || backfills.has(id) || active?.engine.game === id && active.status === 'running') {
-            error(409, '这局仍在进行或正在复盘')
-          }
-          const task = runPostgameForReplay(id, { store, modelMemory, invoke: options.invoke,
-            ttsClient: tts, signal: lifetime.signal, onMemoryError: message => { warning = message } })
-          backfills.set(id, task)
-          return { task }
-        })
-        try {
-          const postgame = await job.task
-          if (active?.engine.game === id) {
-            for (const item of postgame) if (item.audio) active.recorder.audio.add(item.audio)
-            active.recorder.meta.audioCount = active.recorder.audio.size
-            active.recorder.meta.postgameCount = postgame.length
-            active.engine.hub.publishPostgame(postgame, false)
-          }
-          return send(res, 200, { game: id, postgameCount: postgame.length, postgame, warning })
-        } finally { backfills.delete(id) }
+        return send(res, 200, await backfillReplay(id))
       }
       const replay = /^\/api\/replays\/([^/]+)$/.exec(path)
       if (replay) {
         const id = replay[1]
         const view = query.get('view') ?? 'public'
         if (method === 'DELETE') {
-          await serial(async () => {
-            if (backfills.has(id)) error(409, '这局正在补跑复盘')
-            if (active?.engine.game === id) {
-              if (active.status === 'running') error(409, '当前录像尚未结束')
-              await stop()
-              active = undefined
-            }
-            replaySessions.delete(id)
-            await store.deleteReplay(id)
-          })
+          await deleteReplay(id)
           return send(res, 204)
         }
         if (get) {
@@ -395,6 +403,8 @@ export function createApp(options = {}) {
             delete replay.meta.frames.director
           }
           if (view === 'director') {
+            // 真人局归档保留双轨供裁判复盘，观演端只交付共屏轨。
+            if (replay.meta.hasHuman || replay.meta.human) return send(res, 200, await store.loadReplay(id, 'public'))
             const key = token()
             const audio = new Set(replay.frames.map(f => f.observer?.audio).filter(Boolean))
             replaySessions.set(id, { key, audio })
@@ -459,7 +469,8 @@ export function createApp(options = {}) {
       return action(data)
     })
   }
-  return Object.assign(app, { handler: app, store, seriesStore, observe, health, state, close, ready,
+  return Object.assign(app, { handler: app, store, seriesStore, modelMemory, deleteReplay, backfillReplay,
+    observe, health, state, close, ready,
     login: port => 'http://127.0.0.1:' + port + '/?boot=' + encodeURIComponent(bootstrapToken),
     warmup: () => tts.health(),
     getActive: () => active, start: data => managed(start, data), control: data => managed(control, data) })

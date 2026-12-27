@@ -7,21 +7,23 @@ const local=async(path,signal)=>{
   if (res.ok) return res.json()
 }
 export async function detectCloud(query) {
+  const spectator=query.has('stream') || query.has('s')
+  if (spectator && !singleHtml()) return
   let config=query.has('cloud')?{gatewayUrl:query.get('cloud')}:null
   let offline
   if (singleHtml()) config??=globalThis.__ARENA_SINGLE_HTML__
   else {
-    if (!config && ['boot','stream','s'].some(key=>query.has(key))) return
+    if (!config && query.has('boot')) return
     config??=await local('./cloud-config.json').catch(()=>null)
     if (config && typeof config.gatewayUrl!=='string') return
     offline=await local('./offline-media/index.json').catch(()=>null)
     if (!config && !offline) return
   }
-  try {return createCloudTransport(config?.gatewayUrl,offline)}
+  try {return createCloudTransport(config?.gatewayUrl,offline,spectator)}
   catch {return createCloudTransport('',offline)}
 }
 
-export function createCloudTransport(address,offline) {
+export function createCloudTransport(address,offline,spectator=false) {
   let gateway=''
   if (address) {
     const url=new URL(address)
@@ -62,6 +64,7 @@ export function createCloudTransport(address,offline) {
     return value
   }
   async function restore(callback) {
+    if (spectator) return false
     onLock=callback
     try {
       const value=JSON.parse(sessionStorage.getItem(key))
@@ -76,6 +79,7 @@ export function createCloudTransport(address,offline) {
   }
   const loadAssets=signal=>request('/public/assets',undefined,signal)
   async function unlock(code) {
+    if (spectator) throw Error('独立观战链接仅开放公开视角')
     code=code.replace(/[\s-]/g,'')
     if (!/^\d{6}$/.test(code)) throw Error('请输入验证器 6 位动态码')
     const value=await request('/teacher/unlock',{code})
@@ -97,24 +101,36 @@ export function createCloudTransport(address,offline) {
     const version=generation
     if (!(await current(signal)).online) throw Error('家里主机当前离线')
     const {cmdId}=await request('/teacher/command',{...data,type},signal)
-    const end=Date.now()+(type==='sync'?1800000:90000)
+    const end=Date.now()+(['sync','backfill','deleteReplay'].includes(type)?1800000:90000)
     for (let i=0;Date.now()<end;i++) {
       await pause(i<5?750:3000)
       if (version!==generation) throw Error('已退出遥控')
       const ack=await request('/teacher/command/'+cmdId,undefined,signal)
       if (ack.status==='pending') continue
       if (ack.status!=='ok') throw Error(ack.error || '遥控未执行')
+      if (['sync','backfill','deleteReplay','clearMemory'].includes(type)) return ack.result
       const state=await current(signal)
-      return type==='probe'?state.health:type==='sync'?ack.result:state
+      return type==='probe'?state.health:state
     }
     throw Error('回执尚未到达，请刷新主机状态')
   }
-  async function api(path,{data,signal}={}) {
+  async function api(path,{data,method=data?'POST':'GET',signal}={}) {
     if (path==='state') return current(signal)
     if (path==='games') return command('start',data,signal)
     if (path==='director/control') return command('control',data,signal)
     if (path==='health/probe') return command('probe',{},signal)
     if (path==='sync') return command('sync',{},signal)
+    const memory=/^memory(?:\?model=[^&]*)?$/.test(path)
+    if (memory && method==='GET') return request('/teacher/memory',undefined,signal)
+    if (memory && method==='DELETE') {
+      const model=new URLSearchParams(path.split('?')[1]).get('model')
+      return command('clearMemory',model?{model}:{},signal)
+    }
+    const remove=method==='DELETE' && path.match(/^replays\/([\w-]+)$/)
+    if (remove) return command('deleteReplay',{game:remove[1]},signal)
+    const backfill=method==='POST' && path.match(/^replays\/([\w-]+)\/postgame$/)
+    if (backfill) return command('backfill',{game:backfill[1]},signal)
+    if (method!=='GET') throw Error('白板不支持此操作')
     if (['series','replays'].includes(path)) {
       const items=offline?.[path] || []
       if (!gateway) return items
@@ -126,6 +142,7 @@ export function createCloudTransport(address,offline) {
     }
     const id=path.match(/^series\/([\w-]+)$/)?.[1]
     if (id) {
+      if (!locked()) return request('/teacher/'+path,undefined,signal)
       if (offline?.series?.some(item=>item.id===id)) {
         const detail=await local('./offline-media/series/'+id+'.json',signal).catch(()=>null)
         if (detail) return detail
@@ -147,10 +164,12 @@ export function createCloudTransport(address,offline) {
       const fallbackUrls=gateway?()=>links??=request('/public/'+path,undefined,signal).then(value=>value.audioUrls):undefined
       return {meta:stored.meta,frames:stored.frames,offlineUrls:stored.offlineUrls || {},fallbackUrls}
     }
+    const version=generation
     const {meta,trackUrl,audioUrls}=await request((track==='public'?'/public/':'/teacher/')+path,undefined,signal)
     const response=await fetch(trackUrl,{signal,mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'})
     if (!response.ok) throw Error('录像直链已失效，请重新载入')
     const frames=await response.json()
+    if (track==='director' && (version!==generation || locked())) throw Error('已退出遥控')
     if (frames.some(f=>f.game!==game || f.seat || track==='public' && f.observer)) throw Error('录像轨道无效')
     return {meta,frames,audioUrls:audioUrls || {},offlineUrls:stored?.offlineUrls}
   }
@@ -192,5 +211,5 @@ export function createCloudTransport(address,offline) {
     send.close=()=>{clearTimeout(timer);controller.abort()}
     return send
   }
-  return {api,connect,restore,unlock,lock,loadAssets,get unlocked(){return !locked()},gateway,offline}
+  return {api,connect,restore,unlock,lock,loadAssets,get unlocked(){return !locked()},gateway,offline,spectator}
 }

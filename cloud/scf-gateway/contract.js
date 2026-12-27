@@ -43,7 +43,7 @@ export function publicMeta(meta) {
   return row
 }
 
-// 本机榜单的最新心得可能来自合集之外的对局。白板只展示录像里已公开的赛后心得。
+// 榜单的最新心得可能来自合集之外的对局，仅老师可以读取。
 export function publicSeries(detail) {
   return { ...detail, leaderboard: detail.leaderboard.map(row => ({ ...row, lesson: '' })) }
 }
@@ -96,6 +96,14 @@ export function commandData(data) {
     requireFields(data, [...common,'action','speed'])
     if (!['pause','resume','step','auto','manual','speed','retry','stop'].includes(action) ||
         action === 'speed' && speed === undefined) throw RangeError('遥控动作无效')
+  } else if (type === 'clearMemory') {
+    requireFields(data, ['type','model'])
+    if ('model' in data && (typeof data.model !== 'string' || data.model !== '' && !data.model.trim())) {
+      throw RangeError('模型名无效')
+    }
+  } else if (type === 'deleteReplay' || type === 'backfill') {
+    requireFields(data, ['type','game'])
+    if (!validId(data.game)) throw RangeError('局号无效')
   } else if (type === 'probe' || type === 'sync') requireFields(data, ['type'])
   else throw RangeError('指令类型无效')
   return data
