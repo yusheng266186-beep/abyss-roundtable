@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#041824">
+  <title>深渊圆桌 · 盐湖之下</title>
+  <link rel="stylesheet" href="salt-lake.css">
+</head>
+<body>
+<main id="stage" class="idle" data-fx="idle" data-speech-mode="card" data-speech-scale="normal" aria-label="盐湖之下">
+  <canvas id="lake"></canvas>
+  <canvas id="mist"></canvas>
+  <section id="idle" aria-label="剧场待机">
+    <header><span>深渊圆桌</span><strong>盐湖之下</strong></header>
+    <div class="entrances">
+      <button data-do="setup" hidden>自由组局 · 开启新局</button>
+      <button data-do="live">真实对局与录像</button>
+    </div>
+  </section>
+  <div id="connection" role="status"><span>正在接入剧场…</span>
+    <button data-do="reconnect">重新连接</button><button data-do="idle">返回待机</button>
+  </div>
+  <div id="art-error" role="alert" hidden>盐湖原画加载失败，请检查网络或本机素材
+    <button data-do="retryArt">重新载入画面</button>
+  </div>
+  <button id="unlock" data-do="unlock" hidden>点击开启实时语音</button>
+  <section id="summary">
+    <div class="context"><div id="chapter"></div><button id="script" data-do="hall" title="进入剧场大厅换局"></button></div>
+    <button id="trail" data-do="thread" title="本局公开脉络 · 打开对话卷宗流" hidden></button>
+    <h1></h1>
+    <div id="scores"></div>
+    <div id="order"></div>
+  </section>
+  <section id="surface" aria-live="polite"></section>
+  <div id="parts" aria-label="分句回看"></div>
+  <section id="below"></section>
+  <section id="seats" aria-label="湖岸席位"></section>
+  <section id="report"></section>
+  <div id="curtain"></div>
+  <div id="depth"></div>
+  <aside id="human" hidden></aside>
+  <aside id="sheet" hidden></aside>
+  <aside id="dock" hidden></aside>
+  <aside id="popover" aria-label="声画与显示" hidden></aside>
+  <nav id="bar" aria-label="导演控制" hidden>
+    <button data-do="auto" title="自动演播或暂停"></button>
+    <button data-do="back" title="上一步">上一步</button>
+    <button data-do="next" title="下一步">下一步</button>
+    <i></i>
+    <button data-do="view" title="切换视角"></button>
+    <button data-do="reflection" role="switch" aria-checked="false" title="身份倒影">身份倒影</button>
+    <button data-do="thoughts" role="switch" aria-checked="false" title="导演心声">心声</button>
+    <button data-do="log" title="战局卷宗">战局卷宗</button>
+    <button data-do="setup" title="剧场大厅">剧场大厅</button>
+    <i></i>
+    <button data-do="settings" aria-expanded="false" aria-controls="popover">声画与显示</button>
+    <button data-do="fold" aria-label="收起操控条" title="收起操控条">收起</button>
+  </nav>
+  <button id="unfold" data-do="fold" hidden>展开操控</button>
+  <output id="notice" role="status"></output>
+</main>
+<audio id="voice" preload="auto"></audio>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

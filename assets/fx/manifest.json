@@ -1,0 +1,126 @@
+[
+  {
+    "file": "fx-claw.webp",
+    "width": 1536,
+    "height": 1024,
+    "anchorX": 0.5,
+    "anchorY": 0.5,
+    "blend": "normal",
+    "category": "wolf",
+    "desc": "巨狼挥爪，四道斜劈血痕裹挟暗红烟墨与余烬。"
+  },
+  {
+    "file": "fx-astrolabe.webp",
+    "width": 1254,
+    "height": 1254,
+    "anchorX": 0.5,
+    "anchorY": 0.5,
+    "blend": "normal",
+    "category": "seer",
+    "desc": "预言家查验，青铜星轨与月银星云围绕星核。"
+  },
+  {
+    "file": "fx-check-gold.webp",
+    "width": 1024,
+    "height": 1536,
+    "anchorX": 0.5,
+    "anchorY": 0.5,
+    "blend": "screen",
+    "category": "seer",
+    "desc": "查验金水，月白金光垂落，烟中星莲绽开。"
+  },
+  {
+    "file": "fx-check-crimson.webp",
+    "width": 1024,
+    "height": 1536,
+    "anchorX": 0.5,
+    "anchorY": 0.5,
+    "blend": "screen",
+    "category": "seer",
+    "desc": "查验狼人，白芯赤雷穿透绯红风暴。"
+  },
+  {
+    "file": "fx-elixir.webp",
+    "width": 1024,
+    "height": 1536,
+    "anchorX": 0.5,
+    "anchorY": 0.5,
+    "blend": "screen",
+    "category": "witch",
+    "desc": "女巫使用解药，暖金光羽随翡翠雾带升起。"
+  },
+  {
+    "file": "fx-venom.webp",
+    "width": 1024,
+    "height": 1536,
+    "anchorX": 0.5,
+    "anchorY": 0.5,
+    "blend": "normal",
+    "category": "witch",
+    "desc": "女巫施毒，幽绿蛇影缠绕墨紫毒雾中的黑曜荆棘。"
+  },
+  {
+    "file": "fx-aegis.webp",
+    "width": 1254,
+    "height": 1254,
+    "anchorX": 0.5,
+    "anchorY": 0.5,
+    "blend": "normal",
+    "category": "guard",
+    "desc": "守卫守护，霜银骨架与折光冰晶构成穹顶。"
+  },
+  {
+    "file": "fx-shatter.webp",
+    "width": 1536,
+    "height": 1024,
+    "anchorX": 0.5,
+    "anchorY": 0.5,
+    "blend": "screen",
+    "category": "guard",
+    "desc": "同守同救，翠金与猩红冲击震碎冰晶穹顶。"
+  },
+  {
+    "file": "fx-muzzle.webp",
+    "width": 1536,
+    "height": 1024,
+    "anchorX": 0.5,
+    "anchorY": 0.5,
+    "blend": "normal",
+    "category": "hunter",
+    "desc": "猎人开枪，枪口烈焰、火星与硝烟由左向右喷发。"
+  },
+  {
+    "file": "fx-emblem.webp",
+    "width": 1254,
+    "height": 1254,
+    "anchorX": 0.5,
+    "anchorY": 0.5,
+    "blend": "normal",
+    "category": "sheriff",
+    "desc": "警徽授予与移交，八芒鎏金星与暗银浮雕盾。"
+  },
+  {
+    "file": "fx-emblem-shatter.webp",
+    "width": 1536,
+    "height": 1024,
+    "anchorX": 0.5,
+    "anchorY": 0.5,
+    "blend": "normal",
+    "category": "sheriff",
+    "desc": "撕毁警徽，锻金碎片、金尘与烟雾四散。"
+  },
+  {
+    "file": "fx-smoke-sprite.webp",
+    "width": 1254,
+    "height": 1254,
+    "anchorX": 0.5,
+    "anchorY": 0.5,
+    "blend": "screen",
+    "category": "particle",
+    "desc": "四格粒子图集，左上水墨轻烟、右上光雾彗尾、左下余烬灰屑、右下水晶星尘。",
+    "columns": 2,
+    "rows": 2,
+    "frameWidth": 627,
+    "frameHeight": 627
+  }
+]

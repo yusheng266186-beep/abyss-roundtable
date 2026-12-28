@@ -1,0 +1,93 @@
+[
+  {
+    "file": "judge-night.wav",
+    "text": "天黑了。盐湖归于寂静，暗影开始流动。",
+    "duration": 4.032517006802721,
+    "sampleRate": 44100,
+    "voice": "灵决冥"
+  },
+  {
+    "file": "judge-dawn-peace.wav",
+    "text": "天亮了。昨夜风平浪静，是一个平安夜。",
+    "duration": 3.88562358276644,
+    "sampleRate": 44100,
+    "voice": "灵决冥"
+  },
+  {
+    "file": "judge-dawn-loss.wav",
+    "text": "天亮了。盐湖寒雾散去，昨夜有人倒在了岸边。",
+    "duration": 4.647551020408163,
+    "sampleRate": 44100,
+    "voice": "灵决冥"
+  },
+  {
+    "file": "judge-badge.wav",
+    "text": "警徽已定。手持金徽者，执掌一点五票之权。",
+    "duration": 4.472358276643991,
+    "sampleRate": 44100,
+    "voice": "灵决冥"
+  },
+  {
+    "file": "judge-transfer.wav",
+    "text": "旧主离场，金徽移交新主。",
+    "duration": 2.548979591836735,
+    "sampleRate": 44100,
+    "voice": "灵决冥"
+  },
+  {
+    "file": "judge-tear.wav",
+    "text": "警徽破碎，坠入深湖。本局自此无徽。",
+    "duration": 4.153696145124717,
+    "sampleRate": 44100,
+    "voice": "灵决冥"
+  },
+  {
+    "file": "judge-reveal.wav",
+    "text": "所有选票已齐备。现在，同时揭票。",
+    "duration": 3.6861678004535148,
+    "sampleRate": 44100,
+    "voice": "灵决冥"
+  },
+  {
+    "file": "judge-exile.wav",
+    "text": "票型已定。放逐者离场，请留最后遗言。",
+    "duration": 4.023809523809524,
+    "sampleRate": 44100,
+    "voice": "灵决冥"
+  },
+  {
+    "file": "judge-peace-day.wav",
+    "text": "票数难分高下。今日无人离场，是一个平安日。",
+    "duration": 4.665396825396825,
+    "sampleRate": 44100,
+    "voice": "灵决冥"
+  },
+  {
+    "file": "judge-shot.wav",
+    "text": "枪声划破盐湖。猎人亮明身份，带走目标。",
+    "duration": 4.0759410430839,
+    "sampleRate": 44100,
+    "voice": "灵决冥"
+  },
+  {
+    "file": "judge-win-good.wav",
+    "text": "晨光重返盐湖，暗影尽散。好人阵营，获得胜利。",
+    "duration": 5.09265306122449,
+    "sampleRate": 44100,
+    "voice": "灵决冥"
+  },
+  {
+    "file": "judge-win-wolf.wav",
+    "text": "血月淹没盐湖，长夜降临。狼人阵营，获得胜利。",
+    "duration": 4.80390022675737,
+    "sampleRate": 44100,
+    "voice": "灵决冥"
+  },
+  {
+    "file": "judge-draw.wav",
+    "text": "盐湖归于冰封寂静，再无减员。本局，判为和局。",
+    "duration": 5.092925170068027,
+    "sampleRate": 44100,
+    "voice": "灵决冥"
+  }
+]
