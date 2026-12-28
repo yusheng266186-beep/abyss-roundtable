@@ -1,10 +1,16 @@
 import {GODS,stripVoiceTags} from './protocol.js'
 
-export const RATING_VERSION = 2
+export const RATING_VERSION = 3
+export const RATING_V3_SINCE = Date.parse('2026-12-28T13:00:00Z')
 
-export function currentRatings(view) {
-  const ratings=view.finale?.ratings
-  return ratings?.version===RATING_VERSION?ratings:rateMatch(view)
+// 保留已封存的 v2/v3 归档评分；无版本号且早于 v3 启用前的历史录像按 v2 还原，防止已发布十局合集榜单漂移。
+export function currentRatings(view,{createdAt}={}) {
+  const ratings=view?.finale?.ratings
+  const ver=ratings?.version
+  if (Number.isInteger(ver) && ver>=2 && ver<=RATING_VERSION) return ratings
+  const stamp=createdAt ?? view?.createdAt
+  if (ver==null && typeof stamp==='string' && Date.parse(stamp)<RATING_V3_SINCE) return rateMatch(view,2)
+  return rateMatch(view)
 }
 
 // 旧快照只认裁判的逐夜记录。各狼的个人刀票不能代替最终刀口，未知结果不推定为平安。
@@ -35,6 +41,12 @@ export function protectedGood(n,roles,action) {
     n.guard!==n.save && n.poison!==id && n.deaths?.every(d=>d.id!==id)
 }
 
+// 狼人自刀且成功骗出女巫解药活过当夜（未奶穿、未中毒、未出局）。
+export function trickedHeal(n,roles,id) {
+  return !!id && n.knife===id && n.save===id && roles[id]==='狼人' && !n.legacy &&
+    n.guard!==n.save && n.poison!==id && n.deaths?.every(d=>d.id!==id)
+}
+
 // 去掉警长额外的半票，原先的领先者会改变或从独占变为并列。
 export function pivotalVote(b) {
   const v=b?.votes.find(v=>v.weight===1.5)
@@ -42,9 +54,10 @@ export function pivotalVote(b) {
     +id!==v.target && b.totals[id]>=b.totals[v.target]-.5)) return v
 }
 
-function skillPoints(id,role,{roles,history=[],alive=[]},nights,note) {
+function skillPoints(id,role,{roles,history=[],alive=[]},nights,note,version=RATING_VERSION) {
   let points=0
   const wolf=target=>roles[target]==='狼人'
+  const v3=version>=3
   if (role==='猎人') {
     const target=history.find(h=>h.shot?.[0]===id)?.shot[1]
     if (!roles[target]) return 0
@@ -69,10 +82,16 @@ function skillPoints(id,role,{roles,history=[],alive=[]},nights,note) {
   }
   for (const n of nights) {
     const {save,poison,guard}=n
+    if (v3 && role==='狼人' && trickedHeal(n,roles,id)) {
+      points+=8
+      note('自刀骗药','自刀骗出女巫解药并安然活过当夜')
+    }
     if (role==='女巫') {
       if (n.day>=1 && protectedGood(n,roles,'save')) {
-        points+=n.day===1?6:10
-        note(n.day===1?'首夜救人':'妙手回春','用解药救下了'+(save===id?'自己':save+'号'+roles[save]))
+        const isGod=GODS.includes(roles[save])
+        points+=v3?(n.day===1?(isGod?6:2):12):(n.day===1?6:10)
+        note(n.day===1?(v3 && isGod?'首夜救神':'首夜救人'):'妙手回春',
+          '用解药救下了'+(save===id?'自己':save+'号'+roles[save]))
       }
       if (roles[poison] && n.deaths?.some(d=>d.id===poison && d.cause==='毒死')) {
         points+=wolf(poison)?12:-10
@@ -80,15 +99,15 @@ function skillPoints(id,role,{roles,history=[],alive=[]},nights,note) {
       }
     }
     if (role==='守卫' && protectedGood(n,roles,'guard')) {
-      points+=12
-      note('守护成功','挡下了狼队对'+(guard===id?'自己':guard+'号')+'的袭击')
+      points+=v3 && n.day===1?16:12
+      note(v3 && n.day===1?'首夜神守':'守护成功','挡下了狼队对'+(guard===id?'自己':guard+'号')+'的袭击')
     }
   }
   return points
 }
 
-function votePoints(id,role,{roles,history=[]},nights,exiles,note) {
-  const wolf=role==='狼人'
+function votePoints(id,role,{roles,history=[]},nights,exiles,note,version=RATING_VERSION) {
+  const wolf=role==='狼人',v3=version>=3
   let points=0,hits=0,misses=0,avoided=0,passes=0,highlight=false
   // 黎明出局和放逐后的枪决都不能算作潜伏过了这一天。复票不另算一天。
   const exit=wolf && (history.find(h=>h.gone?.includes(id) || h.shot?.[1]===id)?.day ??
@@ -96,9 +115,9 @@ function votePoints(id,role,{roles,history=[]},nights,exiles,note) {
   let escaped=0,hidden=0
   for (const {ballot:b,day,title,speaker,line} of history) {
     if (!speaker) {
-      if ((wolf || role==='预言家') && +line?.match(/^(\d+)\s*号当选/)?.[1]===id) {
+      if ((v3 || wolf || role==='预言家') && +line?.match(/^(\d+)\s*号当选/)?.[1]===id) {
         points+=wolf?6:3
-        note(wolf?'悍跳夺徽':'警长带队','在竞选中当选警长')
+        note(wolf?'悍跳夺徽':role==='预言家'?'警长带队':'带队夺徽','在竞选中当选警长')
       }
       const transfer=line?.match(/^(\d+)\s*号交徽给(\d+)\s*号[。.]?$/)
       if (transfer && +transfer[1]===id && roles[transfer[2]]) {
@@ -142,7 +161,7 @@ function votePoints(id,role,{roles,history=[]},nights,exiles,note) {
   }
   if (escaped) note('对质脱身','参与对质后有'+escaped+'轮未被放逐')
   if (hidden) note('潜伏隐匿','在'+hidden+'轮放逐结束后仍在场')
-  points+=Math.min(6,escaped*3)+Math.min(6,hidden*2)
+  points+=Math.min(6,escaped*3)+Math.min(v3?4:6,hidden*2)
   const accurate=role==='平民' && hits>0 && !misses && !passes
   const steady=accurate && hits>=2
   if (accurate) points+=steady?5:2
@@ -152,12 +171,12 @@ function votePoints(id,role,{roles,history=[]},nights,exiles,note) {
   } else if (!hits && misses) note(wolf?'投向狼队':'投向好人','放逐时有'+misses+'次投给了'+(wolf?'狼人':'好人'))
   if (avoided) note('避开选票','有'+avoided+'次放逐投票未收到选票')
   else if (!hits && !misses && passes) note('放逐弃票','放逐时弃票'+passes+'次')
-  return points+Math.min(4,avoided*2)
+  return points+Math.min(v3?3:4,avoided*2)
 }
 
 export const grade=score=>score>=90?'S':score>=82?'A+':score>=74?'A':score>=65?'B':'C'
 
-export function rateMatch(view) {
+export function rateMatch(view,version=RATING_VERSION) {
   if (!view?.result || !view.roles || !view.config?.seats?.length) return null
   const {result,roles,alive=[],history=[],badge}=view
   const nights=nightRecords(view),draw=result==='和局',seats={}
@@ -171,8 +190,8 @@ export function rateMatch(view) {
     const facts=new Map()
     const note=(tag,text)=>{ if (facts.size<2 && !facts.has(tag)) facts.set(tag,text) }
     let points=62+(won?7:draw?3:0)+(live?2:0)
-    points+=skillPoints(id,role,view,nights,note)
-    points+=votePoints(id,role,view,nights,exiles,note)
+    points+=skillPoints(id,role,view,nights,note,version)
+    points+=votePoints(id,role,view,nights,exiles,note,version)
     const turns=history.filter(h=>h.speaker===id).map(h=>stripVoiceTags(h.line || '').replace(/[\p{P}\s]/gu,'')).filter(Boolean)
     const speeches=turns.filter(line=>!/^过+$/.test(line)).length
     if (speeches) {
@@ -195,5 +214,5 @@ export function rateMatch(view) {
   const svp=draw?0:ranking.find(id=>!seats[id].won) || 0
   seats[mvp].title='MVP'
   if (svp) seats[svp].title='SVP'
-  return {version:RATING_VERSION,mvp,svp,ranking,seats}
+  return {version,mvp,svp,ranking,seats}
 }

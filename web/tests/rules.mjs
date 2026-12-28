@@ -911,7 +911,7 @@ test('八局终局评分和旧录像逐席一致，按阵营选 MVP 与 SVP，�
   for (const [mode] of simulations) {
     const view=ending(mode),before=structuredClone(view)
     const ratings=rateMatch(view),{ranking,mvp,svp,seats}=ratings
-    assert.equal(ratings.version,2)
+    assert.equal(ratings.version,3)
     assert.deepEqual(view,before)
     assert.deepEqual(rateMatch({...view,finale:undefined}),ratings)
     assert.deepEqual(rateMatch({...view,recap:['第1夜 · 刀落2号。2号刀死']}),ratings)
@@ -962,11 +962,21 @@ test('查验、刀口、救守、毒药与开枪均查实目标和死因，不�
   const checks=targets=>rateMatch({...base,finale:{nights:targets.map(target=>({check:{target},deaths:[]}))}}).seats[1]
   assert.deepEqual(checks([3,3]),check(3))
   assert.match(checks([3,7]).comment,/查出2名狼人/)
-  const saved={knife:2,save:2,deaths:[]},guarded={knife:2,guard:2,deaths:[]}
-  const early=score(4,saved),late=score(4,{...saved,day:2})
-  assert.deepEqual([early.tags[0],late.tags[0]],['首夜救人','妙手回春'])
-  assert.deepEqual([early.score-score(4).score,late.score-early.score],[6,4])
-  assert.equal(score(10,guarded).score-score(10).score,12)
+  const saved={knife:2,save:2,deaths:[]},savedGod={knife:1,save:1,deaths:[]},guarded={knife:2,guard:2,deaths:[]}
+  const earlyVil=score(4,saved),earlyGod=score(4,savedGod),late=score(4,{...saved,day:2})
+  assert.deepEqual([earlyVil.tags[0],earlyGod.tags[0],late.tags[0]],['首夜救人','首夜救神','妙手回春'])
+  assert.deepEqual([earlyVil.score-score(4).score,earlyGod.score-score(4).score,late.score-score(4).score],[2,6,12])
+  const guardD1=score(10,guarded),guardD2=score(10,{...guarded,day:2})
+  assert.deepEqual([guardD1.tags[0],guardD2.tags[0]],['首夜神守','守护成功'])
+  assert.deepEqual([guardD1.score-score(10).score,guardD2.score-score(10).score],[16,12])
+  const trick=score(3,{knife:3,save:3,deaths:[]})
+  assert.equal(trick.tags[0],'自刀骗药')
+  assert.equal(trick.score-score(3).score,8)
+  assert.deepEqual(score(3,{knife:3,save:3,guard:3,deaths:[{id:3,cause:'奶穿死'}]}),score(3))
+  assert.deepEqual(score(3,{knife:3,save:3,poison:3,deaths:[{id:3,cause:'毒死'}]}),score(3))
+  const vilLead=score(2,null,[{title:'警长',line:'2号当选。'}])
+  assert.equal(vilLead.tags[0],'带队夺徽')
+  assert.equal(vilLead.score-score(2).score,3)
   assert.equal(check(3).score-score(1).score,10)
   assert.equal(check(2).score-score(1).score,3)
   assert.equal(check(3).tags[0],'查杀出局')
@@ -1015,8 +1025,8 @@ test('狼人按个人夺徽、对质、潜伏与抗推计分，出局日和复�
   assert.equal(seats(vote(1,0),exile(3),vote(2,0))[3].score,62)
   assert.equal(seats(vote(1,0),vote(1,0,'revote'))[3].score,64)
   const many=seats(...[1,2,3,4].flatMap(day=>[{...duel,day},vote(day,0)]))
-  assert.equal(many[3].score,62+6+6+5)
-  assert.equal(many[7].score,62+6+4)
+  assert.equal(many[3].score,62+6+4+5)
+  assert.equal(many[7].score,62+4+3)
 })
 
 test('放逐、改投、半票、交徽和非过发言分别计分，口头自称与竞选票均不作实',()=>{

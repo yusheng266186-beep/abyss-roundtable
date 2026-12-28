@@ -97,6 +97,7 @@ function personalView(s, id, kind) {
       ({ day, kind, choice: label(choice) })),
     private_monologue: (s.private_monologue?.[id] || []).map(({ day, kind, text }) => ({ day, kind, text }))
   }
+  if (s.instincts?.[id]) me.instinct = s.instincts[id]
   if (role === '狼人') {
     me.teammates = ids(s.config.n).filter(i => i !== id && s.roles[i] === role)
       .map(id => ({ id, alive: s.alive.includes(id) }))

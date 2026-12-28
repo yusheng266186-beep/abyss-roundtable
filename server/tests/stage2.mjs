@@ -153,7 +153,7 @@ test('九席专场接受完整模型名，换座后按实际模型请求，首�
   const { end, pub, director } = await play(config, null, { postgame: false, memory: false,
     invoke(id, req) { calls.set(id, req.seatRoute); return run(id, req) } })
   const { ratings } = end.finale
-  assert.equal(ratings.version, 2)
+  assert.equal(ratings.version, 3)
   assert.equal(ratings.svp, 0)
   assert.equal(ratings.mvp, ratings.ranking[0])
   for (const { id, model } of end.config.seats) {
@@ -170,6 +170,16 @@ test('九席专场接受完整模型名，换座后按实际模型请求，首�
       assert.ok(!v.ratings && !v.finale && !v.roles && !v.result)
     }
   }
+  const expectedInstincts = dealCards(config, seed).instincts
+  assert.equal(Object.keys(expectedInstincts).length, 9)
+  const seenInstinct = new Map()
+  const probe = await play(config, ctx => {
+    seenInstinct.set(ctx.id, ctx.me.instinct)
+    assert.equal(ctx.me.instinct, expectedInstincts[ctx.id])
+    assert.ok(!JSON.stringify(ctx.pub).includes('instinct'))
+  }, { postgame: false, memory: false })
+  assert.equal(seenInstinct.size, 9)
+  assert.ok(!JSON.stringify(probe.pub).includes('instinct'))
 })
 
 test('旧配置按声线补齐性别与背影，显式性别可以单独指定，冲突在开局前拒绝', () => {

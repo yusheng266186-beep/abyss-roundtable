@@ -15,6 +15,13 @@ import { collectPostgame, rememberPostgame } from './postgame-backfill.js'
 
 export { normalizeConfig }
 
+export const INSTINCTS = [
+  '高风险豪赌：不甘心打平庸安全牌，嗅到破绽或窗口期时敢押高赔率反常手，哪怕冒着翻车风险也要主动改写节奏。',
+  '虚实钓鱼：擅长先抛真假难辨的烟雾弹或反向表态诱对手上钩，观察全场站队与反应后再在关键节点翻牌收网。',
+  '强压抢权：习惯主动争夺警徽与话语主导权，用果断立场和直觉判断向对手持续施压，绝不把局势拱手让人。',
+  '反常潜行：专挑对手习以为常的盲区下手，不按牌桌公认的常规顺序和默认套路出牌，出其不意打乱各方预判。'
+]
+
 // 无种子时每次独立等概率抽签。有种子的演练复现全部抽签，局号和授权仍独立生成。
 export function dealCards(config, seed) {
   let counter = 0
@@ -58,7 +65,9 @@ export function dealCards(config, seed) {
   return { ...deal, genders: shuffle([...Array(males).fill('male'), ...Array(n - males).fill('female')]),
     maleVoices: shuffle([...VOICES_BY_GENDER.male]), femaleVoices: shuffle([...VOICES_BY_GENDER.female]),
     maleCoats: coats(COATS_BY_GENDER.male, males), femaleCoats: coats(COATS_BY_GENDER.female, n - males),
-    humanSeat: draw(n) + 1 }
+    humanSeat: draw(n) + 1,
+    // 末尾追加本局隐秘博弈倾向，保证既有种子的底牌、排座、声线与背影抽签序列不变。
+    instincts: Object.fromEntries(ids(n).map(id => [id, INSTINCTS[draw(INSTINCTS.length)]])) }
 }
 
 function lightLinks(line, from, alive) {
@@ -119,7 +128,7 @@ export class GameEngine {
     this.invoke = options.invoke || invoke
     this.tts = options.ttsClient || ttsClient
     this.audioPath = options.audioPath || resolveAudioPath
-    const { roles, direction, queue, seating, genders, maleVoices, femaleVoices, maleCoats, femaleCoats } = this.deal
+    const { roles, direction, queue, seating, genders, maleVoices, femaleVoices, maleCoats, femaleCoats, instincts } = this.deal
     const next = { male: 0, female: 0 }
     config.seats = seating.map((participant, i) => {
       const gender = genders[i], index = next[gender]++
@@ -128,7 +137,7 @@ export class GameEngine {
       return { id: i + 1, model: config.seats[participant - 1].model, gender, voice, coat }
     })
     const bottles = config.gods.includes('女巫')
-    this.s = { config, roles, direction, queue, day: 1, alive: ids(config.n), badge: 0, order: [],
+    this.s = { config, roles, direction, queue, instincts, day: 1, alive: ids(config.n), badge: 0, order: [],
       heal: bottles, poison: bottles, stage: [], quiet: 0, history: [], ballots: [], checks: [],
       decisions: [], private_monologue: {}, nights: [], notices: [], batch: null }
     this.records = Array.from({ length: config.n + 1 }, () => [])

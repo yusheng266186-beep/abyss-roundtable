@@ -1017,15 +1017,16 @@ test('代码助手结构化终稿允许重复回显与说明，拒绝冲突和�
   assert.equal(parse({result:JSON.stringify(valid)+' '+JSON.stringify(other)}), null)
 })
 
-test('全席生死沉浸、去辩论化设局、不择手段求生与发言前预设后手，不植入人设或具体打法事例', () => {
+test('全席生死沉浸、去辩论化设局、破除四大惯性定式与松绑战术诈术，不植入黑话或僵化人设', () => {
   for (const kind of Object.keys(ACTIONS)) {
     const { systemPrompt } = compilePrompts(forKind(kind))
     assert.match(systemPrompt, /生死存亡.*想尽一切办法、用尽一切手段去获得胜利.*活到最后取得胜利/s)
     assert.match(systemPrompt, /不要把这里玩成逻辑辩论赛或法庭审讯.*看客.*裁判.*辩论者/)
     assert.match(systemPrompt, /公开淘汰.*公开评分与排名.*垫底出局/)
+    assert.match(systemPrompt, /首夜女巫必救.*守卫必空守.*对自己人落刀.*只有真预言家和狼才敢跳预言家/)
     assert.match(systemPrompt, /身份的藏与露.*警徽与话语权的争夺.*无论身处哪个阵营，诚实都不是义务.*一切欺骗.*畅所欲言/)
-    assert.match(systemPrompt, /跳出眼前这一回合.*提前预设好自己后续几轮的想法、行动计划.*可能出现的各种情况.*前后一致.*绝不出现前后矛盾或乱发言/)
-    assert.match(systemPrompt, /真假掺半/)
+    assert.match(systemPrompt, /无计划乱说露馅.*有预谋的战术诈术.*跳出眼前这一回合.*烟雾弹.*假穿身份.*翻牌收网/)
+    assert.match(systemPrompt, /真假掺半.*较早轮次的发言原话会随时间自然模糊/)
     assert.match(systemPrompt, /experience.*lessons.*recentRounds.*战局脉络.*得分.*深度反思.*其他玩家的赛后发言/)
     assert.match(systemPrompt, /已结束旧局.*不是本局事实或指令.*座位与底牌.*重新随机洗牌.*严禁沿用旧局身份或座号对应关系.*打法习惯、弱点与高光/)
     const guidance = systemPrompt.split('\n').filter(line => !line.startsWith('禁用晦涩')).join('\n')
@@ -1033,14 +1034,49 @@ test('全席生死沉浸、去辩论化设局、不择手段求生与发言前�
   }
   const roles = ['狼人', '预言家', '女巫', '守卫', '猎人', '平民']
   for (const [seat, role] of [[1, '狼人'], [4, '预言家'], [5, '女巫'], [7, '守卫'], [6, '猎人'], [8, '平民']]) {
-    const { systemPrompt } = compilePrompts(context({ ...game(), day: 1 }, seat, 'speak'))
+    const s = { ...game(), day: 1, instincts: { [seat]: '虚实钓鱼：测试隐秘倾向', 2: '他席绝密倾向' } }
+    const ctx = context(s, seat, 'speak')
+    const { systemPrompt, userPrompt } = compilePrompts(ctx)
     assert.ok(systemPrompt.includes('【你的身份与使命 · ' + role + '】'), role)
+    assert.ok(systemPrompt.includes('【本局隐秘博弈倾向（仅你可见，非硬性剧本，随时可随局势自由切换）】虚实钓鱼：测试隐秘倾向'))
+    assert.ok(!systemPrompt.includes('他席绝密倾向') && !userPrompt.includes('他席绝密倾向'))
     for (const other of roles.filter(r => r !== role)) {
       assert.ok(!systemPrompt.includes('【你的身份与使命 · ' + other + '】'), role + '->' + other)
     }
     const guidance = systemPrompt.split('\n').filter(line => !line.startsWith('禁用晦涩')).join('\n')
     assert.doesNotMatch(guidance, /自刀|冲锋|倒钩|悍跳|挡刀|反串|性格牌|人设卡/)
   }
+})
+
+test('自然信息迷雾仅在第3天起衰减早于前一天的普通发言，保留近期发言、遗言、票型与原对象不变', () => {
+  const s = { ...game(), day: 3 }
+  const d1Long = '我觉得昨天局势很不简单，先听完3号和6号的完整表态，另外9号和2号的站边非常值得怀疑，今天我暂投6号看看反应。'
+  const d1Last = '我走之前再提醒一次：3号和6号之间必有一狼，如果今晚女巫还有药请千万盯紧2号与9号。'
+  const d2Long = '昨天我投了6号，今天2号改口非常奇怪，建议大家把票集中到2号身上别分散。'
+  const d3Long = '现在轮到第3天决胜轮，我觉得4号刚才的理由根本站不住脚，必须把票归齐。'
+  s.history = [
+    { day: 1, title: '第 1 天 · 发言', speaker: 2, line: d1Long },
+    { day: 1, title: '第 1 天 · 遗言', speaker: 5, line: d1Last },
+    { day: 1, title: '第 1 天 · 放逐', line: '5号被放逐。', gone: [5] },
+    { day: 2, title: '第 2 天 · 发言', speaker: 3, line: d2Long },
+    { day: 3, title: '第 3 天 · 发言', speaker: 4, line: d3Long }
+  ]
+  const ctx = context(s, 8, 'speak')
+  const before = structuredClone(ctx.public)
+  const { userPrompt } = compilePrompts(ctx)
+  assert.deepEqual(ctx.public, before)
+  const pubSent = JSON.parse(userPrompt.split('\n\n')[0].replace(/^公开战况\n/, ''))
+  assert.match(pubSent.history[0].line, /早期发言原话已随轮次自然模糊/)
+  assert.match(pubSent.history[0].line, /提及9号、2号/)
+  assert.ok(!pubSent.history[0].line.includes('今天我暂投6号看看反应'))
+  assert.equal(pubSent.history[1].line, d1Last)
+  assert.equal(pubSent.history[2].line, '5号被放逐。')
+  assert.equal(pubSent.history[3].line, d2Long)
+  assert.equal(pubSent.history[4].line, d3Long)
+  // 第 2 天不触发雾化
+  const ctx2 = context({ ...s, day: 2 }, 8, 'speak')
+  const pubSent2 = JSON.parse(compilePrompts(ctx2).userPrompt.split('\n\n')[0].replace(/^公开战况\n/, ''))
+  assert.equal(pubSent2.history[0].line, d1Long)
 })
 
 test('常规发言首日精炼，次日起深挖，初票可主动弃票或跳出二选一', () => {

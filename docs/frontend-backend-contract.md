@@ -97,7 +97,7 @@ data: {"speed":1,"paused":false}
     "strings":{"type":"array","items":{"type":"string"}},
     "ratings":{
       "type":"object","additionalProperties":false,"required":["version","mvp","svp","ranking","seats"],
-      "properties":{"version":{"const":2},"mvp":{"$ref":"#/$defs/id"},"svp":{"$ref":"#/$defs/id0"},
+      "properties":{"version":{"enum":[2,3]},"mvp":{"$ref":"#/$defs/id"},"svp":{"$ref":"#/$defs/id0"},
         "ranking":{"$ref":"#/$defs/ids","minItems":5,"maxItems":12},
         "seats":{"type":"object","propertyNames":{"pattern":"^([1-9]|1[0-2])$"},
           "additionalProperties":{"$ref":"#/$defs/rating"}}}
@@ -257,7 +257,7 @@ data: {"speed":1,"paused":false}
 | `source`、`target` | 交徽时为失主和新持徽席，撕毁时目标 0。加冕仅发目标，无人当选为 0。 |
 | `result`、`roles` | 仅终局。结果取好人胜、狼人胜、和局之一，身份表包含全部座号，JSON 对象键为十进制座号字符串。 |
 | `recap`、`finale` | 仅终局。前者为按发生次序排列的中文字符串数组，记录逐夜行动、实际死因、复票、放逐、枪决和空轮判和等，禁止夹带私记。后者含翻牌顺序 `order` 和开局目标 `goal`。顺序必须恰好覆盖全部座号。 |
-| `finale.ratings` | 新局首个终局帧即附全员评分，`finale.ratings.version = 2`，与赛后心得开关无关。含荣誉席号 `mvp`、`svp`、全席名次 `ranking` 和以座号为键的 `seats`。非终局不发送。 |
+| `finale.ratings` | 新局首个终局帧即附全员评分，`finale.ratings.version = 3`（历史旧局 `v2` 归档评分原样保留），与赛后心得开关无关。含荣誉席号 `mvp`、`svp`、全席名次 `ranking` 和以座号为键的 `seats`。非终局不发送。 |
 | `postgame` | 可选，仅终局。按座号列出成功复盘的模型身份、公开发言 `speech`、可选深度反思 `reflection`、1 至 3 条公开心得与可选原声和分句。每条心得不超过 60 字。 |
 
 **评分和荣誉。** [共享评分模块](../web/js/scoring.js) 按本局实际席位记录 `id/model/role/camp/won`，包括真人与已离场同伴。每席另有整数分数 `score`、评级 `grade`、荣誉 `title`、一至两个事实标签 `tags` 和一句短评 `comment`。分数限于 50～99，90、82、74、65 分起依次为 S、A+、A、B，低于 65 为 C。全席按分数降序排列，同分依次优先胜方、存活者、小座号。胜方和败方各自排名最高的席位分别获 MVP 和 SVP。和局全员 `won=false`，全场第一为 MVP。和局或无败方时 `svp=0`，无荣誉席的 `title` 为空字符串。

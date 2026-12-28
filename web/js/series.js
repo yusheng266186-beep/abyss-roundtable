@@ -110,7 +110,7 @@ export function summarizeSeries(meta,records,{memory={},efforts={}}={}) {
   if (!records.length) throw new RangeError('合集至少需要一局终局录像')
   const performances=[]
   const rows=records.toSorted((a,b)=>a.matchNo-b.matchNo).map(({matchNo,gameId,meta:m,endFrame:f})=>{
-    const ratings=currentRatings(f)
+    const ratings=currentRatings(f,{createdAt:m?.createdAt})
     if (!ratings?.seats?.[ratings.mvp] || !['好人胜','狼人胜','和局'].includes(f.result)) {
       throw new RangeError('缺少终局判决或评分')
     }

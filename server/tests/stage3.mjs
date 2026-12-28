@@ -495,11 +495,13 @@ test('终局荣誉条、命运牌和角色档案共用原评分，旧录像现�
       assert.match(content,/原评分&lt;保留&gt;。/)
       assert.doesNotMatch(content,/<保留>/)
     }
-    for (const version of [undefined, 1, '2', 3]) {
+    for (const version of [undefined, 1, '3', 4]) {
       const stale = { ...saved, finale:{ ...saved.finale, ratings:{ ...ratings, version, mvp:svp } } }
       assert.equal(report(stale), html)
       assert.equal(profile(stale,mvp), profile(old,mvp))
     }
+    const archivedV2 = { ...saved, finale:{ ...saved.finale, ratings:{ ...ratings, version:2 } } }
+    assert.match(report(archivedV2), /原评分&lt;保留&gt;。/)
     const live = project({ ...saved, phase:'night' })
     assert.doesNotMatch(report(live)+profile(live,mvp)+finaleMvp(live)+finaleRoster(live), /rating-score|MVP|SVP|原评分/)
   }
