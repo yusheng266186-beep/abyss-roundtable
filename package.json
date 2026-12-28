@@ -13,6 +13,7 @@
     "cloud:sync-assets": "node scripts/cloud-sync.mjs --assets-only",
     "cloud:dry-run": "node scripts/deploy-cloud.mjs --dry-run",
     "pack:whiteboard": "node scripts/pack-whiteboard.mjs",
+    "pack:pages": "node scripts/pack-pages.mjs",
     "pack:html": "node scripts/pack-single-html.mjs",
     "test:tts": "node server/tests/smoke-tts.js",
     "test:web": "node --test web/tests/rules.mjs",

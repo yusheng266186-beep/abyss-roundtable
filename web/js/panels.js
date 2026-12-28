@@ -381,7 +381,11 @@ export function memoryPanel(data) {
 
 function watchButtons(game,publicOnly,cloud) {
   const id=safe(game)
-  return (publicOnly || cloud && !cloud.unlocked?'':`<button data-watch="director" data-game="${id}">${icon('view')}全知回放</button>`)+
+  if (cloud && !cloud.gateway && cloud.offline?.replays && !cloud.offline.replays.some(item=>item.game===game)) {
+    return '<small>本局仅收录战报数据</small>'
+  }
+  const canDirector=!publicOnly && (!cloud || cloud.unlocked || (cloud.demo && cloud.offline?.directorGames?.includes(game)))
+  return (canDirector?`<button data-watch="director" data-game="${id}">${icon('view')}全知回放</button>`:'')+
     `<button data-watch="public" data-game="${id}">${icon('auto')}公开回放</button>`
 }
 
@@ -509,15 +513,15 @@ export function cloudSession(state,watching,cloud) {
   const {online,status,pace,day}=state
   const fault=cloud.unlocked && state.fault
   const running=online && status==='running'
-  const label=!cloud.gateway?'离线放映':online?'家里主机在线':'家里主机当前离线'
+  const label=cloud.demo?'在线剧场实录演示':!cloud.gateway?'离线放映':online?'家里主机在线':'家里主机当前离线'
   const control=(action,name)=>`<button class="secondary" data-remote="${action}">${name}</button>`
   const remote=running && cloud.unlocked?`<div class="row remote-pace">
     ${control(pace.paused?'resume':'pause',pace.paused?'继续':'暂停')}${control('step','下一幕')}
     ${control(pace.mode==='auto'?'manual':'auto',pace.mode==='auto'?'手动步进':'自动演播')}
     ${[.5,1,2].map(speed=>`<button data-remote="speed" data-rate="${speed}" aria-pressed="${speed===pace.speed}">${speed}×</button>`).join('')}
     ${fault?.retryable?control('retry','断点重试'):''}<button class="danger" data-do="terminate">终止本局</button></div>`:''
-  return `<div class="lamp ${online?'lit':'dim'}"><span><i></i>${label}</span>
-    <small>${running?`第 ${day || 1} 轮 · ${pace.paused?'已暂停':pace.mode==='auto'?'自动演播':'手动步进'} · ${pace.speed}×`:online?'等待新局':'可以继续观看已载入的录像'}</small></div>
+  return `<div class="lamp ${online || cloud.demo?'lit':'dim'}"><span><i></i>${label}</span>
+    <small>${cloud.demo?'全知透视 · 身份倒影 · 关系星盘 · 原声演播与十局总榜已全面开放':running?`第 ${day || 1} 轮 · ${pace.paused?'已暂停':pace.mode==='auto'?'自动演播':'手动步进'} · ${pace.speed}×`:online?'等待新局':'可以继续观看已载入的录像'}</small></div>
     ${fault?`<p class="danger">${safe(fault.message)}</p>`:''}
     <div class="row live-actions">
     ${running?`<button class="secondary" data-do="resumeLive">${icon('live')}${watching?'返回直播':'观看直播'}</button>`:''}

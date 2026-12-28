@@ -40,6 +40,7 @@ export function createCloudTransport(address,offline,spectator=false) {
     gateway=url.origin
   }
   const key='arena.teacher.'+gateway
+  const demo=!gateway && offline?.demo===true
   let session,expiry,generation=0,onLock,lastState
   let commands=new AbortController()
   const locked=()=>!session || session.expiresAt<=Date.now()
@@ -163,7 +164,14 @@ export function createCloudTransport(address,offline,spectator=false) {
     const replay=path.match(/^replays\/([\w-]+)\?view=(public|director)$/)
     if (!replay) throw Error('白板不支持此操作')
     const [,game,track]=replay
-    if (track==='director' && locked()) throw Error('请先解锁老师遥控')
+    if (track==='director' && locked() && !demo) throw Error('请先解锁老师遥控')
+    if (track==='director' && demo) {
+      const stored=offline?.directorGames?.includes(game) &&
+        await local('./offline-media/replays/'+game+'-director.json',signal).catch(()=>null)
+      if (!stored || stored.meta?.game!==game || !stored.frames?.length ||
+          stored.frames.some(f=>f.game!==game || f.seat)) throw Error('演示全知录像不可用')
+      return {meta:stored.meta,frames:stored.frames,offlineUrls:stored.offlineUrls || {}}
+    }
     let stored=offline?.replays?.some(item=>item.game===game) &&
       await local('./offline-media/replays/'+game+'.json',signal).catch(()=>null)
     if (stored && (stored.meta?.game!==game || !stored.frames?.length ||
@@ -221,5 +229,5 @@ export function createCloudTransport(address,offline,spectator=false) {
     send.close=()=>{clearTimeout(timer);controller.abort()}
     return send
   }
-  return {api,connect,restore,unlock,lock,loadAssets,get unlocked(){return !locked()},gateway,offline,spectator}
+  return {api,connect,restore,unlock,lock,loadAssets,get unlocked(){return !locked()},gateway,offline,spectator,demo}
 }

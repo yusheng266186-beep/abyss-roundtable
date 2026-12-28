@@ -1729,3 +1729,20 @@ test('单文件打包隔离局部变量、转义闭合标签，依赖成环或�
   assert.equal(await readFile(destination,'utf8'),valid)
   assert.deepEqual(await readdir(join(dir,'dist')),['深渊圆桌-教室白板.html'])
 })
+
+test('静态演示站仅在无云网关且显式声明 demo 时开放离线全知轨，配置网关时仍强制老师动态码锁',async t=>{
+  const game='demo-game-1'
+  const offline={demo:true,directorGames:[game],replays:[{game}],series:[]}
+  const dirPayload={meta:{game,status:'ended'},frames:[{game,seq:1,observer:{fx:'plot'}}],offlineUrls:{}}
+  t.mock.method(globalThis,'fetch',async url=>{
+    if (String(url).endsWith('/replays/'+game+'-director.json')) return Response.json(dirPayload)
+    return new Response('',{status:404})
+  })
+  const staticDemo=createCloudTransport('',offline)
+  assert.equal(staticDemo.demo,true)
+  const loaded=await staticDemo.api('replays/'+game+'?view=director')
+  assert.equal(loaded.frames[0].observer.fx,'plot')
+  const withGateway=createCloudTransport(gatewayUrl,offline)
+  assert.equal(withGateway.demo,false)
+  await assert.rejects(withGateway.api('replays/'+game+'?view=director'),/解锁/)
+})

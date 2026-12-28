@@ -19,7 +19,7 @@ const query=new URLSearchParams(location.search)
 const dock=$('#dock'),dots=$('#parts'),popover=$('#popover')
 let speed=1,steps=[],scrubbing=false
 let clip,playRequest=0,nightEntry=false
-const authorized=()=>!!admin && !stream && (!cloud || cloud.unlocked)
+const authorized=()=>!!admin && !stream && (!cloud || cloud.unlocked) || !!cloud?.demo
 const humanGame=(f=frame)=>!!(f?.human || f?.seat || director?.hasHuman || liveStream && state.human)
 const canUpgrade=()=>authorized() && !humanGame()
 const observing=(f=frame)=>!stream && (!cloud || authorized()) && god && !!f?.observer && !humanGame(f)
@@ -1925,7 +1925,7 @@ async function removeRecording(button) {
     notice(error.message)
   }
 }
-async function playRecording(game,track) {
+async function playRecording(game,track,options={}) {
   if (track==='director' && !authorized()) return
   enterIdle()
   const epoch=sessionEpoch,controller=loading=new AbortController()
@@ -1942,9 +1942,11 @@ async function playRecording(game,track) {
     statusLine('')
     director=replay
     god=track==='director' && !replay.hasHuman
-    auto=true
-    render(director.frame,true,true)
-    notice(missing?missing+' 段录音缺失 · 保留字幕':'录像与原声已载入 · 可断网回放')
+    auto=!options.paused
+    paused=!!options.paused
+    const initial=Number.isInteger(options.step)?director.seek(options.step):director.frame
+    render(initial,true,true)
+    notice(missing?missing+' 段录音缺失 · 保留字幕':cloud?.demo?'精选实录与原声已就绪 · 点击播放或拖动时间轴观演':'录像与原声已载入 · 可断网回放')
   } catch (error) {
     if (epoch===sessionEpoch && !signal.aborted) enterIdle(error.message)
   } finally {
@@ -2183,11 +2185,18 @@ if (cloud) {
   admin=await cloud.restore(lockedOut)
   drawTeacher()
   if (singleHtml()) await mountArt()
-  setInterval(()=>{
-    if (panel==='live' && refreshing!==stateVersion && !document.hidden && (!liveStream || state.status!=='running')) refreshState()
-  },3000)
+  if (cloud.gateway) {
+    setInterval(()=>{
+      if (panel==='live' && refreshing!==stateVersion && !document.hidden && (!liveStream || state.status!=='running')) refreshState()
+    },3000)
+  }
   // 会话验证期间打开的离线合集和录像不因网关超时而被清场。
-  if (admin || !panel && !director && !loading) reconnect()
+  if (cloud.demo && !panel && !director && !loading) {
+    const wanted=query.get('game') || cloud.offline?.featuredGame
+    const track=query.get('view')==='public'?'public':(cloud.offline?.featuredTrack || 'director')
+    const step=query.has('step')?Number(query.get('step')):undefined
+    if (wanted) playRecording(wanted,track,{step:Number.isInteger(step)?step:undefined,paused:query.has('pause') || Number.isInteger(step)})
+  } else if (admin || !panel && !director && !loading) reconnect()
 } else {
   $('#idle [data-do=setup]').hidden=false
   if (admin || stream) reconnect()

@@ -14,7 +14,7 @@ NODE="${NODE:-$(command -v node || true)}"
 supported_node() {
   [[ -n "$1" ]] && "$1" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'
 }
-if ! supported_node "$NODE"; then NODE=/Users/yusheng/.local/bin/node; fi
+if ! supported_node "$NODE"; then NODE="$HOME/.local/bin/node"; fi
 if ! supported_node "$NODE"; then
   echo '请先安装 Node.js 22 或更新版本。' >&2
   exit 1

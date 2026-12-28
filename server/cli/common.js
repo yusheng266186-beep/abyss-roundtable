@@ -2,14 +2,14 @@ import { spawn } from 'node:child_process'
 import { accessSync, constants } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { delimiter, join, resolve } from 'node:path'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { failure, finalPayload, transportError } from '../json.js'
 
 export const binaries = {
   codex: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
-  agy: '/Users/yusheng/.local/bin/agy',
-  codebuddy: '/Users/yusheng/.local/bin/codebuddy',
-  doubao: '/Users/yusheng/.local/bin/doubao'
+  agy: join(homedir(), '.local/bin/agy'),
+  codebuddy: join(homedir(), '.local/bin/codebuddy'),
+  doubao: join(homedir(), '.local/bin/doubao')
 }
 export function binary(name) {
   const configured = process.env[name.toUpperCase() + '_BIN']

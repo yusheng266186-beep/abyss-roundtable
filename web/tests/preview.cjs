@@ -1,6 +1,6 @@
 // 沙盒浏览器回归。只在测试进程里路由正式静态资源、注入裁判流与播放拒绝，生产页不加载夹具。
 // 在仓库根目录用 node web/tests/preview.cjs 运行。AGENT_BROWSER 指向本机提供页面的无头浏览器助手。
-const withPage=require(process.env.AGENT_BROWSER || '/Volumes/TiPlus7100/AppData/agent-browser')
+const withPage=require(process.env.AGENT_BROWSER || 'agent-browser')
 const path=require('node:path')
 const assert=require('node:assert/strict')
 
