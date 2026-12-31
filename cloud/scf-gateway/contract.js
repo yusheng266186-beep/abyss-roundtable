@@ -53,7 +53,7 @@ export function publicSeries(detail) {
 // 在写入可直链访问的公开轨和读取直播时都执行投影，只有终局公告可以翻牌。
 export function publicFrame(frame) {
   const { observer, reflectionRole, reflectionSeat, ...fields } = project(frame)
-  fields.config = board(frame.config)
+  fields.config = board(fields.config)
   if (!audioKey(frame.game, fields.audio)) {
     delete fields.audio
     delete fields.cues

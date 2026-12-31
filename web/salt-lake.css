@@ -214,11 +214,11 @@ h1 .etch {width:.62em;height:.62em;color:#936549;stroke-width:1.12}
 
 /* 只在授权投影中装入原文，留出离席标记、时间条和控制条的空间。 */
 #below.fold {bottom:1.17rem;width:min(10.35rem,var(--space));max-width:none;pointer-events:auto;cursor:auto;
+  display:flex;flex-direction:column;max-height:calc(48.889vh - 1.38rem - var(--safe-bottom,1.17rem));
   padding:.1rem .12rem .14rem;transition:bottom .45s,width .45s,opacity .3s;animation:ink-in .48s both}
-#below.fold header {margin-bottom:.07rem;color:var(--accent)}
+#below.fold header {margin-bottom:.07rem;color:var(--accent);flex-wrap:wrap;overflow:visible;gap:.05rem .12rem}
 #below.fold header b {font-size:.22rem;color:#e2f4f5}
-#below.fold em {color:var(--secondary);max-width:1.14rem;overflow:hidden;text-overflow:ellipsis}
-#below.fold .mind {font:400 .35rem/.50rem var(--kai);white-space:pre-wrap;letter-spacing:.028em;
+#below.fold .mind {font:400 .35rem/.50rem var(--kai);white-space:pre-wrap;letter-spacing:.028em;min-height:0;
   max-height:1.96rem;padding-right:.1rem;transition:max-height .45s cubic-bezier(.18,.65,.2,1)}
 #below.fold.more .mind {mask-image:linear-gradient(#000 80%,#0008)}
 #below.fold.expanded .mind {max-height:calc(48.889vh - 2.67rem)}
@@ -226,6 +226,50 @@ h1 .etch {width:.62em;height:.62em;color:#936549;stroke-width:1.12}
 #stage.docked #below.fold,.docked #below.pack {bottom:var(--safe-bottom)}
 .docked #below.fold .mind {max-height:1.395rem}
 .docked #below.fold.expanded .mind {max-height:calc(48.889vh - var(--safe-bottom) - 1.75rem)}
+
+/* 折卷和卷宗共用身份、动作与短标签。长依据自然换行，只有卷面纵向滚动。 */
+.mind-heading,.mind-seat {display:flex;align-items:center;gap:.065rem .11rem}
+.mind-heading {flex-wrap:wrap;min-width:0;font:400 max(13px,.215rem)/1.4 var(--sans);color:#c1d8dc}
+.mind-seat {color:#edf6f4;white-space:nowrap;gap:.06rem}
+.mind-model {min-width:0;overflow-wrap:anywhere}
+.mind-action,.mind-tag {max-width:100%;white-space:normal;overflow-wrap:anywhere;font:500 max(13px,.21rem)/1.42 var(--sans)}
+.mind-action {color:#ffe0af;background:#f4c9941a;border-radius:1em;padding:.015rem .125rem;font-variant-numeric:tabular-nums}
+.mind-tag {color:#a8d6d2;font-weight:400}
+.mind-tag:before {content:"· ";opacity:.65}
+.decision-item {min-width:0;overflow-wrap:anywhere;padding:.11rem .14rem}
+.decision-item p {margin:.06rem 0 0;white-space:pre-wrap;color:#f0f6f5;font:400 max(16px,.264rem)/1.55 var(--kai)}
+#below.fold:before {inset:0;
+  mask-image:linear-gradient(90deg,transparent,#000 .32rem,#000 calc(100% - .32rem),transparent),
+    linear-gradient(transparent,#000 .25rem,#000 calc(100% - .18rem),transparent)}
+#below.fold.decisions {
+  --mist:radial-gradient(ellipse farthest-side,#041b29ef 20%,#051e2edb 72%,transparent);
+  --floor:calc(var(--bar-height,.84rem) + .08rem);
+  left:3.3%;right:auto;width:93.4%;bottom:var(--floor);padding:.04rem .08rem .06rem;
+  max-height:calc(48.889vh - var(--seat-depth,1.32rem) - var(--floor));--red:#ffac99;--jade:#afdcd1;
+  transition:bottom .38s,max-height .38s,opacity .3s
+}
+#stage[data-fx=reveal] #below.decisions {--seat-depth:1.91rem}
+#stage:not(:has(.seat.gone))[data-fx=knife] #below.decisions {--seat-depth:.9rem}
+#stage.overlay #below.fold {visibility:hidden}
+#below.decisions header {margin:0 .1rem .03rem;font-size:max(15px,.235rem);gap:.03rem .2rem}
+#below.decisions header button+button {margin-left:0}
+#below.decisions header button {color:#f1e5c9}
+.decision-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(330px,5.38rem)),1fr));
+  align-content:start;gap:.12rem .18rem;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;
+  max-height:2.25rem;transition:max-height .4s ease;scroll-padding:.04rem}
+.decision-grid .decision-item {background:linear-gradient(105deg,#072536ad,#08283663);border-radius:.1rem}
+.decision-detail {grid-column:1/-1;overflow-wrap:anywhere;padding:0 .1rem;font:400 max(14px,.235rem)/1.5 var(--sans);color:#d8eaec}
+/* 有逐席依据时将轮次与滑轨并为一行。展开借用滑轨高度，收起恢复。 */
+#stage.docked #below.fold.decisions {--floor:var(--safe-bottom)}
+@media (min-width:960px) {
+  #stage.docked:has(#below.decisions:not(.expanded)) {--safe-bottom:calc(var(--bar-height,.84rem) + max(61px,.84rem))}
+  #stage:has(#below.decisions) #dock {display:grid;grid-template-columns:minmax(0,37%) minmax(0,1fr);align-items:center;gap:.13rem}
+  #stage:has(#below.decisions) .quick-nav {border-bottom:0}
+}
+#stage:has(#below.decisions.expanded) #dock,#stage:has(#below.decisions) #report {display:none}
+#stage #below.fold.decisions.expanded {--floor:calc(var(--bar-height,.84rem) + .08rem);bottom:var(--floor)}
+#below.decisions.expanded .decision-grid {max-height:48.889vh}
+#stage:has(#below.fold) #notice {bottom:auto;top:calc(51.111vh - .5rem)}
 #below.pack {width:9.5rem;max-width:none;bottom:1.08rem;pointer-events:auto;cursor:auto}
 #below.pack:has(.wolf-lines>div:nth-child(2)) {left:50%;translate:-50%;width:17.9rem}
 #below.pack:before {content:"";position:absolute;inset:-.7rem -1rem;pointer-events:none;z-index:-1;
@@ -299,6 +343,7 @@ h1 .etch {width:.62em;height:.62em;color:#936549;stroke-width:1.12}
   font:500 .3rem/1.34 var(--display);font-variant-numeric:tabular-nums;
   background:radial-gradient(ellipse closest-side,#08263266,transparent);animation:float-in .42s both}
 .seat .vote-tally.lead {color:#ffdda1;text-shadow:0 0 .09rem rgba(255,205,127,.24)}
+.seat:has(.plate.wrapped) .vote-tally {top:calc(var(--rise) + 1.29rem)}
 .seat .role.wolf {color:#ff8065}
 .seat .role.god {color:var(--gold)}
 .seat .tip {top:calc(var(--rise) - .39rem);opacity:0;animation:none;pointer-events:none;font:500 .2rem/1.4 var(--sans);
@@ -678,6 +723,16 @@ th {color:var(--gold);font-weight:500}
   font:400 .225rem/1.55 var(--sans);font-variant-numeric:tabular-nums}
 .knife-notes b {margin-right:.16rem;color:#f2b6ac}
 .knife-notes div+div b {color:var(--gold)}
+.night-reasons {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,5.5rem),1fr));
+  gap:.08rem .28rem;margin-top:.17rem;min-width:0;overflow-wrap:anywhere}
+.night-reasons h4 {grid-column:1/-1;font:400 max(15px,.25rem)/1.5 var(--song);color:var(--gold);margin:0 .08rem}
+.night-reasons .decision-item,.vote-reasons .decision-item {padding:.12rem .08rem;border-top:1px solid var(--line)}
+.vote-reasons>summary {font:400 max(15px,.23rem)/1.46 var(--song);color:var(--gold)}
+.vote-reasons .decision-item p {margin:.055rem 0 0;color:var(--paper)}
+.thought-filters {display:flex;flex-wrap:wrap;gap:.1rem;margin:0 0 .15rem}
+.thought-filters button {padding:.05rem .18rem;border-radius:1em;color:var(--muted);font-size:max(14px,.225rem)}
+.thought-filters [aria-pressed=true] {background:var(--selected);color:var(--gold)}
+.secret[data-thought-group] p {font:400 max(16px,.28rem)/1.65 var(--kai);overflow-wrap:anywhere}
 .log .act[data-action=奶穿] {background:#ed513830}
 .log .act .hit,.log .act .clear {background:var(--soft);border-radius:.3rem;padding:0 .09rem}
 .log .wolf-plots {margin-top:.13rem;background:transparent;border-top:1px solid var(--line);border-radius:0}
@@ -1000,7 +1055,7 @@ th {color:var(--gold);font-weight:500}
   #bar svg {width:20px;height:20px}
   #stage[data-speech-mode] #surface.prompter {left:4%;right:4%;width:auto;top:max(70px,12vh);height:calc(38vh - 3.3rem - 12px)}
   .speech-roll header :is(strong,.speaker,.identity,.coin,.claims,.claims em),#below.fold header {font-size:15px}
-  #below.fold header b,#below.fold em,.wolf-lines header .coin {font-size:15px}
+  #below.fold header b,.wolf-lines header .coin {font-size:15px}
   .speech-roll .speaker {max-width:150px;min-width:90px}
   .speech-roll .transcript {font-size:calc(18px * var(--zoom));line-height:2.2}
   .lines button {height:44px;font-size:16px;line-height:1.45;translate:0 calc(-50% + var(--row) * 44px)}

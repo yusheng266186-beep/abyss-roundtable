@@ -1,7 +1,7 @@
-import {ACTIONS,SELF,GODS,GPT_MODELS,MODELS,JUDGE_VOICE,validate,ids,numbers} from './protocol.js'
+import {ACTIONS,SELF,GODS,GPT_MODELS,MODELS,JUDGE_VOICE,validate,ids,numbers,isSpeech} from './protocol.js'
 import {icon,bottles,safe,corners,spirit,wave} from './icons.js'
 import {constellationGraph,voteBars,factionRings,directorRoster,directorNights,nightCard,seatRadar,matchRatings,profileRating,finaleMvp,finaleRoster,
-  finaleNights,finaleTurns,finaleTimeline,finaleAwards,face,mentions,
+  finaleNights,finaleTurns,finaleTimeline,finaleAwards,face,mentions,mindBadges,
   seriesTrend,seriesPodium,seriesLeaderboard,percent,modelFull,substituteLabel} from './charts.js'
 import {RATING_VERSION} from './scoring.js'
 import {idlePose} from './stage.js'
@@ -54,6 +54,23 @@ export function watermark(role,id,view) {
   const remote=url.startsWith('https://')?' crossorigin="anonymous" referrerpolicy="no-referrer"':''
   return `<img class="watermark ${role?'spirit':'coat'}" alt=""${remote} src="${safe(url)}">`
 }
+function thoughtTrail(f,id) {
+  if (!f.identities) return ''
+  const thoughts=(f.thoughts || []).filter(t=>t.id===id && t.quote && ACTIONS[t.kind])
+  if (!thoughts.length) return ''
+  const groups={all:'全部',speech:'发言',vote:'投票与竞选',skill:'技能与夜行'}
+  const category=kind=>isSpeech(kind)?'speech':['run','stay','elect','vote','revote'].includes(kind)?'vote':'skill'
+  const present=new Set(thoughts.map(t=>category(t.kind)))
+  const filters=thoughts.length>3 && present.size>1?
+    '<div class="thought-filters" role="group" aria-label="筛选心声">'+Object.entries(groups).map(([key,name])=>
+      `<button data-thought-filter="${key}" aria-pressed="${key==='all'}" ${key!=='all' && !present.has(key)?'disabled':''}>${name}</button>`
+    ).join('')+'</div>':''
+  return '<h3>'+icon('密录')+'心声轨迹　·　仅导演</h3>'+filters+thoughts.map(t=>
+    `<article class="secret" data-thought-group="${category(t.kind)}"><div class="mind-heading">
+      <small>第 ${safe(t.day)} 天 · ${ACTIONS[t.kind][0]}</small>${mindBadges(t)}</div><p>${safe(t.quote)}</p></article>`
+  ).join('')
+}
+
 export function profile(f,id,canJoin) {
   const seat=f.config.seats[id-1],gone=f.history.find(h=>h.gone?.includes(id))
   const role=face(f,id),alive=f.alive.includes(id)
@@ -68,7 +85,6 @@ export function profile(f,id,canJoin) {
     const action=!v?(b.excluded.includes(id)?'无票权':'已离场'):v.target?'投 '+v.target+'号 × '+v.weight:'弃票'
     return record(f,h,(b.changes?.some(c=>c.id===id)?'改票 · ':'')+action+'　／　收到 '+(from.join('、') || '0 票'))
   })
-  const thoughts=f.identities?(f.thoughts || []).filter(t=>t.id===id):[]
   return heading('卷宗',id+' 号 · 角色档案','第 '+f.day+' 轮')+`<div id="scroll">
     <div class="portrait">${watermark(role,id,f)}
       <div class="chops">${stamp(role || '卷宗')}<strong>${safe(modelFull(seat.model))}</strong></div>
@@ -82,8 +98,7 @@ export function profile(f,id,canJoin) {
     ${seatRadar(f,id)}
     <h3>${icon('对话')}公开发言</h3>${speeches.length?thread(speeches):empty('尚未发言')}
     <h3>${icon('亮票')}历轮投票与收票</h3>${votes.length?thread(votes):empty('尚未亮票')}
-    ${f.identities?'<h3>'+icon('密录')+'心声轨迹　·　仅导演</h3>'+(thoughts.map(t=>
-      `<article class="secret"><small>第 ${t.day} 天 · ${ACTIONS[t.kind][0]}</small><p>${safe(t.quote)}</p></article>`).join('') || empty('未留下私记')):''}
+    ${thoughtTrail(f,id)}
     </div>`
 }
 
@@ -97,11 +112,11 @@ export function journal(view) {
 }
 
 function matrix(f,day) {
-  const list=ballots(f).reverse().map(({title,ballot:b},i)=>{
+  const list=ballots(f).reverse().map(({title,ballot:b,day},i)=>{
     const leaders=b.leaders.length?numbers(b.leaders)+' · '+b.totals[b.leaders[0]]+'票':b.votes.length?'全弃':'无票权'
     const changed=b.changes?.length?`<em>${icon('改票')}改票 ${b.changes.length}</em>`:''
     const label=`<strong>${safe(title)}</strong><span title="${safe(leaders)}">${safe(leaders)}</span>${changed}`
-    return accordion(label,voteBars(b,f),'ballot',i===0)
+    return accordion(label,voteBars(b,f,day),'ballot',i===0)
   })
   return `<div class="atlas">${constellationGraph(f,day)}<section><h3>${icon('亮票')}历轮票型</h3>
     ${list.join('') || empty('尚未揭票。所有有效选票将一次公布。')}</section></div>`

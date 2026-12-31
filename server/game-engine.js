@@ -145,6 +145,15 @@ function narration(frame) {
 const stopped = Symbol('已停局')
 const polls = ['elect', 'vote', 'revote']
 
+function actionSummary(kind, { action, target }, roles) {
+  if (action === '发言') return ACTIONS[kind][0]
+  if (kind === 'shot') return target ? '开枪带走 ' + target + ' 号' : '放弃开枪'
+  if (kind === 'transfer') return target ? '交徽给 ' + target + ' 号' : '撕徽'
+  if (!target) return kind === 'knife' ? '弃刀' : action
+  const result = kind === 'check' ? (roles[target] === '狼人' ? ' · 狼人' : ' · 好人') : ''
+  return action + ' ' + target + ' 号' + result
+}
+
 export class GameEngine {
   constructor(options = {}) {
     const { human: requested = 0, seed, preview = false, voice = true, game = randomUUID() } = options
@@ -337,19 +346,41 @@ export class GameEngine {
     if (cleanNote) {
       const notes = s.private_monologue[id] ??= []
       notes.push({ day: s.day, kind, text: cleanNote })
-      this.remember(id, '私记 · ' + cleanNote)
+      // 接管只继承已定动作和合法私讯。模型心声留在本人上下文和导演轨。
+      if (id === this.hub.human) this.remember(id, '私记 · ' + cleanNote)
     }
     // 单席能力锁定即生效，私屏撤去回合时同时交付本席最新权益和查验。
     if (kind === 'guard') s.guard = choice.target
     if (kind === 'check' && choice.target) {
       const wolf = s.roles[choice.target] === '狼人'
       s.checks.push({ id, day: s.day, target: choice.target, result: wolf ? '查杀' : '金水' })
-      this.remember(id, label(choice) + '，' + (wolf ? '狼人' : '好人'))
+      this.remember(id, '验狼记录 · ' + label(choice) + '，' + (wolf ? '狼人' : '好人'))
     }
     if (choice.action === '救') s.heal = false
     if (choice.action === '毒') s.poison = false
     if (kind === 'shot') s.batch.shotResolved = true
     return decision
+  }
+
+  // 仅在公布幕组装时调用。锁票时的 record 不向导演流水追加任何内容。
+  addThought(id, kind, { choice, monologue, tags = [] }, extra = {}) {
+    const quote = stripVoiceTags(monologue)?.trim()
+    const cleanTags = tags.map(stripVoiceTags).filter(Boolean)
+    const detail = { action: actionSummary(kind, choice, this.s.roles),
+      ...(quote && { quote }), ...(cleanTags.length && { tags: cleanTags }) }
+    if (quote) this.thoughts.push({ id, day: this.s.day, kind, ...detail,
+      ...(choice.target && { target: choice.target }), ...extra })
+    return detail
+  }
+
+  groupNotes(kind, results, votes = Object.keys(results).map(id => ({ id: Number(id) })), extra) {
+    const notes = []
+    for (const vote of votes) {
+      const { id } = vote
+      const detail = this.addThought(id, kind, results[id], extra)
+      if (detail.quote) notes.push({ ...vote, role: this.s.roles[id], kind, ...detail, ...extra })
+    }
+    return notes
   }
 
   seatView(id, frame, turn) {
@@ -408,7 +439,11 @@ export class GameEngine {
     const view = project({ ...frame, human: 0, observer }, true)
     observer.role = view.reflectionRole
     // 导演快照与终局公开翻牌分开，后续定案不能改写已经发出的幕。
-    if (!frame.human) observer.nights = structuredClone(this.liveNights)
+    if (!frame.human) {
+      observer.nights = structuredClone(this.liveNights)
+      // 等待时保留旧播放器依赖的逐夜事实，已公布依据仅从心声历史读取。
+      if (phase === 'waiting') for (const night of observer.nights) delete night.reasons
+    }
     const { fx } = project(frame)
     if (fx) frame.fx = fx
     return { ...frame, observer }
@@ -525,20 +560,12 @@ export class GameEngine {
     let preparing = false
     for (const [index, id] of actors.entries()) {
       const { results } = await this.ask(kind, [id], preparing)
-      const { choice, monologue, tags, voice_emotion } = results[id]
+      const { choice, voice_emotion } = results[id]
       const rawText = choice.action === '发言' ? choice.text : null
       const line = rawText ? (stripVoiceTags(rawText) || label(choice)) : label(choice)
-      const cleanMonologue = stripVoiceTags(monologue)
       const extra = { speaker: id, links: lightLinks(line, id, this.s.alive) }
       if (kind === 'focus') extra.pair = actors
-      const observer = {}
-      if (choice.action === '发言') {
-        if (cleanMonologue) {
-          this.thoughts.push({ id, day: this.s.day, kind, quote: cleanMonologue })
-          observer.quote = cleanMonologue
-        }
-        if (tags?.length) observer.tags = tags
-      }
+      const observer = this.addThought(id, kind, results[id])
       this.publish(ACTIONS[kind][0], line, { speaker: id, links: extra.links })
       const next = actors[index + 1]
       preparing = await this.show(this.frame(kind, this.title(kind), line, extra, observer),
@@ -550,7 +577,7 @@ export class GameEngine {
     const s = this.s
     const voters = kind === 'vote' ? s.alive : s.alive.filter(id => !s.stage.includes(id))
     if (!voters.length) return []
-    const { answers } = await this.ask(kind, voters)
+    const { answers, results } = await this.ask(kind, voters)
     const ballot = tally(kind, s.alive, answers, s.badge)
     if (kind === 'revote') {
       ballot.changes = ballot.votes.filter(v => s.ballots[0].votes.find(a => a.id === v.id).target !== v.target)
@@ -564,27 +591,30 @@ export class GameEngine {
     this.publish(ACTIONS[kind][0], describeBallot(ballot), { ballot })
     const { leaders } = ballot
     const line = !leaders.length ? '无人得票。' : leaders.length === 1 ? leaders[0] + '号领先。' : '票数相同。'
-    await this.show(this.frame('reveal', this.title(kind) + ' · 揭票', line, { kind }))
+    const decisionNotes = this.groupNotes(kind, results, ballot.votes)
+    await this.show(this.frame('reveal', this.title(kind) + ' · 揭票', line, { kind }, { decisionKind: kind, decisionNotes }))
     return leaders
   }
 
   async election() {
     const s = this.s
-    const { answers: run } = await this.ask('run', s.alive)
+    const { answers: run, results: registrations } = await this.ask('run', s.alive)
     s.phase = 'campaign'
     const candidates = s.candidates = s.order.filter(id => run[id].action === '参选')
     const line = candidates.length ? numbers(candidates) + '参选。' : '无人参选。'
     this.publish('报名', line)
-    await this.show(this.frame('run', this.prefix + ' · 警长竞选', line, { candidates }))
+    await this.show(this.frame('run', this.prefix + ' · 警长竞选', line, { candidates },
+      { decisionKind: 'run', decisionNotes: this.groupNotes('run', registrations) }))
     await this.speech('campaign', candidates)
     let noVoters = false
     if (candidates.length) {
-      const { answers: stay } = await this.ask('stay', candidates)
+      const { answers: stay, results } = await this.ask('stay', candidates)
       s.phase = 'elect'
       const stage = s.stage = candidates.filter(id => stay[id].action === '留选')
       const list = stage.length ? numbers(stage) + '留选。' : '全部退水。'
       this.publish('退水', list)
-      await this.show(this.frame('stay', this.prefix + ' · 退水', list, { candidates, stage }))
+      await this.show(this.frame('stay', this.prefix + ' · 退水', list, { candidates, stage },
+        { decisionKind: 'stay', decisionNotes: this.groupNotes('stay', results) }))
       noVoters = stage.length === s.alive.length
       const leaders = stage.length > 1 ? await this.vote('elect') : stage
       s.badge = leaders.length === 1 ? leaders[0] : 0
@@ -599,11 +629,12 @@ export class GameEngine {
   async transfer() {
     const s = this.s, id = s.badge
     if (!id || s.alive.includes(id)) return
-    const { answers } = await this.ask('transfer', [id])
+    const { answers, results } = await this.ask('transfer', [id])
     s.badge = answers[id].target || 0
     const line = s.badge ? id + '号交徽给' + s.badge + '号。' : id + '号撕徽。'
     this.publish('警徽', line)
-    await this.show(this.frame('transfer', this.prefix + ' · 警徽', line, { source: id, target: s.badge }))
+    await this.show(this.frame('transfer', this.prefix + ' · 警徽', line, { source: id, target: s.badge },
+      this.addThought(id, 'transfer', results[id])))
   }
 
   async batch(deaths, morning, noVoters = false) {
@@ -629,9 +660,10 @@ export class GameEngine {
     }
     if (this.gunner) {
       const id = this.gunner
-      const { answers } = await this.ask('shot', [id])
+      const { answers, results } = await this.ask('shot', [id])
       this.gunner = undefined
       const target = answers[id].target
+      const observer = this.addThought(id, 'shot', results[id])
       if (target) {
         s.alive = s.alive.filter(x => x !== target)
         s.quiet = 0
@@ -639,7 +671,7 @@ export class GameEngine {
         const extra = { shot: [id, target], gone: [target] }
         this.publish('猎人', text, extra)
         this.recap.push(this.prefix + ' · ' + text)
-        await this.show(this.frame('shot', this.prefix + ' · 猎人', text, extra))
+        await this.show(this.frame('shot', this.prefix + ' · 猎人', text, extra, observer))
       }
     }
     if (!morning) s.quiet = s.alive.length === s.start ? s.quiet + 1 : 0
@@ -699,8 +731,9 @@ export class GameEngine {
     s.nights.push(record)
     for (let i = 0; i < plotRounds(pack); i++) await this.plot(record, live)
 
-    const { answers } = await this.ask('knife', pack)
+    const { answers, results } = await this.ask('knife', pack)
     const { leaders } = tally('knife', pack, answers)
+    let revote
     if (pack.length >= 2 && leaders.length > 1) {
       record.firstKnives = answers
       live.knifeFirstVotes = knifeVotes(pack, answers)
@@ -708,7 +741,8 @@ export class GameEngine {
       this.packBrief.push(split)
       for (const id of pack) this.remember(id, split)
       await this.plot(record, live)
-      record.knives = (await this.ask('knife', pack)).answers
+      revote = await this.ask('knife', pack)
+      record.knives = revote.answers
     } else record.knives = answers
 
     const decision = knifeResult(pack, record.knives)
@@ -725,8 +759,12 @@ export class GameEngine {
     this.packBrief.unshift(line + detail)
     for (const id of pack) this.remember(id, line + detail)
     if (pack.includes(this.hub.human)) this.hub.refreshNight(this.nightFrame())
+    // 初票分歧只交明票型，等加时落刀后才一起揭示两轮依据。
+    const decisionNotes = this.groupNotes('knife', results, live.knifeFirstVotes || live.knifeVotes, { round: 1 })
+    if (revote) decisionNotes.push(...this.groupNotes('knife', revote.results, live.knifeVotes, { round: 2 }))
+    if (decisionNotes.length) live.reasons = { knife: decisionNotes }
     await this.show(this.nightFrame({ fx: 'knife', source, ...(s.knife && { target: s.knife }), pack: s.queue,
-      title: this.prefix + ' · 狼队', line, detail, quote: '刀票已定。', speaker: source }))
+      title: this.prefix + ' · 狼队', line, detail, quote: '刀票已定。', speaker: source, decisionKind: 'knife', decisionNotes }))
     return [line]
   }
 
@@ -759,7 +797,7 @@ export class GameEngine {
         this.remember(id, this.knifeNotice)
         s.notices.push({ id, day: s.day, text: this.knifeNotice })
       }
-      const { answers } = await this.ask(kind, [id])
+      const { answers, results } = await this.ask(kind, [id])
       const { target, action } = answers[id]
       let line = label(answers[id])
       const details = { title: this.prefix + ' · ' + role, speaker: id, source: id, fx: 'pass' }
@@ -785,8 +823,13 @@ export class GameEngine {
           details.fx = 'poison'
         }
       }
+      const reason = this.addThought(id, kind, results[id])
+      if (reason.quote) {
+        live.reasons ??= {}
+        live.reasons[kind] = { id, ...reason, ...(target && { target }) }
+      }
       log.push(id + '号' + line)
-      await this.show(this.nightFrame({ ...details, line: line + '。' }))
+      await this.show(this.nightFrame({ ...details, ...reason, line: line + '。' }))
     }
     night.deaths = dawn(s.alive, night)
     live.deaths = night.deaths

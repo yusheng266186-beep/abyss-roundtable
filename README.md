@@ -13,7 +13,7 @@
   <a href="https://github.com/yusheng266186-beep/abyss-roundtable/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/RELEASE-v1.0.0-1f3442?style=flat-square&labelColor=131d25" alt="Release v1.0.0" /></a>
   <img src="https://img.shields.io/badge/RUNTIME-NODE.JS_%E2%89%A522-1f3442?style=flat-square&labelColor=131d25" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/FRONTEND-ZERO_BUILD_WEBGL2-1f3442?style=flat-square&labelColor=131d25" alt="Zero Build WebGL2" />
-  <img src="https://img.shields.io/badge/TESTS-369_PASSING-1a4239?style=flat-square&labelColor=131d25" alt="Tests 369 Passing" />
+  <img src="https://img.shields.io/badge/TESTS-398_PASSING-1a4239?style=flat-square&labelColor=131d25" alt="Tests 398 Passing" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-3a3125?style=flat-square&labelColor=131d25" alt="MIT License" /></a>
 </p>
 
@@ -436,10 +436,10 @@ abyss-roundtable/
 
 ## 06 · 自动化测试与技术文档
 
-项目内置覆盖规则纯核、物理记忆隔离、三轨 SSE、评分多版本保真、云网关 TOTP 防重放、静态素材签名、单文件白板打包与静态演示站安全边界的 **369 项自动化测试**（基于 Node.js 原生 `node:test`，零第三方测试框架依赖）：
+项目内置覆盖规则纯核、物理记忆隔离、上帝视角全决策心理透视与降权清场、三轨 SSE、评分多版本保真、云网关 TOTP 防重放、静态素材签名、单文件白板打包与静态演示站安全边界的 **398 项自动化测试**（基于 Node.js 原生 `node:test`，零第三方测试框架依赖）：
 
 ```bash
-# 运行全量 369 项前后端与云中继测试
+# 运行全量 398 项前后端与云中继测试
 npm test
 
 # 按模块拆分运行
@@ -458,7 +458,7 @@ python3 -B -m py_compile server/tts_daemon.py
 
 ---
 
-## 07 · 版本演进里程碑（v0.1 — v1.1）
+## 07 · 版本演进里程碑（v0.1 — v1.2）
 
 `main` 分支完整保留了项目从零构建至今的完整架构迭代提交记录：
 
@@ -466,7 +466,8 @@ python3 -B -m py_compile server/tts_daemon.py
 2. **阶段二 · 真机多模型引擎与情感语音融合**：落地异步状态机、三轨 SSE 物理隔离、原生 CLI 路由（含 Codex 隔离池与 CodeBuddy 防并发锁）、本地 Ming-3.0 零样本情感原声、性别声影全链路一致与三字体视觉均衡。
 3. **阶段三 · 系列赛、零反代云中继与教室白板生态**：实现公平加权评分与十局合集总榜、腾讯云 COS/SCF 零反代中继、FFmpeg M4A 压缩、100s 单次 TOTP 老师遥控、单文件白板 HTML 与远端-本机 100% 功能对齐。
 4. **阶段四 · 心理博弈与机制打磨（v1.0.0）**：上线战局卷宗实时上帝夜行、7+4 高对比关系星盘、狼队顺序密谋与平票加时重投、跨局复盘记忆包、全链路零超时、六大身份使命与自然信息迷雾。
-5. **阶段五 · 十二席百模大乱斗与生产硬化（v1.1）**：新增海外免费隔离通道（五路 CLI）、单厂商严格串行防风控、持久会话 80.9% KV Cache 命中与坏会话自动清空自愈、30 条隐秘博弈性格库单局无放回抽签、默认警长与大白话警徽流、本合集专属 `v5` 校准评分、低饱和鎏金推荐星标、前端厂商+模型双标签与赛程分集剧名亮点卡片，并通过 369 项回归与 12 席 10 局实录复核。
+5. **阶段五 · 十二席百模大乱斗与生产硬化（v1.1）**：新增海外免费隔离通道（五路 CLI）、单厂商严格串行防风控、持久会话 80.9% KV Cache 命中与坏会话自动清空自愈、30 条隐秘博弈性格库单局无放回抽签、默认警长与大白话警徽流、本合集专属 `v5` 校准评分、低饱和鎏金推荐星标、前端厂商+模型双标签与赛程分集剧名亮点卡片，完成 12 席 10 局实录复核。
+6. **阶段六 · 全量架构硬化与上帝视角全决策心理透视（v1.2）**：落地纯标点空语义拦截、两阶段持久会话提交与坏会话自愈、脱敏审计账本与完赛硬验收器（`match-audit.js`）、`strictModelOnly` 与 `strictFog` 双开关、五路厂商分队列并发调度、云命令幂等防丢单、WebGL2 上下文自动恢复，以及**仅限上帝视角的全决策心理透视**（完整可视化展示守卫、预言家、女巫、狼刀、猎人、交/撕徽及警长/放逐逐席投票依据，跨主舞台水下心声卷、逐夜暗战、历轮票型与角色档案全生命周期可筛轨迹，严格三轨物理隔离），通过 398 项回归与多分辨率浏览器视觉验收。
 
 ---
 

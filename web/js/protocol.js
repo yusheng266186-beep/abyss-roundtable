@@ -17,7 +17,8 @@
 // dawn/exile + gone，shot + shot，badge/transfer/tear
 // + source/target，finale + result/roles/recap。history 的 gone、shot 标记公开出局。
 // 私密：仅 observer 可带 fx=plot/knife/guard/inspect/save/poison/clash、source、target、
-// pack、inspectResult、clash、identities、potions、thoughts、nights。共屏按整夜单幕投影。
+// pack、inspectResult、clash、identities、potions、thoughts、action、decisionKind、decisionNotes、nights。
+// 心声和逐夜 reasons 仅在定案后写入导演轨，终局也不随翻牌公开。共屏按整夜单幕投影。
 // observer.nights 只含已结清的动作。刀、守未定时省略，空刀、空守记 0。
 // 每夜含 day、pending、plots[{round,entries}]，黎明结清时才填 deaths 并撤销 pending。
 // 刀票按入夜队序记 {id,target}，弃票为 0。加时才有 knifeFirstVotes，
@@ -59,8 +60,40 @@ export const stripVoiceTags = text => typeof text==='string' && HAS_VOICE_TAG.te
   : text
 
 const cleanDialogue=entries=>entries.map(d=>({...d,text:stripVoiceTags(d.text)}))
+const cleanTags=tags=>Array.isArray(tags)?tags.filter(t=>typeof t==='string').map(t=>stripVoiceTags(t).trim()).filter(Boolean).slice(0,2):[]
+export function cleanDecisionNotes(list) {
+  if (!Array.isArray(list)) return []
+  const notes=[]
+  for (const item of list) {
+    if (!Number.isInteger(item?.id) || item.id<1 || item.id>12 || typeof item.quote!=='string') continue
+    const quote=stripVoiceTags(item.quote).trim()
+    if (!quote) continue
+    const action=typeof item.action==='string' && stripVoiceTags(item.action).trim()
+    const tags=cleanTags(item.tags)
+    const note={id:item.id,quote,...(action && {action}),...(tags.length && {tags})}
+    if (Number.isInteger(item.day)) note.day=item.day
+    if (Object.hasOwn(ACTIONS,item.kind)) note.kind=item.kind
+    if (typeof item.role==='string') note.role=item.role
+    if (Number.isInteger(item.target) && item.target>=0 && item.target<=12) note.target=item.target
+    if ([0,1,1.5].includes(item.weight)) note.weight=item.weight
+    if ([1,2].includes(item.round)) note.round=item.round
+    notes.push(note)
+  }
+  return notes
+}
 export function cleanNight(night) {
-  return night.plots?{...night,plots:night.plots.map(p=>({...p,entries:cleanDialogue(p.entries)}))}:night
+  const {reasons,plots,...clean}=night
+  if (plots) clean.plots=plots.map(p=>({...p,entries:cleanDialogue(p.entries)}))
+  if (reasons) {
+    const knife=cleanDecisionNotes(reasons.knife)
+    const notes=knife.length?{knife}:{}
+    for (const key of ['guard','check','medicine']) {
+      const [note]=cleanDecisionNotes([reasons[key]])
+      if (note) notes[key]=note
+    }
+    if (Object.keys(notes).length) clean.reasons=notes
+  }
+  return clean
 }
 
 export function preset(n=7) {
@@ -249,6 +282,24 @@ function actor(frame,observer) {
   if (frame.phase==='shot') return frame.shot?.[0]
   if (['speech','duel'].includes(publicEvents[frame.phase])) return frame.speaker
 }
+
+// 公开白名单中的嵌套数据也可能来自旧录像。仅保留终局客观评分自带的评语标签。
+const privateKeys=new Set(['observer','thoughts','decisionNotes','decisionKind','quote','detail','reasons','monologue',
+  'private_monologue','tags','plots','dialogue','knifeFirstVotes','knifeVotes','knifeDecider','knifeSource'])
+function publicData(value,ratings) {
+  if (!value || typeof value!=='object') return value
+  let clean=value
+  for (const key of Object.keys(value)) {
+    const omit=privateKeys.has(key) && !(key==='tags' && ratings?.[value.id]===value)
+    const next=omit?undefined:publicData(value[key],ratings)
+    if (!omit && next===value[key]) continue
+    if (clean===value) clean=Array.isArray(value)?[...value]:{...value}
+    if (omit) delete clean[key]
+    else clean[key]=next
+  }
+  return clean
+}
+
 export function project(frame,god=false,privateSeat=false) {
   const {phase,observer,seat}=frame
   const pub={reflectionRole:null,reflectionSeat:null,observer:{role:null}}
@@ -270,7 +321,7 @@ export function project(frame,god=false,privateSeat=false) {
     // 暗投始终展示整组选民，不能按模型返回顺序逐个熄灭。夜行与私有回合不投影推演者。
     if (frame.thinking && phase!=='turn' && phase!=='end') {
       const {seats,label}=frame.thinking
-      pub.thinking={seats:phase==='waiting'?frame.voters:seats,label}
+      pub.thinking=publicData({seats:phase==='waiting'?frame.voters:seats,label})
     }
     if (phase==='run' || phase==='stay') fields.push('candidates')
     if (phase==='stay') fields.push('stage')
@@ -283,7 +334,7 @@ export function project(frame,god=false,privateSeat=false) {
       pub.line='等待定案。'
     } else fields.push('title','line')
   }
-  for (const key of fields) if (key in frame) pub[key]=frame[key]
+  for (const key of fields) if (key in frame) pub[key]=publicData(frame[key],key==='finale'?frame.finale?.ratings?.seats:undefined)
   if (typeof pub.line==='string') pub.line=stripVoiceTags(pub.line)
   if (Array.isArray(pub.history)) pub.history=pub.history.map(h=>{
     if (typeof h?.line!=='string') return h
@@ -295,29 +346,36 @@ export function project(frame,god=false,privateSeat=false) {
     return {...item,speech:stripVoiceTags(item.speech),...(clean && {reflection:clean}),
       lessons:Array.isArray(item.lessons)?item.lessons.map(stripVoiceTags):item.lessons}
   })
-  const cleanThoughts=list=>Array.isArray(list)?list.map(t=>typeof t?.quote==='string'
-    ? {...t,quote:stripVoiceTags(t.quote)} : t):list
   if (seat) {
     if (!privateSeat) return pub
-    return {...pub,seat:{
+    return {...pub,seat:publicData({
       ...seat,
       brief:Array.isArray(seat.brief)?seat.brief.map(stripVoiceTags):seat.brief,
       records:Array.isArray(seat.records)?seat.records.map(stripVoiceTags):seat.records
-    }}
+    })}
   }
   if (!god || !observer || frame.human || privateSeat) return pub
-  if (observer.nights) pub.nights=observer.nights.map(cleanNight)
+  // 旧录像在白天也带此前的逐夜快照。等待幕不从夜报另行展开依据。
+  if (observer.nights) pub.nights=observer.nights.map(night=>{
+    if (phase!=='waiting' || !night.reasons) return cleanNight(night)
+    const {reasons,...settled}=night
+    return cleanNight(settled)
+  })
   if (phase==='waiting' || phase==='run' || phase==='stay') {
     const {identities,thoughts,potions}=observer
-    return {...pub,identities,thoughts:cleanThoughts(thoughts),potions}
+    const prior=cleanDecisionNotes(thoughts)
+    if (phase==='waiting') return {...pub,identities,potions,
+      thoughts:prior.filter(t=>t.kind && (t.day<frame.day || t.day===frame.day && t.kind!==frame.kind))}
+    return {...pub,identities,potions,thoughts:prior,...(observer.decisionNotes && {
+      decisionNotes:cleanDecisionNotes(observer.decisionNotes),decisionKind:observer.decisionKind})}
   }
   const id=actor(frame,observer)
   // 终局字段只认顶层裁判公告，导演附轨不能提前揭牌或覆盖评分。
   const {role,dialogue,audio,cues,createdAt,result,roles,recap,finale,ratings,postgame,nights,...details}=observer
-  if (typeof details.quote==='string') details.quote=stripVoiceTags(details.quote)
-  if (typeof details.detail==='string') details.detail=stripVoiceTags(details.detail)
-  if (typeof details.line==='string') details.line=stripVoiceTags(details.line)
-  if (details.thoughts) details.thoughts=cleanThoughts(details.thoughts)
+  for (const key of ['quote','detail','line','action']) if (typeof details[key]==='string') details[key]=stripVoiceTags(details[key])
+  if (details.tags) details.tags=cleanTags(details.tags)
+  if (details.thoughts) details.thoughts=cleanDecisionNotes(details.thoughts)
+  if (details.decisionNotes) details.decisionNotes=cleanDecisionNotes(details.decisionNotes)
   if (phase==='night' && observer.fx && audio && cues?.length) Object.assign(details,{audio,cues})
   if (phase==='night' && observer.fx==='plot' && dialogue) details.dialogue=cleanDialogue(dialogue)
   const reflectionRole=id ? observer.identities?.[id] ?? role ?? null : null

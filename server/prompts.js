@@ -157,6 +157,13 @@ function coreDirectives(context, { fogReminder = true } = {}) {
   ].filter(Boolean)
 }
 
+function decisionGuide(context) {
+  const election = context.public.config.sheriff ? '警长报名或不参选、留选或退水、竞选投票、交徽或撕徽、' : ''
+  return '放逐投票与复票、' + election + '狼刀初票与重投、守护或空守、查验或不验、女巫救人或用毒或不用药、猎人开枪或放弃时，' +
+    '请在 monologue 中用25～80字简明写下真实抉择依据。结合当时已知的线索，说明为什么选这个目标或放弃行动、排除了谁、在防什么风险。' +
+    '这是私密心声，其他玩家包括狼同伴也看不到。私记不执行行动，切勿在 monologue 中使用英文语音标签。'
+}
+
 function staticRoleRules(context) {
   const role = context.private?.role
   const selfRule = context.public?.config?.self
@@ -180,7 +187,8 @@ function staticRoleRules(context) {
     roleSpecific,
     sheriffRule,
     speechGuide,
-    'monologue 是你自愿留下的私密心声（狼同伴也看不到），发言轮建议80～180字写下前情推演与后手规划，其他行动轮可简短记录盘算。tags 为1～2个简短思绪标签，voice_emotion 选' + emotions.join('、') + '之一。'
+    decisionGuide(context),
+    '发言轮建议在 monologue 中用80～180字写下前情推演与后手规划。tags 为1～2个简短思绪标签，voice_emotion 选' + emotions.join('、') + '之一。'
   ].filter(Boolean)
 }
 
@@ -205,9 +213,8 @@ export function compilePrompts(context, feedback = {}) {
     ...coreDirectives(context, { fogReminder: true }),
     turnAdvice(context),
     isSpeech(turn.kind) && '篇幅仅供参考，可以过。用自然中文口语，言之有物。仅朗读需要时可在正文中少量穿插语气词（每段至多一两处，切勿句句开头都加，且绝不要放进 monologue 心声）：' + tags.join(' '),
-    'monologue 是你自愿留下的私密心声，可填空串。' +
-      (isSpeech(turn.kind) ? '建议用80～180字写下你对前情脉络、各方心理预期与未来几轮走势的推演，提前规划好后续几轮的行动、诱骗或翻牌收网预案，展现内心真实盘算与公开表态的反差。' : '需要时可简短记下你对后续几轮走势与预设后手的真实考量。') +
-      '自由表达，不限格式；私记不执行行动，狼同伴也看不到。',
+    isSpeech(turn.kind) ? 'monologue 是你自愿留下的私密心声，可填空串。建议用80～180字写下你对前情脉络、各方心理预期与未来几轮走势的推演，提前规划好后续几轮的行动、诱骗或翻牌收网预案，展现内心真实盘算与公开表态的反差。自由表达，不限格式。私记不执行行动，狼同伴也看不到。'
+      : decisionGuide(context),
     'tags 为一至两个简短思绪标签，如“设局钓鱼”“争夺实权”。voice_emotion 选' + emotions.join('、') + '之一。'
   ].filter(Boolean).join('\n')
   const parts = [

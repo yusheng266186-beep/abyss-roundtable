@@ -138,6 +138,22 @@ data: {"speed":1,"paused":false}
       "items":{"type":"object","additionalProperties":false,"required":["id","target"],
         "properties":{"id":{"$ref":"#/$defs/id"},"target":{"$ref":"#/$defs/id0"}}}
     },
+    "decisionKind":{"enum":["run","stay","elect","vote","revote","knife"]},
+    "decisionNote":{
+      "type":"object","additionalProperties":false,"required":["id","quote"],
+      "properties":{"id":{"$ref":"#/$defs/id"},"day":{"$ref":"#/$defs/day"},"role":{"$ref":"#/$defs/role"},
+        "kind":{"enum":["speak","campaign","last","focus","pk","knife","guard","check","medicine","run","stay","elect","vote","revote","shot","transfer"]},
+        "quote":{"type":"string"},"action":{"type":"string"},"target":{"$ref":"#/$defs/id0"},
+        "weight":{"enum":[0,1,1.5]},"round":{"enum":[1,2]},"tags":{"$ref":"#/$defs/strings","maxItems":2}}
+    },
+    "nightReasons":{
+      "type":"object","additionalProperties":false,
+      "properties":{"knife":{"type":"array","minItems":1,"maxItems":8,
+          "items":{"$ref":"#/$defs/decisionNote","required":["action","round","target"]}},
+        "guard":{"$ref":"#/$defs/decisionNote","required":["action"]},
+        "check":{"$ref":"#/$defs/decisionNote","required":["action"]},
+        "medicine":{"$ref":"#/$defs/decisionNote","required":["action"]}}
+    },
     "liveNight":{
       "type":"object","additionalProperties":false,"required":["day","pending","plots"],
       "dependentRequired":{"knifeVotes":["knife"],"knifeDecider":["knifeFirstVotes","knifeVotes"]},
@@ -145,7 +161,7 @@ data: {"speed":1,"paused":false}
         "plots":{"type":"array","maxItems":3,"items":{"type":"object","additionalProperties":false,"required":["round","entries"],
           "properties":{"round":{"type":"integer","minimum":1,"maximum":3},"entries":{"$ref":"#/$defs/observer/properties/dialogue"}}}},
         "knifeVotes":{"$ref":"#/$defs/knifeVotes"},"knifeFirstVotes":{"$ref":"#/$defs/knifeVotes","minItems":2},
-        "knifeDecider":{"$ref":"#/$defs/id"},
+        "knifeDecider":{"$ref":"#/$defs/id"},"reasons":{"$ref":"#/$defs/nightReasons"},
         "knife":{"$ref":"#/$defs/id0"},"knifeSource":{"$ref":"#/$defs/id"},"guard":{"$ref":"#/$defs/id0"},
         "check":{"type":"object","additionalProperties":false,"required":["actor","target","result"],
           "properties":{"actor":{"$ref":"#/$defs/id"},"target":{"$ref":"#/$defs/id"},"result":{"enum":["金水","查杀"]}}},
@@ -208,8 +224,9 @@ data: {"speed":1,"paused":false}
         "identities":{"$ref":"#/$defs/roles"},"role":{"anyOf":[{"$ref":"#/$defs/role"},{"type":"null"}]},
         "potions":{"type":"object","additionalProperties":false,"required":["heal","poison"],
           "properties":{"heal":{"type":"boolean"},"poison":{"type":"boolean"}}},
-        "thoughts":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","day","kind","quote"],
-          "properties":{"id":{"$ref":"#/$defs/id"},"day":{"$ref":"#/$defs/day"},"kind":{"enum":["speak","campaign","last","focus","pk"]},"quote":{"type":"string"}}}},
+        "thoughts":{"type":"array","items":{"$ref":"#/$defs/decisionNote","required":["day","kind"]}},
+        "action":{"type":"string"},"decisionKind":{"$ref":"#/$defs/decisionKind"},
+        "decisionNotes":{"type":"array","maxItems":12,"items":{"$ref":"#/$defs/decisionNote","required":["role","kind","action"]}},
         "title":{"type":"string"},"line":{"type":"string"},"speaker":{"$ref":"#/$defs/id"},
         "quote":{"type":"string"},"detail":{"type":"string"},"tags":{"$ref":"#/$defs/strings"},
         "dialogue":{"type":"array","minItems":1,"maxItems":4,"items":{
@@ -342,7 +359,9 @@ data: {"speed":1,"paused":false}
 | --- | --- |
 | `identities`、`role` | 全席身份表和当前行动者身份。无行动者时 `role=null`。 |
 | `potions` | `heal` 和 `poison` 分别表示尚有解药和毒药。未配置女巫时不显示。 |
-| `thoughts` | 导演可见的自愿心声记录，含 `id/day/kind/quote`。与玩家可执行行动分离。 |
+| `thoughts` | 按定案公布顺序累计的模型自述依据。每项含 `id/day/kind/quote`，新录像增加 `thoughts[].action`，有目标时附 `target`，可附 `tags`。刀票附 `round`。动作摘要由裁判按已定选择生成，如「验 8 号 · 狼人」「放弃开枪」。旧录像可只有发言心声。 |
+| `action/quote/tags` | 单席守护、查验、用药、开枪、交徽或撕徽及公开发言的本幕摘要、依据和短标签。放弃开枪仅记入轨迹，随下一幕送达，不增设暴露枪权的公开幕。 |
+| `decisionKind/decisionNotes` | 仅在整组定案的公布幕提供。报名 `run`、留选 `stay`、揭票 `reveal`（`elect/vote/revote`）与落刀 `night`（`knife`）按席记录有依据者的 `id/role/kind/action/quote` 和可选 `tags`。票型另附 `target/weight`，弃票均为 0，无权席不列入。狼刀按轮次和入夜队序排列，弃刀目标为 0。 |
 | `title/line/speaker`、`quote/detail` | 当幕导演标题、台词、发言席、下方心声与补充信息。只在获准时覆盖公开层。 |
 | `fx` | `plot` 密谋，`knife` 刀票结清，`guard` 守护，`inspect` 查验，`save` 救，`poison` 毒，`clash` 仅用于旧录像明确记录的奶穿，`pass` 神职未行动。空刀用 `knife` 并省略目标。 |
 | `pack/pair` | 狼队幕的活狼队序和密谋参与席。可为一人或多人。密谋的 `speaker` 为当前主述席。 |
@@ -350,12 +369,15 @@ data: {"speed":1,"paused":false}
 | `tags` | 可选的 `observer.tags?: string[]`，仅导演可见。本幕心声可附一至两个短语，如 `["盘票型","藏银水"]`。省略或为空时前端从已授权的心声中提取，旧快照无需补字段。 |
 | `dialogue` | 仅导演 `night` 的 `plot` 幕。每轮结清后按当夜活狼队序发一组 `[{"id":3,"text":"我提六号。"},{"id":7,"text":"过"}]`，每席恰好一条。保留首席 `quote` 与其余席 `detail` 兼容旧播放器。盲猜、共屏、私屏均不传此字段，活狼本席通过自己的 `seat` 继承已知信息。 |
 | `nights` | 导演逐夜快照。每夜有 `day/pending/plots`。每轮 `plots[].round` 为 1、2 或加时的 3，`entries` 与该幕 `dialogue` 一致。未定刀时省略 `knife`，空刀为 0，`knifeSource` 是演出来源。黎明统一填写 `deaths` 并置 `pending=false`。 |
+| `nights[].reasons` | 仅导演的逐夜依据。可含 `guard/check/medicine` 单条记录（`id/action/quote`，可附 `target/tags`）与 `knife` 数组。刀票初投为 `round=1`，加时重投为 `round=2`。两轮依据在最终落刀幕同时写入，密谋加时只可见已结清初票票型。 |
 | `nights[].knifeVotes` | 最终刀票全部定案后填写。按入夜队序每名活狼一项 `{id,target}`，弃票的 `target=0`。 |
 | `nights[].knifeFirstVotes` | 仅发生分歧加时时记录已结清的初票，结构同上。加时密谋幕可见初票，此时不含重投结果。 |
 | `nights[].knifeDecider` | 仅重投仍平票时填写裁决狼座号。三个刀票扩展字段均可省略，旧录像只在授权范围内从已播落刀幕 `detail` 补读明细。公开终局 `finale.nights` 不含这些字段。 |
 | `source/target`、`inspectResult`、`clash` | 行动来源、目标，真实查验为金水或查杀，新局守救重合仍发 `save`，不得根据相同目标推断奶穿。旧局可保留 `clash=true`，正式死亡记录优先。最终刀票仍平局时来源为裁决者。 |
 
-`project(frame, god, privateSeat)` 从公开白名单重建画面。只有导演透视且无 `seat/human` 才展开导演字段。暗投即使透视也仅保留身份表、心声历史和药瓶，不展开当幕动作。以下是投影后生成的字段，发送端不要放到顶层。
+`project(frame, god, privateSeat)` 从公开白名单重建画面。只有开启全知、持有 `observer` 且无 `seat/human/privateSeat` 时才展开导演字段。暗投等待幕只保留身份表、已公布的心声历史和药瓶。报名与留选公布幕另可附本组依据。模型以 `monologue` 自述行动权衡，建议 25～80 字，空白或仅含语音标签的答复不入轨迹，不补写推测。旧录像无需迁移。
+
+公开轨、云端 `publicFrame()`、盲猜、真人共屏及私屏均不传导演依据和思绪标签。公开历史、票箱与 `finale.nights` 始终只记录客观事实，终局也禁止写入 `reasons`。终局评分自带的 `finale.ratings.seats[id].tags` 是按公开事实计算的评分标签，与心声无关。以下是投影后生成的字段，发送端不要放到顶层。
 
 - 夜间取 `observer.source || observer.speaker`，枪决取 `shot[0]`，公开发言或对质取 `speaker`。身份按 `observer.identities[id] ?? observer.role ?? null` 查找。获得身份时 `reflectionSeat` 是该席号，`reflectionRole` 与 `view.observer.role` 为该身份。其他幕三者都为 `null`。不能从票向、目标或原话猜测。
 - 盲猜、真人共屏和真人私屏都强制三者为 `null`，不含 `identities/potions/thoughts/quote/detail/tags/dialogue`。仅授权私屏可保留 `view.seat`。即使终局翻牌也不恢复水下身份演出。倒影开关只控制绘制，不改变投影数据。
@@ -451,6 +473,8 @@ data: {"speed":1,"paused":false}
 - 以上三类字体使用系统字体栈。文字保留单层轻影，不加粗描边、重字重、多层套框或内嵌粗阴影。
 - 短公告保留电影大字。玩家发言默认显示全文，可切换三行提词卷、调节三档字号、点句跳读。正文与心声共用四周羽化的雾面，白天正文用浅色，夜晚和强光白板用深青色。立场微签仅摘录本次公开原话中的口头声明，不读取心声、底牌或票箱，不写入裁判事实。
 - 心声超过 28 字或补充信息较长时，导演可滚动密思折卷或点击「全思」。狼队长篇密谋独立滚动。展开任一卷暂缓录像自动切幕，语音继续，最后一卷收起后恢复自动切幕。线上仍以新快照为准，撤销权限时立即清除旧视角正文及标签。
+- 单席行动和发言的心声卷显示身份、动作与依据。群体公布幕按席列出依据，刀票汇总放在首行。「全思」展开时留出席位牌与票数的位置，临时收起回放滑轨。切回盲猜、真人接管或授权失效时同步移除舞台及卷宗中的导演内容。
+- 战局卷宗按夜展示已公布的狼刀、守护、查验和用药依据。历轮票型按历史记录的 `day`、票箱的 `kind` 和投票人 `id` 匹配心声，票重以该轮票箱为准。角色档案只在有记录时显示心声轨迹，超过三条且跨类别时可筛选发言、投票与竞选、技能与夜行。
 - 优先按句末标点切分，每段以 38～60 字为宜，最长 65 字，短句不补字。句间默认停顿 220 毫秒，`pauseMs` 可取 0～5000。仅把单句内部连续超过 0.58 秒的静音压缩到 0.24 秒，在接缝处交叉淡化 15 毫秒。至少 8 字的句子若短于 0.35 秒或超过每秒 9.5 字，重试一次并采用较长的有效片段。合成为一段完整、同源可读的录音，`audio` 发送相对页面的地址或同源绝对地址。返回真实音频类型，例如 `audio/wav`。前端用 Fetch 读取整段后建立本地媒体源。
 - `cues` 为按起点严格递增的二元数组，第一项从 0 开始，单位秒，可含小数。每句到下一句起点结束，末句到音频结束。时间以最终拼接和停顿处理后的媒体时钟为准，所有起点均小于录音时长。`cues` 只定位朗读高亮。提词段落和全文以 `line` 为准，保留未合成的标签、标点和换行。`still` 为兼容字段，不拼接到正文。音频载入或解码失败时从原文重新分页。首次播放受浏览器限制时显示「点击开启实时语音」，点击后从头补播当前幕。
 - `links` 每项用 `from/to` 指向席位，`tone=red` 表示质疑，`gold` 表示支持。`cue` 为从 0 起的分句索引，−1 对应预显句，省略时不按分句过滤。`start/until` 可选，为从本幕开始计算的演出秒数。点名光弦只用于演出，不能充作选择。
@@ -482,7 +506,7 @@ data: {"speed":1,"paused":false}
 | 守卫 | 例如「上夜守护：4号（本夜禁守）」或「上夜未守」。不告知是否守中。 |
 | 猎人、平民 | 在场、持徽与投票资格。猎人另列本批枪权。可做动作仍以 `turn.choices` 为准。 |
 
-`seat.id` 是授权席号，`role` 是本人身份，`rights` 是生死、持徽、可用药瓶、上次守护或狼队顺序等适用权益的中文说明，`records` 是仅本席可见的历史字符串数组。每次重发完整记录，保留本席已定选择、合法私讯及私记。没有轮到本人时省略 `turn`。
+`seat.id` 是授权席号，`role` 是本人身份，`rights` 是生死、持徽、可用药瓶、上次守护或狼队顺序等适用权益的中文说明，`records` 是仅本席可见的历史字符串数组。每次重发完整记录，保留本席已定选择、合法私讯及真人自己写下的私记。接管继承原席已知查验等事实，不下发原模型的 `monologue`。没有轮到本人时省略 `turn`。
 
 `turn.id` 在本次决定与重交期间固定。`kind` 指动作种类，密谋时 `round` 表示第几轮，3 为加时。`label` 为中文标题，`audience` 为「仅狼队」「全场」「仅裁判」之一。`choices` 只含合法动作和必需的单一目标，第一项固定为唯一兜底。`reason` 可预告限制，`error` 是本次退回原因，`attempts` 为已退回数，首次可省略。以下为一次合法退回的回合片段。
 
