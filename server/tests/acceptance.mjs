@@ -611,6 +611,8 @@ test('合集赛程卡片自动展示按局剧名与亮点，并兼容无分集�
   assert.match(html, /class="match-highlight"/)
   assert.match(html, /《祸从口出：四狼覆灭》/)
   assert.match(html, /1号狼漏嘴自爆刀口/)
+  assert.match(html, /class="podium-model"/)
+  assert.match(html, /class="series-board-wrap"/)
   const legacy = summarizeSeries({
     id: 'legacy-series', title: '旧合集', createdAt: new Date().toISOString(),
     highlights: [{ title: '八胜登顶', text: '旧式总览亮点' }]

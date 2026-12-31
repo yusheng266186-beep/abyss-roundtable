@@ -637,9 +637,10 @@ const modelLabel=row=>`<strong>${safe(modelFull(row.model))}</strong>${row.effor
 
 export function seriesPodium(board) {
   return '<div class="series-podium">'+board.slice(0,3).map(row=>`<article data-rank="${row.rank}">
-    <header><span>${icon(row.rank===1?'冠':'勋章')}${['冠军','亚军','季军'][row.rank-1]}</span>${modelLabel(row)}
+    <header><span>${icon(row.rank===1?'冠':'勋章')}${['冠军','亚军','季军'][row.rank-1]}</span>
       <small>MVP ${row.mvp}　SVP ${row.svp}</small></header>
-    <div>综合 <b>${row.powerScore.toFixed(1)}</b> ${safe(row.grade)} <small>原始均分 ${row.rawAvgScore.toFixed(1)}</small>
+    <div class="podium-model">${modelLabel(row)}</div>
+    <div class="podium-stats">综合 <b>${row.powerScore.toFixed(1)}</b> ${safe(row.grade)} <small>原始均分 ${row.rawAvgScore.toFixed(1)}</small>
       <span>胜率 ${percent(row.winRate)}</span></div>
     ${row.lesson?`<p>「${safe(row.lesson)}」</p>`:''}</article>`).join('')+'</div>'
 }
@@ -647,7 +648,7 @@ export function seriesPodium(board) {
 export function seriesLeaderboard(board) {
   const camp=(name,rate,wins,games,avg)=>games?
     `<td title="${name}均分 ${avg.toFixed(1)}">${percent(rate)} <small class="camp-count">${wins}/${games}</small><small class="camp-avg">均 ${avg.toFixed(1)}</small></td>`:'<td>—</td>'
-  return `<table class="series-board" aria-label="综合实力排行榜"><thead><tr>
+  return `<div class="series-board-wrap"><table class="series-board" aria-label="综合实力排行榜"><thead><tr>
     <th>名次</th><th>模型与档位</th><th>综合实力分</th><th>总胜率</th><th>好人胜率</th><th>狼人胜率</th>
     <th>MVP / SVP</th><th>最高 / 最低</th><th>高频标签</th></tr></thead>
     <tbody>${board.map(row=>`<tr data-rank="${row.rank}">
@@ -658,5 +659,5 @@ export function seriesLeaderboard(board) {
       ${camp('狼人',row.wolfRate,row.wolfWins,row.wolfGames,row.wolfAvg)}
       <td><span class="series-mvp">${row.mvp}</span> / <span class="series-svp">${row.svp}</span></td>
       <td>${row.maxScore} / ${row.minScore}</td>
-      <td>${row.topTags.slice(0,2).map(tag=>`<span>${safe(tag)}</span>`).join('')}</td></tr>`).join('')}</tbody></table>`
+      <td>${row.topTags.slice(0,2).map(tag=>`<span>${safe(tag)}</span>`).join('')}</td></tr>`).join('')}</tbody></table></div>`
 }
