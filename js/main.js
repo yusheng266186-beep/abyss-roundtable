@@ -1,5 +1,5 @@
 import {detectCloud} from './cloud-transport.js'
-import {assetUrl,fetchAsset,registerAssets,singleHtml} from './assets.js'
+import {assetUrl,fetchAsset,registerAssets,singleHtml,enhanceFonts} from './assets.js'
 import {preset,validate,ids,project,isSpeech,label,connect,totals,MODELS,GPT_MODELS} from './protocol.js'
 import {transport,replayAudio,replaySteps,nearestStep,correspondingIndex,previewStep,updateReplayTransport} from './replay-transport.js'
 import {ReplayDirector,mappedAudio} from './replay-director.js'
@@ -974,6 +974,7 @@ async function drawLake(error) {
     else drawIdle()
     lake.toggleReflections(prefs.showReflections)
     lake.pause(paused)
+    enhanceFonts(cloud)
   } catch (err) {
     const tip=singleHtml()?'请检查网络并重新载入。':'请检查网络与本机素材。'
     error.firstChild.textContent='盐湖原画加载失败，'+tip+(err.message.startsWith('原画')?err.message:'')
