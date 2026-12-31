@@ -240,6 +240,10 @@ def render(model, text, voice, cancelled=None):
     else:
         params = dict(lang_code="zh", raw_text=True, trim_silence=False, **(identity or dict(voice=voice)))
     count = len(re.findall(r"\w", TAG.sub("", text)))
+    if count == 0:
+        import numpy as np
+        # 历史录像中偶见仅含标点的空密谋，输出 0.4 秒自然停顿而非报错。
+        return np.zeros(round(rate * .4), dtype=np.float32)
     best = None
     for attempt in range(2 if count >= 8 else 1):
         if attempt and cancelled is not None:
@@ -344,7 +348,9 @@ def synthesize(model, *, gameId, file, text=None, voice=None, emotion=None, segm
             if samples is None:
                 samples = render(model, sentence, base, cancelled)
                 # 逐句匹配均方根响度，整轨再限制峰值。缓存只保留短句采样。
-                samples = samples * (0.1 / np.sqrt(np.mean(samples ** 2)))
+                rms = float(np.sqrt(np.mean(samples ** 2)))
+                if rms > 0:
+                    samples = samples * (0.1 / rms)
                 if cache is not None and len(sentence) <= 16 and len(samples) <= rate * 10:
                     cache[key] = samples
                     if len(cache) > 96:
@@ -359,7 +365,9 @@ def synthesize(model, *, gameId, file, text=None, voice=None, emotion=None, segm
             count += len(samples)
     check(cancelled)
     audio = np.concatenate(chunks)
-    audio *= 10 ** (-1.5 / 20) / np.max(np.abs(audio))
+    peak = float(np.max(np.abs(audio)))
+    if peak > 0:
+        audio *= 10 ** (-1.5 / 20) / peak
     write_audio(gameId, file, audio, cancelled, publishing or Lock(), rate, staging)
     duration, elapsed = count / rate, perf_counter() - start
     return dict(ok=True, cues=cues, duration=duration, sampleRate=rate, model=MODEL,

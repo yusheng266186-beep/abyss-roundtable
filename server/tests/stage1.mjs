@@ -787,6 +787,11 @@ for kind, rate in [('qwen3_tts',24000),('bailingmm',44100)]:
     t.synthesize(model,gameId='game',file='1-1.wav',text='过。',voice=voice,staging=staging)
     assert sf.info(os.path.join(os.path.dirname(path),staging,'1-1.wav')).samplerate==rate
     assert sf.info(path).frames==info.frames
+    # 纯标点历史台词不触发模型静音报错，输出 0.4 秒合规停顿
+    calls.clear()
+    punct=t.synthesize(model,gameId='game',file='d-96-0.wav',segments=[dict(text=', ',voice=voice)])
+    assert len(calls)==0 and punct['sampleRate']==rate and abs(punct['duration']-.4)<1e-6 and punct['cues']==[[0,',']]
+    assert sf.info(os.path.join(os.path.dirname(path),'d-96-0.wav')).frames==round(rate*.4)
 for staging in ('..','../other','.voice-abc'):
     try: t.synthesize(model,gameId='game',file='1-1.wav',text='过。',staging=staging)
     except ValueError: pass
