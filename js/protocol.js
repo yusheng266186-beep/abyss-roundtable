@@ -27,7 +27,8 @@ export const SELF = ['禁止','仅首夜','全程']
 export const GPT_MODELS = ['GPT-6.3 Astra','GPT-6.2 Astra','GPT-6.2 Sol','GPT-6.1 Terra','GPT-6.1 Sol',
   'GPT-6 Astra','GPT-6 Sol','GPT-6 Luna','GPT-5.6 Luna']
 export const MODELS = ['OpenAI 6.3Astra','Gemini Neon','Gemini Helium','OpenAI 6.2Sol','混元 Hy4.1','深度 DeepSeek',
-  '月之暗面 Kimi3.2','通义 Qwen4Max','稀宇 MiniMax','智谱 GLM-5.4','Claude Opus','字节豆包',...GPT_MODELS]
+  '月之暗面 Kimi3.2','通义 Qwen4Max','稀宇 MiniMax','智谱 GLM-5.4','Claude Opus','字节豆包',...GPT_MODELS,'Gemini Hydrogen']
+export const EFFORTS=['low','medium','high','xhigh','max']
 export const JUDGE_VOICE='灵决冥'
 export const VOICES_BY_GENDER={
   male:['灵阅川','灵渊霆','灵惊鸿','灵旭扬','灵断尘','灵思齐'],
@@ -66,7 +67,7 @@ export function preset(n=7) {
   const gods = {5:[0],6:[0,2],7:[0,1],8:[0,1,3],9:[0,1,2]}[n] || [0,1,2,3]
   const wolves = Math.floor(n/3)
   return {n, wolves, gods:gods.map(i=>GODS[i]), villagers:n-wolves-gods.length,
-    self:SELF[2], focus:false, sheriff:false, judgeVoice:JUDGE_VOICE,
+    self:SELF[2], focus:false, sheriff:true, judgeVoice:JUDGE_VOICE,
     seats:ids(n).map(id=>{
       const gender=presetGender(id)
       return {id,model:MODELS[id-1],voice:defaultVoice(gender,id),gender,coat:defaultCoat(gender,id)}
@@ -90,7 +91,7 @@ export function normalizeConfig(input = {}) {
   if (!Number.isInteger(n) || n < 5 || n > 12) throw new RangeError('人数应为 5 至 12')
   const defaults = preset(n)
   const { wolves = defaults.wolves, gods = defaults.gods, villagers = n - wolves - gods?.length,
-    self = defaults.self, sheriff = false, focus = false, judgeVoice = defaults.judgeVoice, seats = [] } = input
+    self = defaults.self, sheriff = defaults.sheriff, focus = defaults.focus, judgeVoice = defaults.judgeVoice, seats = [] } = input
   if (!Array.isArray(gods) || !Array.isArray(seats) || seats.length > n ||
       typeof sheriff !== 'boolean' || typeof focus !== 'boolean' || typeof judgeVoice !== 'string') {
     throw new RangeError('板子格式无效')
@@ -148,11 +149,14 @@ export function choices(kind,id,s) {
   return result
 }
 
+export const visibleSpeech=text=>typeof text==='string' &&
+  !!stripVoiceTags(text.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu,'')).trim()
+
 export function submit(turn,choice,attempts=0) {
   const exact = turn.choices.find(c=>c.action===choice?.action && c.target===choice?.target)
   const speech = exact?.action==='发言'
   const valid = exact && Object.keys(choice).length===(speech || exact.target ? 2:1) &&
-    (!speech || (typeof choice.text==='string' && stripVoiceTags(choice.text).trim()))
+    (!speech || visibleSpeech(choice.text))
   if (valid) return {choice}
   if (attempts>=2) return {choice:turn.choices[0],fallback:true}
   const reason = speech?'发言不能为空':turn.reason || '动作或目标不合法，请按下列选项只提交一次选择'
@@ -190,7 +194,7 @@ export function dawn(alive,{knife,guard,save,poison}) {
   const deaths=[]
   for (const id of [...alive].sort((a,b)=>a-b)) {
     if (poison===id) deaths.push({id,cause:'毒死'})
-    else if (knife===id && (guard===id)===(save===id)) deaths.push({id,cause:guard===id?'奶穿死':'刀死'})
+    else if (knife===id && guard!==id && save!==id) deaths.push({id,cause:'刀死'})
   }
   return deaths
 }
@@ -220,6 +224,11 @@ export function mutual(alive,answers) {
     if (a<b && answers[b]?.target===a) pairs.push([a,b])
   }
   return pairs.length===1?pairs[0]:[]
+}
+
+// 任何一步跨模型代打都影响本席整局归属，后续切回主通道也保留。
+export function substitutions(frame,id) {
+  return (frame.finale?.executions?.[id] || []).filter(step=>step.crossModelSubstituted)
 }
 
 // 只选取公开轨。即使接入方把私密动作误放到顶层，也不能驱动声画或席位提示。
@@ -265,7 +274,7 @@ export function project(frame,god=false,privateSeat=false) {
     if (phase==='reveal') fields.push('kind')
     if (phase==='dawn' || phase==='exile' || phase==='shot') fields.push('gone','shot')
     if (phase==='badge' || phase==='transfer') fields.push('source','target')
-    if (phase==='end') fields.push('result','roles','recap','finale','postgame')
+    if (phase==='end') fields.push('createdAt','result','roles','recap','finale','postgame')
     if (phase==='turn' && !privateSeat) {
       pub.title='第 '+frame.day+' 天'
       pub.line='等待定案。'
@@ -301,7 +310,7 @@ export function project(frame,god=false,privateSeat=false) {
   }
   const id=actor(frame,observer)
   // 终局字段只认顶层裁判公告，导演附轨不能提前揭牌或覆盖评分。
-  const {role,dialogue,audio,cues,result,roles,recap,finale,ratings,postgame,nights,...details}=observer
+  const {role,dialogue,audio,cues,createdAt,result,roles,recap,finale,ratings,postgame,nights,...details}=observer
   if (typeof details.quote==='string') details.quote=stripVoiceTags(details.quote)
   if (typeof details.detail==='string') details.detail=stripVoiceTags(details.detail)
   if (typeof details.line==='string') details.line=stripVoiceTags(details.line)

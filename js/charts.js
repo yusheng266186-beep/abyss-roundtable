@@ -1,19 +1,19 @@
 // 图表只消费投影视图。旧录像回溯仅读取当前幕及之前已获授权的导演帧。
 import {directStatements} from './cues.js'
 import {accordion,roundMenu} from './controls.js'
-import {validate,numbers,cleanNight,describeKnives} from './protocol.js'
+import {ACTIONS,validate,numbers,cleanNight,describeKnives,substitutions} from './protocol.js'
 import {nightRecords,protectedGood,pivotalVote,currentRatings} from './scoring.js'
 import {safe,glyph,icon,bottles} from './icons.js'
 
 export const face=(view,id)=>view.identities?.[id] || (view.result && view.roles?.[id])
 const guardTarget=night=>night.guard?.target ?? night.guard
-const clashed=night=>night.clash ?? (!!night.save && guardTarget(night)===night.save)
+const clashed=night=>night.clash===true || !!night.deaths?.some(d=>d.cause==='奶穿死')
 
 // 旧落刀幕首句是全队明细，后面的裁决顺序不计作刀票。
 function legacyKnives({detail,pack}) {
   if (!detail) return
   const votes=[]
-  for (const part of detail.split('。')[0].split(/[，,、·]/)) {
+  for (const part of detail.replace(/^\s*加时重投\s*·\s*/,'').split('。')[0].split(/[，,、·]/)) {
     const vote=part.trim().match(/^(1[0-2]|[1-9])\s*号\s*(?:刀\s*(1[0-2]|[1-9])\s*号|弃票)$/)
     if (!vote || votes.some(v=>v.id===+vote[1])) return
     votes.push({id:+vote[1],target:Number(vote[2] || 0)})
@@ -44,36 +44,41 @@ export function collectDirectorNights(frames,upToIndex=frames.length-1) {
         night.knife=target
         night.knifeSource=actor
         const votes=legacyKnives(o)
-        if (votes) night.knifeVotes=votes
+        if (votes) {
+          night.knifeVotes=votes
+          if (/^\s*加时重投\s*·/.test(o.detail)) night.overtime=true
+          const decider=Number(o.detail.match(/。仍平票[，,]\s*队序\s*(1[0-2]|[1-9])\s*号裁决(?:。|$)/)?.[1])
+          if (votes.some(v=>v.id===decider && v.target===target && target)) night.knifeDecider=decider
+        }
       } else if (o.fx==='guard' || o.fx==='pass' && (o.role || o.identities?.[actor])==='守卫') night.guard=target
       else if (o.fx==='inspect') night.check={actor,target,result:o.inspectResult}
       else if (o.fx==='poison') night.poison=target
       else if (o.fx==='save' || o.fx==='clash') {
         night.save=target
-        night.clash=o.fx==='clash' || !!o.clash || target===guardTarget(night)
+        night.clash=clashed(night) || o.fx==='clash' || o.clash===true
         if (night.clash) night.guard??=target
       }
     } else if (phase==='dawn' && nights.has(day)) {
       const night=nights.get(day)
       night.pending=false
       // 只给黎明公告实际移出的席位标死因。半途接入旧直播时保留未知状态。
-      night.deaths=frame.gone.map(id=>({id,cause:id===night.poison?'毒死':
+      night.deaths=frame.gone.map(id=>night.deaths?.find(d=>d.id===id) || ({id,cause:id===night.poison?'毒死':
         id===night.save && clashed(night)?'奶穿死':id===night.knife?'刀死':'出局'}))
+      if (night.save) night.clash=night.deaths.some(d=>d.id===night.save && d.cause==='奶穿死')
     }
     const settled=o?.nights || (phase==='end' && (o?.identities || nights.size) && frame.finale?.nights)
     if (settled) for (const item of settled) {
       const prior=nights.get(item.day)
       const plots=new Map([...(prior?.plots || []),...(item.plots || [])].map(p=>[p.round,p]))
-      const night={...item,pending:item.pending ?? false,plots:[...plots.values()].sort((a,b)=>a.round-b.round)}
-      if (prior?.knifeSource) night.knifeSource??=prior.knifeSource
-      if (prior?.guard===0) night.guard??=0
+      const night={...prior,...item,pending:item.pending ?? false,plots:[...plots.values()].sort((a,b)=>a.round-b.round)}
       if (phase==='end' && !night.pending) night.knife??=0
-      if (prior?.knifeVotes && prior.knife===night.knife) {
-        for (const key of ['knifeVotes','knifeFirstVotes','knifeDecider']) {
-          if (key in prior) night[key]??=prior[key]
+      if (prior?.knifeVotes && prior.knife!==night.knife) {
+        for (const key of ['knifeVotes','knifeFirstVotes','knifeDecider','overtime']) {
+          if (!(key in item)) delete night[key]
         }
       }
-      if (night.save) night.clash=clashed(night)
+      if (night.save) night.clash=night.deaths?.find(d=>d.id===night.save)?.cause==='奶穿死' ||
+        ((!night.deaths || night.pending) && (clashed(night) || prior?.clash===true))
       nights.set(item.day,night)
     }
   }
@@ -170,11 +175,55 @@ function edge(points,{from,to,type,heavy,changed,skill},offset) {
   return group+`<path d="${path}"/>
     <path class="arrow" transform="translate(${tip(b,29)}) rotate(${round(angle(b)*180/Math.PI)})" d="M11 -3 L0 0 L11 3"/></g>`
 }
+const MODEL_VENDORS=[
+  [/^OpenAI\s+(.+)$/i,m=>['OpenAI',m[1]]],
+  [/^(GPT-[\d.]+\s+\S+)$/i,m=>['OpenAI',m[1]]],
+  [/^(Gemini\s+\S+)$/i,m=>['Google',m[1]]],
+  [/^(Claude\s+\S+)$/i,m=>['Anthropic',m[1]]],
+  [/^混元\s+Hy4\.1$/i,()=>['腾讯混元','Hy4.1-Flash']],
+  [/^混元\s+(.+)$/,m=>['腾讯混元',m[1]]],
+  [/^深度\s+DeepSeek$/i,()=>['深度求索','DeepSeek-V4.1-Flash']],
+  [/^深度\s+(.+)$/,m=>['深度求索',m[1]]],
+  [/^月之暗面\s+Kimi3\.2$/i,()=>['月之暗面','Kimi-K3.2-Flash']],
+  [/^月之暗面\s+(.+)$/,m=>['月之暗面',m[1]]],
+  [/^通义\s+Qwen4Max$/i,()=>['阿里通义','Qwen4-Max']],
+  [/^通义\s+(.+)$/,m=>['阿里通义',m[1]]],
+  [/^稀宇\s+MiniMax$/i,()=>['稀宇','MiniMax-M4']],
+  [/^稀宇\s+(.+)$/,m=>['稀宇',m[1]]],
+  [/^智谱\s+(.+)$/,m=>['智谱',m[1]]],
+  [/^字节(豆包.*)$/,m=>['字节跳动',m[1]]]
+]
+const COMPACT_VENDOR={'腾讯混元':'腾讯','深度求索':'深度','阿里通义':'通义','字节跳动':'字节'}
+export function modelParts(name) {
+  const raw=String(name || '').trim()
+  for (const [pattern,build] of MODEL_VENDORS) {
+    const match=raw.match(pattern)
+    if (match) {
+      const [vendor,model]=build(match)
+      return {vendor,model}
+    }
+  }
+  const parts=raw.split(/\s+/)
+  return parts.length>1?{vendor:parts.slice(0,-1).join(' '),model:parts.at(-1)}:{vendor:'',model:raw}
+}
+// 保留型号原文，优先在系列名和版本之间断行。
+export function modelLines(name) {
+  return safe(name).replace(/^(DeepSeek-|Kimi-|Gemini |Claude |GPT-[\d.]+ )(?=.{4})/,'$1<wbr>')
+}
+
+export function substituteLabel(view,id) {
+  const models=[...new Set(substitutions(view,id).map(step=>step.actualModel))]
+  return models.length?'替补代打 · '+models.join('、'):''
+}
+
+export function modelFull(name) {
+  const {vendor,model}=modelParts(name)
+  return vendor?vendor+' · '+model:model
+}
 export function modelShort(name) {
-  const gpt=name.trim().match(/^GPT-([\d.]+)\s+(\w+)$/)
-  if (gpt) return gpt[1]+gpt[2]
-  const short=name.trim().split(/\s+/).at(-1)
-  return Array.from(short).slice(0,/\p{Script=Han}/u.test(short)?5:8).join('')
+  const {vendor,model}=modelParts(name)
+  if (!vendor) return model
+  return (COMPACT_VENDOR[vendor] || vendor)+' '+model
 }
 export function constellationGraph(view,day) {
   const {history,config}=view,goal=validate(config).goal
@@ -190,15 +239,18 @@ export function constellationGraph(view,day) {
     // 顶底居中，左右沿径向向外排字，姓名始终在连线与身份印之外。
     const side=Math.abs(x)>100
     const anchor=side?(x>0?'start':'end'):'middle'
-    const mx=side?Math.sign(x)*50:0,my=side?8:y<0?-44:59
-    const name=modelShort(model)
+    const mx=side?Math.sign(x)*50:0,my=side?4:y<0?-54:60
+    const {vendor,model:modelName}=modelParts(model)
+    const full=modelFull(model)
     const role=face(view,id),alive=view.alive.includes(id),badge=view.badge===id,human=view.human===id
-    const label=[id+' 号',model,role,alive?'在场':'出局',badge?'警长':'',human?'真人':''].filter(Boolean).join(' · ')
+    const label=[id+' 号',full,role,alive?'在场':'出局',badge?'警长':'',human?'真人':''].filter(Boolean).join(' · ')
+    const nameText=vendor
+      ? `<text x="${mx}" y="${my}" text-anchor="${anchor}" class="model"><tspan class="vendor-tspan" x="${mx}" dy="-0.35em">${safe(vendor)}</tspan><tspan x="${mx}" dy="1.18em"${modelName.length>12?' textLength="172" lengthAdjust="spacingAndGlyphs"':''}>${safe(modelName)}</tspan></text>`
+      : `<text x="${mx}" y="${my}" text-anchor="${anchor}" class="model"${modelName.length>9?' textLength="132" lengthAdjust="spacingAndGlyphs"':''}>${safe(modelName)}</text>`
     return `<g class="star-seat${alive?'':' departed'}" data-profile="${id}" role="button" tabindex="0"
       aria-label="${safe(label)}" transform="translate(${x} ${y})" style="color:${hues[role] || '#afdfe3'}">
       <title>${safe(label)} · 打开档案</title>${circle(33,'class="hit"')}${circle(26,'class="rim"')}${circle(21,'class="seal-in"')}
-      <text y="10">${id}</text><text x="${mx}" y="${my}" text-anchor="${anchor}" class="model"
-        ${name.length>7?'textLength="110" lengthAdjust="spacingAndGlyphs"':''}>${safe(name)}</text>
+      <text y="10">${id}</text>${nameText}
       ${badge?glyph('冠',-29,human?19:-18,25):''}${human?glyph('真人',-30,-18,22):''}
       ${role?`<g transform="translate(27 -17)">${circle(14)}${glyph(role,0,0,21)}</g>`:''}</g>`
   }).join('')
@@ -220,7 +272,7 @@ export function constellationGraph(view,day) {
   const row=list=>'<div>'+list.map(([key,name,title])=>
     `<button class="${key}" data-filter="${key}" title="${title}" aria-pressed="false">${name}</button>`).join('')+'</div>'
   return `<section class="star-map"><header>${icon('星盘')}关系星盘 <small>点席号看档案 · 图例可多选</small>${selector}</header>
-    <svg class="constellation" viewBox="-388 -284 776 572" aria-label="第 ${day} 轮关系星盘">
+    <svg class="constellation" viewBox="-456 -302 912 606" aria-label="第 ${day} 轮关系星盘">
       <g class="orbit">${dial}</g><g class="axis">${glyph(goal,0,-14,38)}<text y="30">${goal}</text></g>${links}${nodes}</svg>
     <div class="legend">${row(filters)}${night?row(nightFilters):''}</div></section>`
 }
@@ -319,10 +371,14 @@ export function directorRoster(view) {
     const role=view.identities[id],badge=view.badge===id,alive=view.alive.includes(id)
     const {day,cause}=lost.get(id) || {}
     const fate=alive?'存活':day?day+'轮 · '+cause.replace('奶穿死','奶穿'):'出局'
-    const hint=[id+'号',role,model,badge?'警长':'',fate,'打开角色档案'].filter(Boolean).join(' · ')
+    const {vendor,model:modelName}=modelParts(model)
+    const replacement=substituteLabel(view,id)
+    const hint=[id+'号',role,modelFull(model),replacement,badge?'警长':'',fate,'打开角色档案'].filter(Boolean).join(' · ')
     return `<button data-profile="${id}" data-cause="${safe(alive?'存活':cause || '出局')}" title="${safe(hint)}">
       <strong style="color:${hues[role]}">${seal(view,id)}${safe(role)}</strong>
-      <small>${safe(modelShort(model))}</small><span>${safe(fate)}</span>
+      ${vendor?`<em class="card-vendor">${safe(vendor)}</em>`:''}
+      <small>${modelLines(modelName)}</small><span>${safe(fate)}</span>
+      ${replacement?`<em class="substitute">${safe(replacement)}</em>`:''}
       ${badge?icon('警徽'):''}</button>`
   })
   return '<div class="seat-strip" aria-label="全席身份与存活状态">'+cards.join('')+'</div>'
@@ -331,19 +387,19 @@ export function directorRoster(view) {
 function wolfPlots(view,plots) {
   if (!plots?.length) return ''
   const body=plots.map(({round,entries})=>`<section><h4>第 ${safe(round)} 轮${round===3?' · 密谋加时':''}</h4>`+
-    entries.map(({id,text})=>`<div><strong>${seal(view,id)}${safe(modelShort(view.config.seats[id-1].model))}</strong>
+    entries.map(({id,text})=>`<div><strong>${seal(view,id)}${safe(modelFull(view.config.seats[id-1].model))}</strong>
       <p>${safe(text)}</p></div>`).join('')+'</section>').join('')
   const title=plots.length===1 && plots[0].entries.length===1?'孤狼密谋':'狼队密谋'
   return accordion(icon('狼人')+title+'（'+plots.length+' 轮）',body,'wolf-plots')
 }
 
-function knifeNotes({knifeVotes:votes,knifeFirstVotes:first,knifeDecider:judge,knife}) {
+function knifeNotes({knifeVotes:votes,knifeFirstVotes:first,knifeDecider:judge,knife,overtime}) {
   if (!first && !votes) return ''
   const line=(title,list)=>'<div><b>'+title+'</b>'+safe(describeKnives(list,' · '))+'</div>'
   let body=first?line('初票分歧',first):''
   if (votes) {
     let title='刀票'
-    if (first) {
+    if (first || overtime) {
       const outcome=judge?'仍平票 · 队序'+safe(judge)+'号裁决':!knife?'全弃':votes.every(v=>v.target===knife)?'统一':'最高票落刀'
       title='加时重投'+outcome
     }
@@ -387,12 +443,12 @@ const ratingTags=r=>`<span class="chips">${r.tags.map(t=>'<span>'+safe(t)+'</spa
 export function finaleMvp(view,ratings=matchRatings(view)) {
   if (!revealed(view) || !ratings) return ''
   const honors=[ratings.mvp,ratings.svp].filter(Boolean).map(id=>{
-    const r=ratings.seats[id]
+    const r=ratings.seats[id],replacement=substituteLabel(view,id)
     return `<button class="honor" data-profile="${safe(id)}"${awardAttr(r)} title="打开 ${safe(id)} 号角色档案">
       ${honorMark(r)}
-      <span class="rating-line"><b class="coin">${safe(id)}</b><strong>${safe(r.model)}</strong>${safe(r.role)}
+      <span class="rating-line"><b class="coin">${safe(id)}</b><strong>${safe(modelFull(r.model))}</strong>${safe(r.role)}
         ${ratingTags(r)}${scoreMark(r)}</span>
-      <span class="rating-comment">${safe(r.comment)}</span></button>`
+      <span class="rating-comment">${replacement?`<b class="substitute">${safe(replacement)}</b> · `:''}${safe(r.comment)}</span></button>`
   })
   return '<div class="honors" aria-label="本局 MVP 荣誉榜">'+honors.join('')+'</div>'
 }
@@ -402,7 +458,10 @@ export function profileRating(view,id) {
   if (!r) return ''
   return `<section class="profile-rating"${awardAttr(r)}>
     <div class="rating-line">本局评分 ${scoreMark(r)}${honorMark(r)}${ratingTags(r)}</div>
-    <p class="rating-comment">${safe(r.comment)}</p></section>`
+    <p class="rating-comment">${safe(r.comment)}</p>
+    ${substituteLabel(view,id)?`<p class="substitute">${safe(substituteLabel(view,id))}</p>`:''}
+    ${view.finale?.executions?.[id]?.length?accordion('本席实际执行通道',
+      view.finale.executions[id].map(step=>`<p>第 ${step.day} 轮 · ${safe(ACTIONS[step.kind]?.[0] || step.kind)}${step.polish?'润色':''} · ${safe(step.actualProvider)} / ${safe(step.actualModel)} · ${safe(step.effectiveEffort)}${step.crossModelSubstituted?' · 替补代打':step.fallbackUsed?' · 同型号备援':''}</p>`).join(''),'execution-log'):''}</section>`
 }
 
 export function finaleRoster(view,ratings=matchRatings(view)) {
@@ -413,12 +472,16 @@ export function finaleRoster(view,ratings=matchRatings(view)) {
     const r=ratings.seats[id]
     const {cause,day}=alive?{cause:'幸存'}:lost.get(id) || {cause:'出局'}
     const fate=cause==='枪决'?'猎人枪决':cause==='放逐'?day+'天放逐':day?day+'夜'+cause.replace('奶穿死','奶穿'):cause
-    const hint=[id+' 号',model,role,r.title,r.score+' 分',r.grade,r.comment,'打开角色档案'].filter(Boolean).join(' · ')
+    const {vendor,model:modelName}=modelParts(model)
+    const hint=[id+' 号',modelFull(model),role,r.title,r.score+' 分',r.grade,r.comment,'打开角色档案'].filter(Boolean).join(' · ')
     return `<button class="fate-card ${camp(role)}" data-profile="${id}" data-cause="${safe(cause)}"${awardAttr(r)}
       title="${safe(hint)}">
       <span class="insignia"><b class="coin">${id}</b>${icon(role)}</span>
-      <strong>${safe(role)}</strong><small>${safe(modelShort(model))}</small>
+      <strong>${safe(role)}</strong>
+      ${vendor?`<em class="card-vendor">${safe(vendor)}</em>`:''}
+      <small>${modelLines(modelName)}</small>
       ${scoreMark(r)}
+      ${substituteLabel(view,id)?`<span class="substitute">${safe(substituteLabel(view,id))}</span>`:''}
       <span class="fate">${icon(causeMarks[cause])}${safe(fate)}</span></button>`
   })
   return `<div class="roster" aria-label="全席身份与命运" style="--count:${cards.length}">${cards.join('')}</div>`
@@ -439,8 +502,8 @@ function legacyNight(view,line) {
 export function finaleNights(view) {
   if (!revealed(view)) return ''
   const action=(mark,verb,id,extra='')=>`<span class="act" data-action="${mark}">${icon(mark)}${verb}${id?' → '+seal(view,id):''}${extra}</span>`
-  return nightRecords(view).map(({day,knife,guard,check,save,poison,deaths,legacy})=>{
-    const result=deaths.length?deaths.map(({id,cause})=>
+  return nightRecords(view).map(({day,knife,guard,check,save,poison,deaths,legacy,clash})=>{
+    const result=!deaths?'':deaths.length?deaths.map(({id,cause})=>
       `<span class="loss">${seal(view,id)}${icon(causeMarks[cause])}${safe(cause)}</span>`).join(''):
       '<span class="peace">'+icon('金水')+'平安夜</span>'
     const actions=legacy?legacyNight(view,legacy):[
@@ -448,7 +511,7 @@ export function finaleNights(view) {
       guard && action('守卫','守',guard),
       check && action('预言家','验',check.target,`<b class="${check.result==='查杀'?'hit':'clear'}">${icon(check.result)}${safe(check.result)}</b>`),
       save && action('解药','救',save),
-      deaths.some(d=>d.cause==='奶穿死') && action('奶穿','同守同救奶穿'),
+      clashed({clash,deaths}) && action('奶穿','同守同救奶穿'),
       poison && action('毒药','毒',poison)
     ].filter(Boolean).join('')
     return `<article class="night-card" data-night="${day || ''}"><header><strong>${icon('轮次')}${day?'第 '+day+' 夜':'夜间记录'}</strong>${legacy?'':result}</header>
@@ -516,11 +579,12 @@ export function finaleAwards(view) {
   const add=(mark,title,fact)=>awards.push(`<article class="medal"><i>${icon(mark)}</i><div><strong>${title}</strong><small>${safe(fact)}</small></div></article>`)
   const shot=history.find(h=>h.shot)?.shot
   if (shot) add('枪决','一枪定音',shot[0]+' 号击中 '+shot[1]+' 号')
-  const saved=nights.find(n=>protectedGood(n,roles,'save'))
-  const poison=nights.find(n=>n.poison && n.deaths.some(d=>d.id===n.poison && d.cause==='毒死'))
+  const version=matchRatings(view)?.version
+  const saved=nights.find(n=>protectedGood(n,roles,'save',version))
+  const poison=nights.find(n=>n.poison && n.deaths?.some(d=>d.id===n.poison && d.cause==='毒死'))
   const check=nights.find(n=>n.check?.result==='查杀')?.check
   const seer=check?.id ?? view.config.seats.find(s=>roles[s.id]==='预言家')?.id
-  const guard=nights.find(n=>protectedGood(n,roles,'guard'))
+  const guard=nights.find(n=>protectedGood(n,roles,'guard',version))
   if (saved) add('解药','妙手回春','第 '+saved.day+' 夜救下 '+saved.save+' 号')
   if (poison) add('毒药','绝命毒剂','第 '+poison.day+' 夜毒杀 '+poison.poison+' 号')
   const pivotal=history.find(({ballot})=>pivotalVote(ballot))
@@ -561,7 +625,7 @@ export function seriesTrend(matches) {
     ${matches.map(({matchNo,result,days,mvp},i)=>{
       const [cx,cy]=points[i]
       return `<g transform="translate(${cx} 0)" data-result="${safe(result)}">
-        <title>第 ${matchNo} 局 · ${safe(result)} · ${days} 轮 · ${safe(mvp.model)} ${mvp.score} 分</title>
+        <title>第 ${matchNo} 局 · ${safe(result)} · ${days} 轮 · ${safe(modelFull(mvp.model))} ${mvp.score} 分</title>
         <path d="M0 ${cy}V167" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="3 5"/>
         <circle cy="${cy}" r="12" fill="currentColor" opacity=".18"/><circle cy="${cy}" r="6" fill="currentColor"/>
         <text y="${cy-17}">${mvp.score}</text><text y="193">第 ${matchNo} 局</text><text y="222">${days} 轮</text></g>`
@@ -569,13 +633,14 @@ export function seriesTrend(matches) {
 }
 
 export const percent=value=>value==null?'—':round(value*100)+'%'
-const modelLabel=row=>`<strong>${safe(row.model)}</strong>${row.effort?` <small>${safe(row.effort)}</small>`:''}`
+const modelLabel=row=>`<strong>${safe(modelFull(row.model))}</strong>${row.effort?` <small>${safe(row.effort)}</small>`:''}`
 
 export function seriesPodium(board) {
   return '<div class="series-podium">'+board.slice(0,3).map(row=>`<article data-rank="${row.rank}">
-    <header><span>${icon(row.rank===1?'冠':'勋章')}${['冠军','亚军','季军'][row.rank-1]}</span>${modelLabel(row)}
+    <header><span>${icon(row.rank===1?'冠':'勋章')}${['冠军','亚军','季军'][row.rank-1]}</span>
       <small>MVP ${row.mvp}　SVP ${row.svp}</small></header>
-    <div>综合 <b>${row.powerScore.toFixed(1)}</b> ${safe(row.grade)} <small>原始均分 ${row.rawAvgScore.toFixed(1)}</small>
+    <div class="podium-model">${modelLabel(row)}</div>
+    <div class="podium-stats">综合 <b>${row.powerScore.toFixed(1)}</b> ${safe(row.grade)} <small>原始均分 ${row.rawAvgScore.toFixed(1)}</small>
       <span>胜率 ${percent(row.winRate)}</span></div>
     ${row.lesson?`<p>「${safe(row.lesson)}」</p>`:''}</article>`).join('')+'</div>'
 }
@@ -583,16 +648,23 @@ export function seriesPodium(board) {
 export function seriesLeaderboard(board) {
   const camp=(name,rate,wins,games,avg)=>games?
     `<td title="${name}均分 ${avg.toFixed(1)}">${percent(rate)} <small class="camp-count">${wins}/${games}</small><small class="camp-avg">均 ${avg.toFixed(1)}</small></td>`:'<td>—</td>'
-  return `<table class="series-board" aria-label="综合实力排行榜"><thead><tr>
+  const breakdown=row=>{
+    const parts=[`均衡 ${row.balancedScore.toFixed(1)}`,`荣誉 +${row.honorBonus.toFixed(2)}`]
+    if (Number.isFinite(row.stabilityBonus)) {
+      parts.push(`稳定 ${row.stabilityBonus>0?'+':''}${row.stabilityBonus.toFixed(1)}`)
+    }
+    return parts.join(' · ')
+  }
+  return `<div class="series-board-wrap"><table class="series-board" aria-label="综合实力排行榜"><thead><tr>
     <th>名次</th><th>模型与档位</th><th>综合实力分</th><th>总胜率</th><th>好人胜率</th><th>狼人胜率</th>
     <th>MVP / SVP</th><th>最高 / 最低</th><th>高频标签</th></tr></thead>
     <tbody>${board.map(row=>`<tr data-rank="${row.rank}">
-      <td>${row.rank}</td><th scope="row">${modelLabel(row)}</th>
-      <td><div class="series-score"><i style="--score:${row.powerScore}%"></i>${row.powerScore.toFixed(1)}<b>${safe(row.grade)}</b>
+      <td>${row.rank}</td><th scope="row">${modelLabel(row)}${row.matchesPlayed<row.games?`<small> ${row.matchesPlayed} 局 · ${row.games} 席次</small>`:''}</th>
+      <td title="${safe(breakdown(row))}"><div class="series-score"><i style="--score:${row.powerScore}%"></i>${row.powerScore.toFixed(1)}<b>${safe(row.grade)}</b>
         <small>原始 ${row.rawAvgScore.toFixed(1)}</small></div></td>
       <td>${percent(row.winRate)}</td>${camp('好人',row.goodRate,row.goodWins,row.goodGames,row.goodAvg)}
       ${camp('狼人',row.wolfRate,row.wolfWins,row.wolfGames,row.wolfAvg)}
       <td><span class="series-mvp">${row.mvp}</span> / <span class="series-svp">${row.svp}</span></td>
       <td>${row.maxScore} / ${row.minScore}</td>
-      <td>${row.topTags.slice(0,2).map(tag=>`<span>${safe(tag)}</span>`).join('')}</td></tr>`).join('')}</tbody></table>`
+      <td>${row.topTags.slice(0,2).map(tag=>`<span>${safe(tag)}</span>`).join('')}</td></tr>`).join('')}</tbody></table></div>`
 }

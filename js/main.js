@@ -7,11 +7,11 @@ import {teacherButton,settings,lock,locks,bindRounds,entryMode,clearAdmin,liveAd
 import {mountLake} from './salt-lake-gl.js'
 import {layout,captionBreaks,pages,publicTrail,speechScript,readingMs} from './stage.js'
 import {icon,bottles,astrolabe,corners} from './icons.js'
-import {collectDirectorNights,constellationGraph,modelShort} from './charts.js'
+import {collectDirectorNights,constellationGraph,modelFull,modelParts,modelLines,substituteLabel} from './charts.js'
 import {soundStage,flipTime} from './sfx.js'
 import {judgeClip,extractStance,thoughtTags,formatSpeechHtml} from './cues.js'
 import {safe,changes,seatVote,profile,journal,watermark,logPanel,hall,hallTabs,setupPanel,balance,validText,report,ceremony,finalDelay,museum,
-  heading,livePanel,cloudSession,healthLamps,sessionPanel,sharePanel,replayCards,seriesPanel,reviewSection,memoryPanel} from './panels.js'
+  heading,livePanel,cloudSession,healthLamps,sessionPanel,sharePanel,replayCards,seriesPanel,reviewSection,mountMemory} from './panels.js'
 
 const $=selector=>document.querySelector(selector)
 const stage=$('#stage'),sheet=$('#sheet'),voice=$('#voice'),human=$('#human'),bar=$('#bar')
@@ -152,10 +152,10 @@ function buildPrompt() {
   const {phase,speaker,config,audio}=view
   const card=prefs.speechMode==='card'
   const seal=phase==='night'?'仅导演':{last:'遗言',pk:'平票',focus:'对质',campaign:'竞选'}[phase] || (speaker?'公开':'公告')
-  const model=speaker?config.seats[speaker-1].model:''
+  const model=speaker?modelFull(config.seats[speaker-1].model):''
   const role=observing() && view.identities?.[speaker]
   const who=view.dialogue?(view.dialogue.length===1?'孤狼密谋':'狼队密谋'):speaker?
-    '<b class="coin">'+safe(speaker)+'号</b><b class="speaker" title="'+safe(model)+'">'+safe(card?model:modelShort(model))+'</b>'+
+    '<b class="coin">'+safe(speaker)+'号</b><b class="speaker" title="'+safe(model)+'">'+safe(model)+'</b>'+
     (role?'<span class="identity">'+icon(role)+safe(role)+'</span>':''):''
   const claims=speaker?extractStance(view.line,view):[]
   const marks=claims.length?'<span class="claims">口述'+claims.map(c=>'<em>'+safe(c)+'</em>').join('')+'</span>':''
@@ -237,7 +237,7 @@ function innerVoice(f) {
   if (f.dialogue) {
     below.classList.add('pack')
     below.innerHTML='<div class="wolf-lines" tabindex="0">'+f.dialogue.map(({id,text})=>
-      '<div><header><b class="coin">'+safe(id)+'号</b>'+icon('狼人')+safe(modelShort(f.config.seats[id-1].model))+
+      '<div><header><b class="coin">'+safe(id)+'号</b>'+icon('狼人')+safe(modelFull(f.config.seats[id-1].model))+
       '</header><span>'+formatSpeechHtml(text)+'</span></div>').join('')+'</div>'
   } else if (prefs.showThoughts && (f.quote || f.detail)) {
     below.classList.add('fold')
@@ -744,7 +744,10 @@ function seats(f) {
     node.type='button'
     node.dataset.id=id
     const exit=!alive && exits.get(id)
-    node.setAttribute('aria-label',tip+' · '+seat.model+(total>0?' · '+total+' 票':'')+(f.badge===id?' · 警长':'')+(alive?'':' · '+(exit || '出局')))
+    const {vendor,model:modelName}=modelParts(seat.model)
+    const sub=substituteLabel(f,id)
+    const fullModel=modelFull(seat.model)+(sub?' · '+sub:'')
+    node.setAttribute('aria-label',tip+' · '+fullModel+(total>0?' · '+total+' 票':'')+(f.badge===id?' · 警长':'')+(alive?'':' · '+(exit || '出局')))
     node.className=['seat',!alive?'gone':'',speaking || f.shot?.[0]===id?'speaking':'',legal.length?'legal':'',
       f.gone?.includes(id)?'dying':'',f.badge===id?'sheriff':''].join(' ')
     node.style.opacity=''
@@ -757,9 +760,10 @@ function seats(f) {
     const status=(isHuman?icon('真人'):'')+(!alive?icon(f.phase==='last' && speaking?'遗言':'离场'):'')
     const delay=role?flipTime(f.finale.order.indexOf(id)):0
     const stamp=role?'':icon(f.identities?.[id] || (alive && !isHuman?'在场':''))
-    const model=n>=9?modelShort(seat.model):seat.model
     const crown=f.badge===id?'<i title="警长">'+icon('冠')+'</i>':''
-    node.innerHTML='<b>'+mark+'</b>'+tally+'<span class="plate">'+stamp+safe(model)+crown+(status?'<small>'+status+'</small>':'')+'</span>'+
+    const vendorTag=vendor?'<em class="vendor">'+safe(sub?'替补代打':vendor)+'</em>':''
+    node.innerHTML='<b>'+mark+'</b>'+tally+'<span class="plate" title="'+safe(fullModel)+'">'+vendorTag+
+      '<span class="model-line">'+stamp+'<span>'+modelLines(modelName)+'</span>'+crown+(status?'<small>'+status+'</small>':'')+'</span></span>'+
       (exit?'<span class="exit">'+safe(exit)+'</span>':'')+
       (role?'<span style="animation-delay:'+delay+'s" class="role '+(role==='狼人'?'wolf':role==='平民'?'':'god')+'">'+icon(role)+safe(role)+'</span>':state)+'<span class="tip">'+safe(tip)+'</span>'
   })
@@ -772,6 +776,11 @@ function seats(f) {
     const available=Math.min((xs[id]??Infinity)-x-12,x-(xs[id-2]??-Infinity)-12,
       (Math.min(x,1920-x)-(n>9?47:62))*2)
     const [width,size]=sizes[i]
+    if (p.matches('.plate') && width>available*unit) {
+      p.style.maxWidth=available/100+'rem'
+      p.classList.add('wrapped')
+      return
+    }
     if (width>available*unit) {
       const fit=size*available/width
       p.style.fontSize=Math.max(20,fit)/100+'rem'
@@ -1192,6 +1201,13 @@ stage.addEventListener('input',e=>{
     prefer({[input.dataset.vol+'Volume']:value})
     volumeDisplay(input)
   }
+})
+sheet.addEventListener('change',e=>{
+  const id=Number(e.target.dataset.modelSeat)
+  if (!id || !draft?.seats[id-1] || !MODELS.includes(e.target.value)) return
+  draft.seats[id-1].model=e.target.value
+  setup()
+  sheet.querySelector('[data-model-seat="'+id+'"]').focus({preventScroll:true})
 })
 stage.addEventListener('change',e=>{
   if (e.target.matches('.track input')) sound.touch()
@@ -1834,7 +1850,7 @@ async function refreshMemory() {
   const version=++memoryVersion
   try {
     const data=await api('memory')
-    if (target.isConnected && version===memoryVersion) target.innerHTML=memoryPanel(data)
+    if (target.isConnected && version===memoryVersion) mountMemory(target,data)
   } catch (error) {
     if (target.isConnected && version===memoryVersion) target.textContent=error.message
   }

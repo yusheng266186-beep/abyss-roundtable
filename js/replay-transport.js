@@ -3,6 +3,7 @@ import {fetchAsset} from './assets.js'
 import {project} from './protocol.js'
 import {icon,safe} from './icons.js'
 import {speeds,toggle} from './controls.js'
+import {modelFull} from './charts.js'
 
 const nodes={night:'入夜',dawn:'黎明',reveal:'揭票',shot:'开枪',exile:'放逐',end:'终局'}
 const skills={plot:'密谋',knife:'落刀',guard:'守护',inspect:'查验',save:'解药',poison:'毒药',clash:'奶穿'}
@@ -99,7 +100,7 @@ function stepLabel(steps,position,observer,director,privateSeat) {
   const who=f.speaker || f.source
   const seat=who?who+'号 ':''
   const mark=f.phase==='night' && f.fx==='night'?nodes.night:step.mark
-  const title=speeches[f.phase] && f.speaker?seat+f.config.seats[f.speaker-1].model+' '+speeches[f.phase]:
+  const title=speeches[f.phase] && f.speaker?seat+modelFull(f.config.seats[f.speaker-1].model)+' '+speeches[f.phase]:
     seat+(mark || f.title.replace(/^第 \d+ [夜天] · /,''))
   return '第 '+position+' 幕 · '+when+' · '+title
 }
