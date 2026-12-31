@@ -213,14 +213,14 @@ export function createReplayStore(root = defaultRoot) {
     await rm(directory(id), { recursive: true })
   }
 
-  async function start({ game, config, human = 0, memory = true }) {
+  async function start({ game, config, human = 0, memory = true, effectiveEffort, persistentSession }) {
     const dir = directory(game)
     await mkdir(root, { recursive: true, mode: 0o700 })
     await rejectLink(root)
     await mkdir(dir, { mode: 0o700 })
     await mkdir(join(dir, 'audio'), { mode: 0o700 })
     const meta = { game, createdAt: new Date().toISOString(), status: 'running', config,
-      human, hasHuman: !!human, frames: { director: 0, public: 0 }, audioCount: 0, postgameCount: 0, memory }
+      effectiveEffort, persistentSession, human, hasHuman: !!human, frames: { director: 0, public: 0 }, audioCount: 0, postgameCount: 0, memory }
     const frames = { director: [], public: [] }
     const audio = new Set(), directorAudio = new Set()
     const written = { public: 0, director: 0 }
@@ -263,7 +263,7 @@ export function createReplayStore(root = defaultRoot) {
       if (view === 'director' && frame.observer.audio) directorAudio.add(frame.observer.audio)
       if (view === 'public') {
         meta.human = frame.human
-        meta.hasHuman = !!frame.human
+        meta.hasHuman ||= !!frame.human
         collectAudio(frame, audio)
         meta.audioCount = audio.size
         if (frame.phase === 'end') {

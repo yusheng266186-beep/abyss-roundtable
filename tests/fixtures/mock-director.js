@@ -150,7 +150,7 @@ export class Director {
     this.fill()
   }
   create(config,human,joinAt=0) {
-    return match(config,{deal:this.deal,human,joinAt,preview:this.mode==='custom',
+    return match(config,{deal:this.deal,human,joinAt,preview:this.mode==='custom',legacyClash:this.mode==='clash',
       decide:this.mode==='custom'?(kind,id,s,options)=>strategy(kind,id,s,options,this.deal.roles[id]):
         (...args)=>story(...args,this.mode),
       annotate:(...args)=>annotate(this.mode,...args)})

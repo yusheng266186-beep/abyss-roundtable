@@ -4,7 +4,7 @@ import {ACTIONS,around,choices,dawn,describeBallot,hasLastWords,ids,isSpeech,kni
 // 回合状态机（V2 第四节）。每次 yield 是一个可展示的完整快照，只有 turn 等待输入。
 // 1—5 夜间分轨，6—8 黎明同批结清，9—12 白天发言与票决，13—14 日终结算。
 // deal 固定本局所有抽签，decide 仅适配本地剧本，不向实际模型传递全知状态。
-export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false}) {
+export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false,legacyClash=false}) {
   const {goal,errors}=validate(config)
   if (errors.length) throw Error(errors.join('，'))
   const {n}=config
@@ -262,13 +262,15 @@ export function* match(config,{deal,decide,annotate,human,joinAt=0,preview=false
       if (action==='救') {s.heal=false; save=target}
       if (action==='毒') {s.poison=false; poison=target}
       log.push(id+'号'+line)
-      const clash=!!save && save===nightGuard && action==='救'
+      const clash=legacyClash && !!save && save===nightGuard && action==='救'
       const fx=action==='救'?(clash?'clash':'save'):action==='毒'?'poison':kind==='check'?'inspect':kind
       yield nightFrame({title:prefix()+' · '+role,line:line+'。',speaker:id,source:id,target,clash,
         ...(clash?{guardian:active('守卫')}:{}),
         fx:target?fx:'pass',inspectResult:kind==='check' && target?(roles[target]==='狼人'?'查杀':'金水'):undefined})
     }
-    const deaths=dawn(s.alive,{knife:s.knife,guard:nightGuard,save,poison})
+    const deaths=legacyClash && s.knife && nightGuard===s.knife && save===s.knife && poison!==s.knife
+      ? [...dawn(s.alive,{knife:0,guard:nightGuard,save,poison}),{id:s.knife,cause:'奶穿死'}].sort((a,b)=>a.id-b.id)
+      : dawn(s.alive,{knife:s.knife,guard:nightGuard,save,poison})
     // 仅归档已结清的夜间事实，救治与同守同救须按死因分开。
     nights.push({day:s.day,knife:s.knife,guard:nightGuard,save,poison,deaths,check:s.checks.find(c=>c.day===s.day)})
     recap.push(prefix()+' · '+log.join('　')+'　'+(deaths.map(d=>d.id+'号'+d.cause).join('，')||'平安夜'))

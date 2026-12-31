@@ -82,10 +82,10 @@ export async function transcodeAudioToM4a(wavPath, m4aPath, { signal } = {}) {
   } finally { await rm(tmp, { force: true }) }
 }
 
-export async function compressedAudio(store, game, path, transcode = transcodeAudioToM4a) {
+export async function compressedAudio(store, game, path, transcode = transcodeAudioToM4a,
+  root = join(store.root, '.cloud-cache')) {
   const file = basename(path)
   const wav = await store.audioFile(game, file, new Set([path]))
-  const root = join(store.root, '.cloud-cache')
   const dir = join(root, game)
   for (const folder of [root, dir]) {
     await mkdir(folder, { recursive: true, mode: 0o700 })

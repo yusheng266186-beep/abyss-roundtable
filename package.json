@@ -5,8 +5,8 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "start": "node server/index.js",
-    "test": "node --test web/tests/rules.mjs server/tests/*.mjs",
-    "test:cloud": "node --test server/tests/cloud.mjs",
+    "test": "node scripts/test.mjs web/tests/rules.mjs server/tests/*.mjs",
+    "test:cloud": "node scripts/test.mjs server/tests/cloud.mjs",
     "totp": "node scripts/totp-code.mjs",
     "cloud:host": "node scripts/cloud-host.mjs",
     "cloud:sync": "node scripts/cloud-sync.mjs",
@@ -17,6 +17,6 @@
     "pack:html": "node scripts/pack-single-html.mjs",
     "test:tts": "node server/tests/smoke-tts.js",
     "test:web": "node --test web/tests/rules.mjs",
-    "test:server": "node --test server/tests/*.mjs"
+    "test:server": "node scripts/test.mjs server/tests/*.mjs"
   }
 }

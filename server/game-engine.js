@@ -1,10 +1,15 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto'
-import { ACTIONS, COATS_BY_GENDER, GODS, JUDGE_VOICE, normalizeConfig, VOICES_BY_GENDER, around, dawn,
+import { mkdtempSync } from 'node:fs'
+import { mkdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ACTIONS, EFFORTS, COATS_BY_GENDER, GODS, JUDGE_VOICE, normalizeConfig, VOICES_BY_GENDER, around, dawn,
   describeBallot, describeKnives, hasLastWords, ids, knifeResult, knifeVotes, label, mutual, numbers, plotRounds, project,
   stripVoiceTags, tally, totals, validate, verdict } from '../web/js/protocol.js'
 import { rateMatch } from '../web/js/scoring.js'
-import { invoke, runBatch } from './cli/router.js'
+import { executionOf, invoke, runBatch } from './cli/router.js'
 import { buildSeatContext, buildSeatTurn } from './memory-barrier.js'
+import { compilePrompts, compileSessionPrompts, sessionCursor } from './prompts.js'
 import { decide } from './quality-gate.js'
 import * as ttsClient from './tts-client.js'
 import { DirectorPace } from './director-pace.js'
@@ -18,8 +23,34 @@ export { normalizeConfig }
 export const INSTINCTS = [
   '高风险豪赌：不甘心打平庸安全牌，嗅到破绽或窗口期时敢押高赔率反常手，哪怕冒着翻车风险也要主动改写节奏。',
   '虚实钓鱼：擅长先抛真假难辨的烟雾弹或反向表态诱对手上钩，观察全场站队与反应后再在关键节点翻牌收网。',
-  '强压抢权：习惯主动争夺警徽与话语主导权，用果断立场和直觉判断向对手持续施压，绝不把局势拱手让人。',
-  '反常潜行：专挑对手习以为常的盲区下手，不按牌桌公认的常规顺序和默认套路出牌，出其不意打乱各方预判。'
+  '强压控场：习惯主动争夺警徽与话语主导权，用果断立场和直接压迫感逼迫对手在压力下露怯，绝不把局面拱手让人。',
+  '反常潜行：专挑对手习以为常的盲区下手，不按牌桌公认的常规顺序和默认套路出牌，出其不意打乱各方预判。',
+  '大智若愚：喜欢前期示弱装糊涂、刻意隐藏锋芒，让强敌轻视自己、放松戒备，等局势明朗或关键轮次再突然发难收割。',
+  '顺水推舟：极少硬碰硬强扭舆论，更擅长借力打力，顺着场上已有的情绪裂缝悄悄添柴加火，把对手不动声色送进包围圈。',
+  '逆向拆台：天生不信场上看似最整齐的共识，越是众人一边倒赞同的结论越会反向试探，敢在众人沉默时率先泼冷水拆穿假象。',
+  '笑里藏刀：口风温和、表面客气亲近，擅长先顺着对手的话头拉近距离套取真实态度，转头就在投票或关键回合毫不手软地递出致命一击。',
+  '以退为进：遭到质疑时不急着辩解自证，反倒敢于主动让步、示弱甚至反问诱敌深入，等对方得意忘形露出更多破绽后再反手反咬。',
+  '冷血弃子：眼里只有最终胜负，绝不被面子、过往站边或表面结盟绑架；一旦发现旧盟友成累赘或路线走不通，敢第一时间果断割席止损。',
+  '暗度陈仓：嘴上把全场注意力引向一处热闹纷争，暗地里的投票、夜间选择和真实意图却直指另一处要害，擅长声东击西。',
+  '借刀杀人：尽量不把自己推到最显眼的火线，更喜欢通过点出某两人的利益冲突，挑动对手之间互相猜忌撕咬，自己坐收渔翁之利。',
+  '情绪猎手：比起抠台词里的字面推理，更在意对手说话时的急躁、回避、讨好与突然转弯，擅长顺着人的紧张点和虚荣心精准施压。',
+  '以乱取胜：觉得局面越按部就班越容易被强敌算死，擅长在死水一潭的回合故意制造意外变量、模糊立场或抛出两难抉择，从混乱里抢先机。',
+  '步步设套：说话从不止步于眼前一轮，习惯先埋下看似随口一提的伏笔或试探问题，专门用来对照后面几轮谁的反应最反常。',
+  '孤注一掷：越到悬崖边越冷静大胆，绝不接受温水煮青蛙式的慢性出局；一旦察觉局势滑向劣势，敢用极度反直觉的奇招强行赌翻盘。',
+  '借壳诱敌：敢在必要时故意模仿另一种身份的口吻和站位，替真正关键的目标吸引火力、骗出对手底牌，或把敌人引向错误判断。',
+  '静水深流：平时惜字如金、不卷入无意义的口水争吵，把情绪和底牌藏得很深；可一旦开口定调或亮出关键一票，就力求一锤定音。',
+  '两面押注：不急着在一开场就把自己锁死在单一阵营站队里，擅长同时和不同派系保留回旋余地，看清票型真正倒向哪边再精准下重注。',
+  '正面逼宫：最不耐烦打太极和模棱两可的敷衍，喜欢把问题摆到台面上逼特定席位当场二选一，从对方的犹豫与找补里抓出破绽。',
+  '反客为主：即便被人点名怀疑或推上风口浪尖，也绝不陷入被动挨打的自证泥潭，而是第一时间调转矛头反控话题，把焦点甩回攻势者身上。',
+  '草蛇灰线：极其重视投票细节与弃票动机的微弱信号，擅长把前几轮不起眼的站边小动作串成暗线，冷不防揪出藏在安全区里的真凶。',
+  '围魏救赵：当自己或想保的人陷入绝境时，不硬扛正面火力，而是突然另辟战场、抛出更具冲击力的矛盾点，强行转移全场的投票重心。',
+  '欲擒故纵：看穿某个可疑目标时不急着当场戳破打草惊蛇，反而故意先给点甜头或暂且放过，放长线看他把同伙和真实意图全带出来再一网打尽。',
+  '众口铄金：深知投票胜负靠的是多数人的心理天平而非个人孤勇，擅长用最直白有力的叙事拢住摇摆不定的中间票，把自己的判断变成全场主流。',
+  '奇兵突袭：前期行事沉稳得像个普通路人，故意在别人心里建立温顺可预测的印象，只为在最关键的生死节点突然亮出完全相反的犀利一手。',
+  '悬崖勒马：极其警惕自我陶醉和一厢情愿的执念，随时准备推翻自己上一轮的假设；只要新票型和临场反应打脸旧判断，敢立刻当众掉头改路。',
+  '火中取栗：别人越是躲着不敢碰的烫手山芋，越敢上前接住做文章；擅长在最敏感的冲突核心里反手拿捏筹码，把高危处境变成掌控全场的跳板。',
+  '釜底抽薪：不浪费口舌跟对手辩论细枝末节，专门盯着对方整套说法最脆弱的一根支柱猛打，只要抽掉核心立论就让对方的拉票瞬间崩盘。',
+  '暗流拉拢：明白孤身难敌众手，发言时特别擅长给摇摆席位递台阶、给潜在盟友留暗号与利益共鸣，悄无声息把散票拧成自己的铁票。'
 ]
 
 // 无种子时每次独立等概率抽签。有种子的演练复现全部抽签，局号和授权仍独立生成。
@@ -56,18 +87,26 @@ export function dealCards(config, seed) {
     return first.concat(next.slice(0, count - first.length))
   }
   const { n, wolves, gods, villagers } = config
+  const instinctPool = config.sheriff
+    ? INSTINCTS
+    : INSTINCTS.map(line => line.replace('争夺警徽与话语主导权', '争夺话语主导权与放逐票权'))
   const deck = shuffle([...Array(wolves).fill('狼人'), ...gods, ...Array(villagers).fill('平民')])
   const roles = Object.fromEntries(ids(n).map(id => [id, deck[id - 1]]))
   const deal = { roles, queue: shuffle(ids(n).filter(id => roles[id] === '狼人')),
     direction: draw(2) ? 1 : -1, first: shuffle(ids(n)), last: shuffle(ids(n)), seating: shuffle(ids(n)) }
   // 追加独立抽签，保留已有种子对应的身份、轮序和模型排座。
   const males = Math.floor(n / 2) + (n % 2 ? draw(2) : 0)
+  const drawInstincts = () => {
+    const picked = []
+    while (picked.length < n) picked.push(...shuffle([...instinctPool]))
+    return Object.fromEntries(ids(n).map((id, index) => [id, picked[index]]))
+  }
   return { ...deal, genders: shuffle([...Array(males).fill('male'), ...Array(n - males).fill('female')]),
     maleVoices: shuffle([...VOICES_BY_GENDER.male]), femaleVoices: shuffle([...VOICES_BY_GENDER.female]),
     maleCoats: coats(COATS_BY_GENDER.male, males), femaleCoats: coats(COATS_BY_GENDER.female, n - males),
     humanSeat: draw(n) + 1,
-    // 末尾追加本局隐秘博弈倾向，保证既有种子的底牌、排座、声线与背影抽签序列不变。
-    instincts: Object.fromEntries(ids(n).map(id => [id, INSTINCTS[draw(INSTINCTS.length)]])) }
+    // 末尾无放回洗牌追加本局隐秘博弈倾向，保证单局 12 席互不重复且不扰动前序抽签序列。
+    instincts: drawInstincts() }
 }
 
 function lightLinks(line, from, alive) {
@@ -122,7 +161,12 @@ export class GameEngine {
     this.voice = voice
     this.postgame = options.postgame ?? options.config?.postgame ?? true
     this.useMemory = options.useMemory ?? options.memory ?? options.config?.memory ?? true
+    this.persistentSession = options.persistentSession ?? options.config?.persistentSession ?? true
+    this.effort = options.effort ?? options.config?.effort ?? 'high'
+    if (!EFFORTS.includes(this.effort) || typeof this.persistentSession !== 'boolean') throw new RangeError('思考档位或会话开关无效')
     if (typeof this.postgame !== 'boolean' || typeof this.useMemory !== 'boolean') throw new RangeError('复盘和记忆开关须为布尔值')
+    this.seatSessions = new Map()
+    this.sessionRoot = null
     this.modelMemory = options.modelMemory || createModelMemory(options)
     this.archiveDecisions = options.archiveDecisions
     this.invoke = options.invoke || invoke
@@ -175,6 +219,44 @@ export class GameEngine {
     // 服务端按局取消会永久封存局号。已判终局只中止本轮请求，留给旧录像补跑。
     const cancel = this.voice && this.hub.channels.public.latest?.phase !== 'end'
     return this.closing = Promise.allSettled([this.done, cancel && this.tts.cancel?.(this.game)])
+      .finally(() => this.cleanupSessions())
+  }
+  cleanupSessions() {
+    const root = this.sessionRoot
+    this.sessionRoot = null
+    this.seatSessions.clear()
+    return root ? rm(root, { recursive: true, force: true }).catch(() => {}) : Promise.resolve()
+  }
+  async ensureSeatSession(id) {
+    let entry = this.seatSessions.get(id)
+    if (!entry) {
+      if (!this.sessionRoot) this.sessionRoot = mkdtempSync(join(tmpdir(), 'arena-sessions-' + process.pid + '-'))
+      const cwd = join(this.sessionRoot, 'seat-' + id)
+      await mkdir(cwd, { recursive: true, mode: 0o700 })
+      entry = { cwd, provider: null, model: null, sessionId: null, slotLabel: null, cursor: null }
+      this.seatSessions.set(id, entry)
+    }
+    return entry
+  }
+  buildSeatPrompt(id, context, feedback) {
+    if (!this.persistentSession) return compilePrompts(context, feedback)
+    const entry = this.seatSessions.get(id)
+    const prompt = compileSessionPrompts(context, entry?.cursor, feedback)
+    return entry ? { ...prompt, session: { ...entry } } : prompt
+  }
+  commitSeatSession(id, context, reply) {
+    if (!this.persistentSession) return
+    const entry = this.seatSessions.get(id)
+    if (!entry) return
+    if (!reply?.sessionId) {
+      Object.assign(entry, { provider: null, model: null, sessionId: null, slotLabel: null, cursor: null })
+      return
+    }
+    entry.provider = reply.provider ?? entry.provider
+    entry.model = reply.model ?? entry.model
+    entry.sessionId = reply.sessionId
+    entry.slotLabel = reply.slotLabel ?? null
+    entry.cursor = sessionCursor(context)
   }
   checkActive() {
     if (this.stopped) throw stopped
@@ -184,18 +266,35 @@ export class GameEngine {
     this.checkActive()
     const signal = request.polish && request.timeoutMs > 0
       ? AbortSignal.any([this.signal, AbortSignal.timeout(request.timeoutMs)]) : this.signal
-    return this.invoke(id, { ...request, seatRoute: this.config.seats[id - 1].model, signal })
+    const session = request.session || (this.persistentSession && request.persistSession && this.seatSessions.has(id)
+      ? { ...this.seatSessions.get(id) } : undefined)
+    const effort = request.effort ?? this.effort
+    return this.invoke(id, { ...request, ...(effort ? { effort } : null), ...(session ? { session } : null),
+      seatRoute: this.config.seats[id - 1].model, signal })
   }
 
   // 在单次请求处挂起，保留本席原提示、纠错次数和已经锁定的同组答卷。
-  async requestAI(id, request) {
+  async requestAI(id, request, context) {
     while (!this.stopped) {
       try {
         const reply = await this.call(id, request)
-        if (reply?.data !== undefined) return reply
+        if (reply?.data !== undefined) {
+          if (context) {
+            // 若解析不到合法结构化对象（如 CLI 工具拒调或 error_max_turns 返回 null），
+            // 立刻清空该席当前持久会话 ID，避免坏文本惯性锁死整局，下一次纠错/回合重建干净会话。
+            if (reply.data === null) this.commitSeatSession(id, context, null)
+            else this.commitSeatSession(id, context, reply)
+          }
+          return reply
+        }
         throw new Error('模型尚未交卷')
       } catch (error) {
         this.checkActive()
+        // 手动重试也从完整上下文重建，不再引用本次请求捕获的过期线程。
+        if (request.session?.sessionId) {
+          this.commitSeatSession(id, context, null)
+          request = { ...request, session: { cwd: request.session.cwd } }
+        }
         const wait = Promise.withResolvers()
         const cause = error.errors?.at(-1)?.code || error.code
         const message = error.message + (cause ? '（' + cause + '）' : '')
@@ -212,7 +311,8 @@ export class GameEngine {
     const s = this.s
     const cleanChoice = choice.action === '发言' ? { ...choice, text: stripVoiceTags(choice.text) || choice.text.trim() } : choice
     const cleanNote = stripVoiceTags(note)
-    s.decisions.push({ id, day: s.day, kind, choice: cleanChoice })
+    const decision = { id, day: s.day, kind, choice: cleanChoice }
+    s.decisions.push(decision)
     this.remember(id, ACTIONS[kind][0] + ' · ' + label(cleanChoice))
     if (cleanNote) {
       const notes = s.private_monologue[id] ??= []
@@ -229,6 +329,7 @@ export class GameEngine {
     if (choice.action === '救') s.heal = false
     if (choice.action === '毒') s.poison = false
     if (kind === 'shot') s.batch.shotResolved = true
+    return decision
   }
 
   seatView(id, frame, turn) {
@@ -356,16 +457,32 @@ export class GameEngine {
     }
     const tasks = ai.map(id => async () => {
       const index = this.records[id].length
-      results[id] = await decide(contexts.get(id), (seat, request) => this.requestAI(seat, request), {
-        polish: (seat, request) => this.call(seat, request),
+      if (this.persistentSession) await this.ensureSeatSession(id)
+      const ctx = contexts.get(id)
+      let decision
+      const executions = []
+      const track = (reply, polish = false) => {
+        const execution = executionOf(reply)
+        if (execution) executions.push({ ...execution, ...(polish && { polish }) })
+        return reply
+      }
+      results[id] = await decide(ctx, async (seat, request) => track(await this.requestAI(seat, request, ctx)), {
+        buildPrompt: (context, feedback) => this.buildSeatPrompt(id, context, feedback),
+        polish: async (seat, request) => {
+          const reply = await this.call(seat, request)
+          if (reply?.data !== undefined) this.commitSeatSession(seat, ctx, reply)
+          return track(reply, true)
+        },
         lock: ({ choice, monologue }) => {
           this.checkActive()
-          this.record(id, kind, choice, monologue)
+          decision = this.record(id, kind, choice, monologue)
+          if (executions.length) decision.executions = executions
         }
       })
       // 润色只替换已锁定答卷的正文，接管记录与最终原话保持一致。
       if (results[id].choice.action === '发言') {
         const cleanText = stripVoiceTags(results[id].choice.text) || results[id].choice.text.trim()
+        decision.choice.text = cleanText
         this.records[id][index] = '第 ' + s.day + ' 轮 · ' + ACTIONS[kind][0] + ' · ' + cleanText
       }
     })
@@ -508,6 +625,12 @@ export class GameEngine {
     s.phase = 'end'
     this.publish('终局', result)
     const finale = { order: ids(this.config.n), goal: this.goal, nights: this.finaleNights }
+    // 只在翻牌后发布按席、按行动排列的执行通道，避免暗投和夜间泄题。
+    const executions = {}
+    for (const { id, day, kind, executions: calls } of s.decisions) {
+      if (calls) (executions[id] ??= []).push(...calls.map(call => ({ day, kind, ...call })))
+    }
+    if (Object.keys(executions).length) finale.executions = executions
     const end = this.frame('end', '终局 · ' + this.goal, result + '。',
       { result, roles: s.roles, recap: this.recap, finale })
     finale.ratings = rateMatch(end)
@@ -627,9 +750,7 @@ export class GameEngine {
         } else if (action === '救') {
           night.save = target
           details.fx = 'save'
-          if (night.guard === target) Object.assign(details, { fx: 'clash', clash: true, guardian: active('守卫') })
           live.save = target
-          live.clash = !!details.clash
         } else {
           night.poison = target
           live.poison = target
@@ -713,6 +834,6 @@ export class GameEngine {
       return this.hub.channels.public.latest
     }).catch(error => {
       if (!this.stopped && error !== stopped) throw error
-    })
+    }).finally(() => this.cleanupSessions())
   }
 }

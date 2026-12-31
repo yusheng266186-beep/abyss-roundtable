@@ -1,3 +1,4 @@
+import {replayEnd} from './scoring.js'
 import {judgeClip} from './cues.js'
 import {fetchAsset} from './assets.js'
 
@@ -39,6 +40,7 @@ export class ReplayDirector {
     if (end.phase==='end' && end.postgame && this.frames.at(-2)?.phase==='end') {
       this.frames=[...this.frames.slice(0,-2),end]
     }
+    this.frames=this.frames.map(f=>f.phase==='end'?replayEnd(f,recording.meta):f)
     this.index=0
     this.audio=new Map()
     this.replayKey=recording.replayKey

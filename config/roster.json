@@ -30,33 +30,33 @@
     },
     {
       "id": 5, "model": "混元 Hy4.1", "voice": "灵惊鸿", "gender": "male", "coat": 4, "emotions": [],
-      "primary": {"provider":"codebuddy","model":"hy4.1-flash"},
+      "primary": {"provider":"codebuddy-intl","model":"hy4.1-flash"},
       "backup": {"provider":"codebuddy","model":"hy4.1-flash"}
     },
     {
       "id": 6, "model": "深度 DeepSeek", "voice": "灵惜蕊", "gender": "female", "coat": 8, "emotions": [],
-      "primary": {"provider":"codebuddy","model":"deepseek-v4.1-flash"},
-      "backup": {"provider":"doubao","model":"person-deepseek-v4-1-flash-261017"}
+      "primary": {"provider":"codebuddy-intl","model":"deepseek-v4.1-flash"},
+      "backup": {"provider":"doubao","model":"person-deepseek-v4-1-flash-261017","canonicalModel":"deepseek-v4.1-flash"}
     },
     {
       "id": 7, "model": "月之暗面 Kimi3.2", "voice": "灵旭扬", "gender": "male", "coat": 7, "emotions": [],
       "primary": {"provider":"codebuddy","model":"kimi-k3.2-flash"},
-      "backup": {"provider":"doubao","model":"person-kimi-k3-2-flash"}
+      "backup": {"provider":"doubao","model":"person-kimi-k3-2-flash","canonicalModel":"kimi-k3.2-flash"}
     },
     {
       "id": 8, "model": "通义 Qwen4Max", "voice": "灵语烟", "gender": "female", "coat": 9, "emotions": [],
       "primary": {"provider":"codebuddy","model":"qwen4-max"},
-      "backup": {"provider":"doubao","model":"person-qwen4-max"}
+      "backup": {"provider":"doubao","model":"person-qwen4-max","canonicalModel":"qwen4-max"}
     },
     {
       "id": 9, "model": "稀宇 MiniMax", "voice": "灵断尘", "gender": "male", "coat": 1, "emotions": [],
       "primary": {"provider":"codebuddy","model":"minimax-m4"},
-      "backup": {"provider":"doubao","model":"person-minimax-m4"}
+      "backup": {"provider":"doubao","model":"person-minimax-m4","canonicalModel":"minimax-m4"}
     },
     {
       "id": 10, "model": "智谱 GLM-5.4", "voice": "灵语萱", "gender": "female", "coat": 2, "emotions": [],
       "primary": {"provider":"codebuddy","model":"glm-5.4"},
-      "backup": {"provider":"doubao","model":"person-glm-5-4"}
+      "backup": {"provider":"doubao","model":"person-glm-5-4","canonicalModel":"glm-5.4"}
     },
     {
       "id": 11, "model": "Claude Opus", "voice": "灵思齐", "gender": "male", "coat": 3, "emotions": [],
@@ -105,6 +105,10 @@
     "GPT-5.6 Luna": {
       "primary": {"provider":"codex","model":"gpt-5.6-luna","effort":"max"},
       "backup": {"provider":"codex","model":"gpt-5.6-luna","effort":"max"}
+    },
+    "Gemini Hydrogen": {
+      "primary": {"provider":"agy","model":"gemini-4-hydrogen-high"},
+      "backup": {"provider":"agy","model":"gemini-helium-high"}
     }
   }
 }

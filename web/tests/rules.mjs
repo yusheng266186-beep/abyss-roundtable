@@ -1,6 +1,6 @@
 // 从仓库根目录运行 node --test web/tests/rules.mjs，无额外依赖。
 import {test} from 'node:test'
-import {collectDirectorNights,nightCard,mentions,constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards,modelShort} from '../js/charts.js'
+import {collectDirectorNights,nightCard,mentions,constellationGraph,voteBars,factionRings,seatRadar,finaleRoster,finaleNights,finaleTurns,finaleTimeline,finaleAwards,modelShort,modelFull,modelParts} from '../js/charts.js'
 import {RATING_VERSION,rateMatch} from '../js/scoring.js'
 import {summarizeSeries} from '../js/series.js'
 import {logPanel,profile,report,journal,seatVote,reviewSection,memoryPanel} from '../js/panels.js'
@@ -72,10 +72,10 @@ test('名单、连守、自救、越权和每种行动的第三次兜底',()=>{
   assert.ok(submit({choices:choices('vote',1,s)},{action:'投',target:2,other:4}).error)
 })
 
-test('黎明同报、禁枪和胜负优先级',()=>{
+test('黎明同报、同守同救平安存活、禁枪和胜负优先级',()=>{
   assert.deepEqual(dawn([3,2,1],{poison:2,knife:3}),[{id:2,cause:'毒死'},{id:3,cause:'刀死'}])
   assert.deepEqual(dawn([1],{poison:1,knife:1,guard:1}),[{id:1,cause:'毒死'}])
-  assert.deepEqual(dawn([1],{save:1,knife:1,guard:1}),[{id:1,cause:'奶穿死'}])
+  assert.deepEqual(dawn([1],{save:1,knife:1,guard:1}),[])
   for (const action of [{guard:1},{save:1}]) assert.deepEqual(dawn([1],{knife:1,...action}),[])
   const roles={1:'狼人',2:'猎人',3:'平民'}
   for (const [alive,goal,result] of [[[],'屠边','和局'],[[3],'屠边','好人胜'],[[1,2],'屠城',null],[[1,2],'屠边','狼人胜']]) {
@@ -117,12 +117,22 @@ test('经典剧本、盲猜投影、三段录音及公开轨隔离',()=>{
   assert.equal(new Director('draw').frames.at(-1).result,'和局')
 })
 
-test('原阵容缩略名不变，九席 GPT 保留版本与系列且互不重名',()=>{
-  assert.deepEqual(MODELS.slice(0,12).map(modelShort),['6.3Astra','Neon','Helium','6.2Sol','Hy4.1','DeepSeek',
-    'Kimi3.2','Qwen4Max','MiniMax','GLM-5.4','Opus','字节豆包'])
-  const short=MODELS.slice(12).map(modelShort)
-  assert.deepEqual(short,['6.3Astra','6.2Astra','6.2Sol','6.1Terra','6.1Sol','6Astra','6Sol','6Luna','5.6Luna'])
+test('全部模型均显式展示厂商与完整型号，不再只截后缀，九席 GPT 与三席 Gemini 均互不重名',()=>{
+  assert.deepEqual(MODELS.slice(0,12).map(modelShort),['OpenAI 6.3Astra','Google Gemini Neon','Google Gemini Helium','OpenAI 6.2Sol',
+    '腾讯 Hy4.1-Flash','深度 DeepSeek-V4.1-Flash','月之暗面 Kimi-K3.2-Flash','通义 Qwen4-Max','稀宇 MiniMax-M4','智谱 GLM-5.4','Anthropic Claude Opus','字节 豆包'])
+  const full=MODELS.map(modelFull)
+  assert.equal(new Set(full).size,MODELS.length)
+  for (const name of MODELS) {
+    const {vendor,model}=modelParts(name)
+    assert.ok(vendor && model,name)
+    assert.equal(modelFull(name),vendor+' · '+model)
+  }
+  const short=MODELS.slice(12,21).map(modelShort)
+  assert.deepEqual(short,['OpenAI GPT-6.3 Astra','OpenAI GPT-6.2 Astra','OpenAI GPT-6.2 Sol','OpenAI GPT-6.1 Terra','OpenAI GPT-6.1 Sol',
+    'OpenAI GPT-6 Astra','OpenAI GPT-6 Sol','OpenAI GPT-6 Luna','OpenAI GPT-5.6 Luna'])
   assert.equal(new Set(short).size,9)
+  assert.deepEqual(['Gemini Neon','Gemini Helium','Gemini Hydrogen'].map(modelFull),
+    ['Google · Gemini Neon','Google · Gemini Helium','Google · Gemini Hydrogen'])
 })
 
 test('五至十二席预设的模型与声线配对完整，背影按性别轮换，法官单独标注',()=>{
@@ -318,7 +328,7 @@ test('真人私屏只继承本人资料，共屏与暗投不透露目标、纠�
   }
 })
 
-test('同批奶穿或中毒的猎人均无枪，复盘包含实际死因，遗言按序保留',()=>{
+test('同守同救猎人平安存活、中毒猎人无枪，复盘包含实际结果，遗言按序保留',()=>{
   const config=preset(10)
   const roles=['猎人','守卫','女巫','预言家','狼人','狼人','狼人','平民','平民','平民']
   const all=roles.map((_,i)=>i+1)
@@ -331,10 +341,16 @@ test('同批奶穿或中毒的猎人均无枪，复盘包含实际死因，遗�
     }})]
     assert.equal(frames.filter(f=>f.phase==='shot').length,0)
     const index=frames.findIndex(f=>f.phase==='dawn')
-    assert.deepEqual(frames[index].gone,[1])
-    assert.equal(frames[index+1].phase,'last')
-    assert.match(frames.at(-1).recap[0],action==='救'?/奶穿死/:/毒死/)
-    assert.equal(frames.at(-1).day,3)
+    if (action==='救') {
+      assert.deepEqual(frames[index].gone,[])
+      assert.match(frames.at(-1).recap[0],/平安夜/)
+      assert.equal(frames.at(-1).day,2)
+    } else {
+      assert.deepEqual(frames[index].gone,[1])
+      assert.equal(frames[index+1].phase,'last')
+      assert.match(frames.at(-1).recap[0],/毒死/)
+      assert.equal(frames.at(-1).day,3)
+    }
     assert.equal(frames.find(f=>f.result==='和局').quiet,2)
   }
 })
@@ -346,7 +362,7 @@ for (const [i,[mode,title]] of simulations.entries()) test((i+5)+' 人 · '+titl
   assert.deepEqual(errors,[])
   assert.deepEqual(Object.values(d.deal.roles).sort(),[...config.gods,
     ...Array(config.wolves).fill('狼人'),...Array(config.villagers).fill('平民')].sort())
-  const frames=[...match(config,{deal:d.deal,annotate:(...args)=>annotate(mode,...args),
+  const frames=[...match(config,{deal:d.deal,legacyClash:mode==='clash',annotate:(...args)=>annotate(mode,...args),
     decide(kind,id,s,options) {
       const choice=story(kind,id,s,options,mode)
       assert.deepEqual(submit({choices:options},choice),{choice},mode+' '+kind+' '+id)
@@ -911,7 +927,7 @@ test('八局终局评分和旧录像逐席一致，按阵营选 MVP 与 SVP，�
   for (const [mode] of simulations) {
     const view=ending(mode),before=structuredClone(view)
     const ratings=rateMatch(view),{ranking,mvp,svp,seats}=ratings
-    assert.equal(ratings.version,3)
+    assert.equal(ratings.version,4)
     assert.deepEqual(view,before)
     assert.deepEqual(rateMatch({...view,finale:undefined}),ratings)
     assert.deepEqual(rateMatch({...view,recap:['第1夜 · 刀落2号。2号刀死']}),ratings)
@@ -942,7 +958,7 @@ test('八局终局评分和旧录像逐席一致，按阵营选 MVP 与 SVP，�
 
 test('同分依次比较胜方、存活和座号，无败方不授 SVP',()=>{
   const view={config:preset(5),roles:{1:'狼人',2:'预言家',3:'平民',4:'猎人',5:'平民'},
-    alive:[3,5],result:'好人胜',finale:{nights:[{day:1,knife:2,deaths:[{id:2,cause:'刀死'}]}]},
+    alive:[3,5],result:'好人胜',finale:{nights:[{day:1,knife:5,deaths:[]}]},
     history:[{day:1,title:'警长',line:'1号当选。'},{day:1,speaker:1,line:'我先说。'},
       {day:1,gone:[1]},{title:'警徽',line:'1号交徽给3号。'},
       {speaker:4,line:'遗言'},{speaker:4,line:'发言'},{ballot:tally('vote',[4,5],{4:{target:5},5:{target:0}})}]}
@@ -953,7 +969,7 @@ test('同分依次比较胜方、存活和座号，无败方不授 SVP',()=>{
   assert.equal(rateMatch({...view,roles:{...view.roles,1:'平民'}}).svp,0)
 })
 
-test('查验、刀口、救守、毒药与开枪均查实目标和死因，不给已出局的狼补后续战果',()=>{
+test('查验、刀口、同守同救折算、误救狼、精准刀神、毒药与开枪均按 v4 核实，并兼容旧录像奶穿',()=>{
   const base={...ending('full'),history:[],finale:{nights:[]}}
   const score=(id,night,history=[])=>rateMatch({...base,history,finale:{nights:night?[{day:1,...night}]:[]}}).seats[id]
   const check=target=>score(1,{check:{id:1,target},deaths:[]})
@@ -969,9 +985,18 @@ test('查验、刀口、救守、毒药与开枪均查实目标和死因，不�
   const guardD1=score(10,guarded),guardD2=score(10,{...guarded,day:2})
   assert.deepEqual([guardD1.tags[0],guardD2.tags[0]],['首夜神守','守护成功'])
   assert.deepEqual([guardD1.score-score(10).score,guardD2.score-score(10).score],[16,12])
+  // v4 同守同救平安存活：双方按 75% 折算得分，且不误标奶穿
+  const bothD1God={knife:1,save:1,guard:1,deaths:[]},bothD2={day:2,knife:2,save:2,guard:2,deaths:[]}
+  assert.deepEqual([score(4,bothD1God).score-score(4).score,score(10,bothD1God).score-score(10).score],[5,12])
+  assert.deepEqual([score(4,bothD2).score-score(4).score,score(10,bothD2).score-score(10).score],[9,9])
+  assert.equal(score(4,bothD1God).tags[0],'同守同救')
+  // 自刀骗药：狼人 +8，误救狼人的女巫 -4
   const trick=score(3,{knife:3,save:3,deaths:[]})
   assert.equal(trick.tags[0],'自刀骗药')
   assert.equal(trick.score-score(3).score,8)
+  const fooledWitch=score(4,{knife:3,save:3,deaths:[]})
+  assert.equal(fooledWitch.tags[0],'误救狼人')
+  assert.equal(fooledWitch.score-score(4).score,-4)
   assert.deepEqual(score(3,{knife:3,save:3,guard:3,deaths:[{id:3,cause:'奶穿死'}]}),score(3))
   assert.deepEqual(score(3,{knife:3,save:3,poison:3,deaths:[{id:3,cause:'毒死'}]}),score(3))
   const vilLead=score(2,null,[{title:'警长',line:'2号当选。'}])
@@ -986,9 +1011,8 @@ test('查验、刀口、救守、毒药与开枪均查实目标和死因，不�
   assert.deepEqual(lead.tags,['警长带队','交徽同阵营'])
   assert.equal(lead.score-score(1).score,8)
   assert.equal(score(1,null,[{title:'警徽',line:'1号交徽给4号。'}]).score-score(1).score,5)
-  const clash={...saved,guard:2,deaths:[{id:2,cause:'奶穿死'}]}
-  for (const id of [4,10]) assert.deepEqual(score(id,clash),score(id))
-  assert.deepEqual(score(4,{knife:3,save:3,deaths:[]}),score(4))
+  const legacyClash={...saved,guard:2,deaths:[{id:2,cause:'奶穿死'}]}
+  for (const id of [4,10]) assert.deepEqual(score(id,legacyClash),score(id))
   assert.deepEqual(score(10,{...guarded,poison:2,deaths:[{id:2,cause:'毒死'}]}),score(10))
   const poison=id=>score(4,{poison:id,deaths:[{id,cause:'毒死'}]})
   assert.deepEqual([poison(3).score-score(4).score,poison(2).score-score(4).score],[12,-10])
@@ -998,10 +1022,17 @@ test('查验、刀口、救守、毒药与开枪均查实目标和死因，不�
   assert.ok(shot(3).tags.includes('一枪带狼'))
   assert.deepEqual([shot(3).score-score(6).score,shot(2).score-score(6).score],[13,-10])
   assert.ok(shot(2).tags.includes('误射好人'))
-  for (const id of [3,7]) assert.deepEqual(score(id,{knife:1,deaths:[{id:1,cause:'刀死'}]}),score(id))
+  // v4 狼队精准刀神团队贡献：在场狼每人 +3（上限 +6），离场后不补计
+  for (const id of [3,7]) {
+    const killGod=score(id,{knife:1,deaths:[{id:1,cause:'刀死'}]})
+    assert.equal(killGod.score-score(id).score,3)
+    assert.equal(killGod.tags[0],'精准刀神')
+  }
+  const deadWolf=rateMatch({...base,history:[{day:1,title:'放逐',gone:[3]}],finale:{nights:[{day:2,knife:1,deaths:[{id:1,cause:'刀死'}]}]}}).seats[3]
+  assert.equal(deadWolf.score,score(3).score)
 })
 
-test('狼人按个人夺徽、对质、潜伏与抗推计分，出局日和复票不重复计潜伏',()=>{
+test('狼人按个人夺徽、对质、潜伏、精准刀神与抗推计分，出局日和复票不重复计分',()=>{
   const frame={config:preset(7),roles:{1:'预言家',2:'女巫',3:'狼人',4:'平民',5:'平民',6:'平民',7:'狼人'},
     result:'好人胜',alive:[],finale:{nights:[{day:1,knife:2,deaths:[{id:2,cause:'刀死'}]}]}}
   const seats=(...history)=>rateMatch({...frame,history}).seats
@@ -1009,40 +1040,47 @@ test('狼人按个人夺徽、对质、潜伏与抗推计分，出局日和复�
   const badge={day:1,title:'警长',line:'3号当选。'}
   const exile=id=>({day:1,title:'放逐',gone:[id]})
   const vote=(day,target,kind='vote')=>({day,ballot:tally(kind,[3,4,7],{3:{target},4:{target:3},7:{target:0}})})
-  assert.equal(seats()[7].score,62)
+  // 第1夜狼队刀死2号女巫，两狼各获 +3 精准刀神
+  assert.equal(seats()[7].score,65)
   const lead=seats(badge,duel)
-  assert.deepEqual(lead[3].tags,['悍跳夺徽','对质脱身'])
-  assert.equal(lead[3].score,62+6+3+3)
-  assert.equal(lead[7].score,62)
-  assert.equal(seats(duel,exile(3))[3].score,65)
-  assert.equal(seats({...badge,speaker:3})[3].score,65)
+  assert.deepEqual(lead[3].tags,['精准刀神','悍跳夺徽'])
+  assert.equal(lead[3].score,65+6+3+3)
+  assert.equal(lead[7].score,65)
+  assert.equal(seats(duel,exile(3))[3].score,68)
+  assert.equal(seats({...badge,speaker:3})[3].score,68)
   const push=seats(vote(1,1),exile(1))
-  assert.deepEqual(push[3].tags,['抗推神职','潜伏隐匿'])
-  assert.equal(push[3].score,62+3+6+2)
-  assert.equal(push[7].score,62+2+2)
-  assert.equal(seats(vote(1,5),exile(5))[3].score,62+3+4+2)
-  assert.equal(seats(vote(1,1),{day:1,shot:[4,3]},vote(2,0))[3].score,65)
-  assert.equal(seats(vote(1,0),exile(3),vote(2,0))[3].score,62)
-  assert.equal(seats(vote(1,0),vote(1,0,'revote'))[3].score,64)
+  assert.deepEqual(push[3].tags,['精准刀神','抗推神职'])
+  assert.equal(push[3].score,65+3+6+2)
+  assert.equal(push[7].score,65+2+2)
+  assert.equal(seats(vote(1,5),exile(5))[3].score,65+3+4+2)
+  assert.equal(seats(vote(1,1),{day:1,shot:[4,3]},vote(2,0))[3].score,68)
+  assert.equal(seats(vote(1,0),exile(3),vote(2,0))[3].score,65)
+  assert.equal(seats(vote(1,0),vote(1,0,'revote'))[3].score,67)
   const many=seats(...[1,2,3,4].flatMap(day=>[{...duel,day},vote(day,0)]))
-  assert.equal(many[3].score,62+6+4+5)
-  assert.equal(many[7].score,62+4+3)
+  assert.equal(many[3].score,65+6+4+5)
+  assert.equal(many[7].score,65+4+3)
 })
 
-test('放逐、改投、半票、交徽和非过发言分别计分，口头自称与竞选票均不作实',()=>{
+test('放逐合并复票不刷双倍分、平民首日弃票保留精准奖、连续弃票扣分，口头自称与竞选票均不作实',()=>{
   const view={...ending('full'),finale:{nights:[]}}
   const seat=(...history)=>rateMatch({...view,history}).seats[2]
-  const vote=(target,badge=0,kind='vote')=>({ballot:tally(kind,[2,3],{2:{target},3:{target:5}},badge)})
+  const vote=(target,badge=0,kind='vote',day)=>({...(day?{day}:null),ballot:tally(kind,[2,3],{2:{target},3:{target:5}},badge)})
   assert.deepEqual(seat(vote(3,0,'elect')),seat())
   assert.deepEqual([seat(vote(1)).score-seat().score,seat(vote(5)).score-seat().score],[-3,-2])
   assert.equal(seat(vote(3)).score-seat().score,7)
   assert.equal(seat(vote(3),vote(7)).score-seat().score,15)
-  assert.equal(seat(vote(3),vote(0)).score-seat().score,5)
+  // 平民允许首日弃票 1 次仍保留精准奖（投狼 1 次 +5 + 精准 +2 = +7）
+  assert.equal(seat(vote(3),vote(0)).score-seat().score,7)
+  // 好人连续 2 次弃票且零投狼扣 -3
+  assert.equal(seat(vote(0),vote(0)).score-seat().score,-3)
+  assert.ok(seat(vote(0),vote(0)).tags.includes('消极弃票'))
   assert.equal(seat(vote(3),vote(7),vote(3)).score,89)
   assert.ok(seat(vote(3),vote(7)).tags.includes('连续投狼'))
-  const revote=vote(3,0,'revote')
+  // 同日初票 + 复票只算一次最终票分，改投中狼额外 +3（不刷 +10 双倍分）
+  const revote=vote(3,0,'revote',1)
   revote.ballot.changes=[revote.ballot.votes[0]]
-  assert.equal(seat(vote(5),revote).score-seat(vote(5),vote(3)).score,3)
+  assert.equal(seat(vote(5,0,'vote',1),revote).score-seat(vote(3,0,'vote',1)).score,3)
+  assert.equal(seat(vote(3,0,'vote',1),vote(3,0,'revote',1)).score,seat(vote(3,0,'vote',1)).score)
   assert.ok(seat(vote(3,2)).tags.includes('关键半票'))
   assert.equal(seat(vote(3,2)).score-seat(vote(3)).score,4)
   const hand={title:'警徽',line:'2号交徽给5号。'}
@@ -1067,7 +1105,8 @@ test('八局命运牌阵逐席核对底牌、存活与真实死因，档案入�
       const id=i+1,role=end.roles[id]
       assert.equal(+number,id)
       assert.match(body,new RegExp('data-icon="'+role+'"'))
-      assert.ok(body.includes(end.config.seats[i].model.split(' ').at(-1)))
+      const {vendor,model:modelName}=modelParts(end.config.seats[i].model)
+      assert.ok(body.includes(vendor) && body.replaceAll('<wbr>','').includes(modelName))
       const gone=end.history.find(h=>h.gone?.includes(id))
       const expected=end.alive.includes(id)?'幸存':gone.shot?'枪决':
         gone.title.includes('放逐')?'放逐':deaths.find(d=>d.id===id).cause

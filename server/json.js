@@ -1,23 +1,52 @@
 import { isDeepStrictEqual } from 'node:util'
 import { ACTIONS } from '../web/js/protocol.js'
 
+// JSON.parse 会静默覆盖同名字段。逐对象检查答卷，包含转义书写的键。
+function uniqueJSON(text) {
+  const data = JSON.parse(text)
+  const stack = []
+  for (const [token] of text.matchAll(/"(?:\\.|[^"\\])*"\s*:?|[{}]/g)) {
+    if (token === '{') stack.push(new Set())
+    else if (token === '}') stack.pop()
+    else if (token.endsWith(':')) {
+      const key = JSON.parse(token.slice(0,-1))
+      const keys = stack.at(-1)
+      if (keys.has(key)) throw SyntaxError('答卷字段重复')
+      keys.add(key)
+    }
+  }
+  return data
+}
+
 // 只容忍首尾简短说明与围栏。首个开括号到最后一个闭括号必须整体可解析。
 export function parsePayload(raw) {
   if (typeof raw !== 'string') return raw
   const text = raw.trim()
-  try { return JSON.parse(text) } catch (error) {
+  try { return uniqueJSON(text) } catch (error) {
     const first = text.search(/[{\[]/)
     const last = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'))
     if (first < 0 || first > 100 || last < first || text.length - last > 101 ||
         /[{}\[\]"]/.test(text.slice(0, first) + text.slice(last + 1)) || transportError(text.slice(0, first))) throw error
-    return JSON.parse(text.slice(first, last + 1))
+    return uniqueJSON(text.slice(first, last + 1))
   }
 }
 
-const limit = /\b429\b|(?:usage|rate|quota)[ _-]*limit|too many requests|quota (?:exceeded|exhausted)|insufficient_quota|resource_exhausted|额度(?:已用尽|不足)|请求过于频繁|超出限额/i
+const limit = /\b429\b|(?:usage|rate|quota)[ _-]*limit|too many requests|quota (?:exceeded|exhausted)|insufficient_quota|resource_exhausted|\b12153\b|risk[_ -]?control|额度(?:已用尽|不足)|请求过于频繁|超出限额|频率限制|访问频率|(?:触发)?风控|限流/i
+const auth = /invalid[_ -]api[_ -]key|\b401\b|authentication (?:failed|required)|not logged in|unauthorized|session site mismatch|认证失败|未登录|登录已过期|凭证失效/i
+const unsupported = /unsupported[_ -]model|model[_ -]not[_ -](?:found|supported|available)|模型不存在|不支持(?:该|此)?模型/i
+const args = /unexpected arguments?|unrecognized arguments?|invalid choice|unknown (?:option|command)/i
+const context = /context[_ -](?:length|window)[_ -]exceeded|maximum context length/i
 const failed = /^(?:fatal|error|failed|请求失败|认证失败)[:： ]|\b401\b|authentication (?:failed|required)|not logged in|timed? out|connection refused/i
-export const failure = detail => Object.assign(new Error('模型执行失败'), { code: limit.test(detail) ? 'LIMIT' : 'EXIT' })
-export const transportError = detail => limit.test(detail) || failed.test(detail.trim())
+export const failure = detail => {
+  const code = limit.test(detail) ? 'LIMIT'
+    : auth.test(detail) ? 'AUTH'
+    : unsupported.test(detail) ? 'UNSUPPORTED'
+    : args.test(detail) ? 'ARGS'
+    : context.test(detail) ? 'CONTEXT'
+    : 'EXIT'
+  return Object.assign(new Error('模型执行失败'), { code })
+}
+export const transportError = detail => limit.test(detail) || auth.test(detail) || unsupported.test(detail) || args.test(detail) || context.test(detail) || failed.test(detail.trim())
 
 // 明确的执行错误与缺失终稿由路由器容灾；终稿即使为空或损坏仍交给裁判纠错。
 export function checkEvents(source) {
@@ -31,11 +60,17 @@ export function checkEvents(source) {
   }
 }
 
+const historyTypes = new Set(['message', 'user', 'assistant', 'reasoning', 'function_call', 'function_call_result',
+  'function_call_output', 'tool_use', 'tool_result', 'file-history-snapshot', 'summary', 'compact_boundary', 'session', 'status'])
+
+export const historyEvent = row => historyTypes.has(row?.type)
+
 function checkEvent(row) {
-  if (row?.choice !== undefined) return
+  if (row?.choice !== undefined || historyEvent(row)) return
+  if (row?.event === 'error' || row?.type === 'turn.failed') throw failure(JSON.stringify(row))
   if (row?.is_error || row?.error || ['error','turn.failed','failed'].includes(row?.type) ||
       ['error','ERROR'].includes(row?.status) || row?.success === false ||
-      row?.message && transportError(String(row.message))) throw failure(JSON.stringify(row))
+      typeof row?.message === 'string' && !row.type && !row.event && transportError(row.message)) throw failure(JSON.stringify(row))
 }
 
 function answer(value) {
@@ -78,14 +113,15 @@ function conflicts(draft, value) {
 export function finalPayload(raw, provider) {
   // Codex 的 -o 文件就是终稿，不能把其中的字段解释成执行事件。
   if (provider === 'codex') return answer(raw)
+  const isCodeBuddy = provider === 'codebuddy' || provider === 'codebuddy-intl'
   const source = (provider === 'doubao' ? raw.replace(/^[ \t]*\[cli-chat\].*$/gm, '') : raw).trim()
   if (!source) return null
   let rows
   try {
     const parsed = parsePayload(source)
-    rows = provider === 'codebuddy' && Array.isArray(parsed) ? parsed : [parsed]
+    rows = isCodeBuddy && Array.isArray(parsed) ? parsed : [parsed]
   } catch {
-    try { rows = source.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line)) }
+    try { rows = source.split(/\r?\n/).filter(line => line.trim()).map(line => uniqueJSON(line)) }
     catch {
       if (!/^[{[]/.test(source) && transportError(source)) throw failure(source)
       return null
@@ -107,18 +143,19 @@ export function finalPayload(raw, provider) {
           continue
         }
       }
+      if (isCodeBuddy && historyEvent(row)) continue
       checkEvent(row)
-      if (provider === 'codebuddy' && ['message', 'user', 'assistant', 'reasoning', 'function_call', 'function_call_result', 'function_call_output', 'tool_use', 'tool_result'].includes(row.type)) continue
-      if (provider === 'codebuddy' && row.type === 'result' && row.structured_output != null) {
+      if (isCodeBuddy && row.type === 'result' && row.structured_output != null) {
         const draft = row.structured_output
         if (typeof draft !== 'object' || Array.isArray(draft)) return null
-        if (conflicts(draft, row.result)) return null
+        // CodeBuddy CLI 在先输出文本草稿后追调 StructuredOutput、以及 --resume 续话未发新文本时，
+        // 都会在 row.result 中保留工具前草稿或前序回合的历史文本；此时以官方校验捕获的 structured_output 为准。
         finals.push(draft)
         continue
       }
-      if ((provider === 'codebuddy' || provider === 'agy') && 'structured_output' in row && row.structured_output != null) {
+      if ((isCodeBuddy || provider === 'agy') && 'structured_output' in row && row.structured_output != null) {
         // CodeBuddy 的普通说明文本不是第二份结构化答案。
-        if (provider === 'codebuddy' && answer(row.result)) return null
+        if (isCodeBuddy && answer(row.result)) return null
         finals.push(answer(row.structured_output))
         continue
       }
@@ -137,5 +174,5 @@ export function finalPayload(raw, provider) {
     finals.push(row)
   }
   if (!finals.length) throw new Error('模型尚未交卷')
-  return finals.length === 1 && typeof finals[0] === 'object' ? finals[0] : null
+  return finals.length === 1 && finals[0] && typeof finals[0] === 'object' && !Array.isArray(finals[0]) ? finals[0] : null
 }

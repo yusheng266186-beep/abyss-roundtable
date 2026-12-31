@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { once, EventEmitter } from 'node:events'
 import { Readable, duplexPair } from 'node:stream'
 import { request as httpRequest } from 'node:http'
-import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { match } from '../../tests/fixtures/match.js'
 import { ids, preset, SELF, project, validate, GODS, GPT_MODELS, COATS_BY_GENDER, VOICES_BY_GENDER,
@@ -97,7 +97,7 @@ function fake(script = () => {}) {
   return async (id, { userPrompt, jsonSchema }) => {
     if (jsonSchema.properties.lessons) return { data: null }
     const [pub, me, turn] = userPrompt.split('\n\n').slice(0, 3).map(s => JSON.parse(s.slice(s.indexOf('\n') + 1)))
-    const ctx = { pub, me, ...turn, day: pub.day, id, turn, feedback: userPrompt.split('\n\n')[3] }
+    const ctx = { pub, me, ...turn, day: pub.day, id, turn, feedback: userPrompt.split('\n\n').find(part=>part.startsWith('本席私下重提')) }
     const answer = await script(ctx) || turn.choices[0]
     return { data: answer.choice ? answer : { choice: answer } }
   }
@@ -153,7 +153,7 @@ test('九席专场接受完整模型名，换座后按实际模型请求，首�
   const { end, pub, director } = await play(config, null, { postgame: false, memory: false,
     invoke(id, req) { calls.set(id, req.seatRoute); return run(id, req) } })
   const { ratings } = end.finale
-  assert.equal(ratings.version, 3)
+  assert.equal(ratings.version, 4)
   assert.equal(ratings.svp, 0)
   assert.equal(ratings.mvp, ratings.ranking[0])
   for (const { id, model } of end.config.seats) {
@@ -438,34 +438,35 @@ test('三档自救、仅首夜不顺延、原始刀口与空刀、盲毒、双�
   assert.equal(nights[1].poison, b)
 })
 
-for (const cause of ['毒死', '奶穿死', '刀死', '放逐']) {
+for (const cause of ['毒死', '同守同救平安', '刀死', '放逐']) {
   test('猎人' + cause + '的遗言、枪权和整批判定', async () => {
     const config = { n: 10 }
-    const { hunter, guard, wolves: [wolf], villagers: [a] } = setup(config)
+    const { hunter, wolves: [wolf], villagers: [a] } = setup(config)
     const { director, calls, pub, nights } = await play(config, c => {
       if (c.day !== (cause === '放逐' ? 2 : 1)) return
       if (cause === '放逐' && c.kind === 'vote') return choose(c, hunter)
       if (cause !== '放逐' && c.kind === 'knife') return choose(c, hunter)
-      if (['奶穿死','毒死'].includes(cause) && c.kind === 'guard') return choose(c, hunter)
+      if (['同守同救平安','毒死'].includes(cause) && c.kind === 'guard') return choose(c, hunter)
       if (c.kind === 'medicine') {
-        if (cause === '奶穿死') return selected('救', hunter)
+        if (cause === '同守同救平安') return selected('救', hunter)
         if (cause === '毒死') return selected('毒', hunter)
         if (cause === '刀死') return selected('毒', a)
       }
       if (c.kind === 'shot') return choose(c, wolf)
     })
-    if (cause !== '放逐') assert.equal(nights[0].deaths.find(d => d.id === hunter).cause, cause)
-    if (cause === '奶穿死') {
-      const { observer } = director.find(f => f.observer.fx === 'clash')
-      assert.equal(observer.guardian, guard)
-      assert.equal(observer.clash, true)
+    if (cause === '同守同救平安') {
+      assert.deepEqual(nights[0].deaths, [])
+      assert.ok(!director.some(f => f.observer.fx === 'clash' || f.observer.clash))
+      assert.equal(calls.filter(c => c.kind === 'shot').length, 0)
+      return
     }
+    if (cause !== '放逐') assert.equal(nights[0].deaths.find(d => d.id === hunter).cause, cause)
     const shots = calls.filter(c => c.kind === 'shot')
     const words = pub.filter(f => f.phase === 'last')
     assert.equal(words.length, cause === '刀死' ? 2 : 1)
     assert.ok(words.some(f => f.speaker === hunter))
     assert.ok(!pub.some(f => f.thinking && f.title.includes('猎人')))
-    if (['奶穿死','毒死'].includes(cause)) {
+    if (cause === '毒死') {
       assert.equal(shots.length, 0)
       assert.ok(!pub.some(f => f.phase === 'shot'))
     } else {
@@ -925,7 +926,7 @@ test('真人狼先定案才轮到队友、非法两退三兜底、锁定幂等�
 })
 
 test('后手真人狼私屏依次收到前序原话、初票分歧和最终刀票，暗投时不显示队友未齐的票', async t => {
-  const config = {n:7}
+  const config = {n:7,sheriff:false}
   const {deal:{queue:[mate,human]},villagers:[a,b]} = setup(config)
   const {app,api,control} = await harness(t,{invoke:fake(c=>{
     if (c.kind==='plot') return {choice:text('[Sigh] 先说第'+c.round+'轮'),monologue:'队友私记'}
@@ -962,7 +963,7 @@ test('后手真人狼私屏依次收到前序原话、初票分歧和最终刀�
 })
 
 test('未透视边界接管继承旧决定、已知查验及心声，锁死旧导演令牌', async t => {
-  const config = { n: 7 }
+  const config = { n: 7, sheriff: false }
   const { seer, wolves: [wolf] } = setup(config)
   const { app, api, control } = await harness(t, { invoke: fake(c => {
     if (c.kind === 'check') return { choice: choose(c, wolf), monologue: '验狼记录' }
@@ -1281,7 +1282,7 @@ test('暂停中未发布的录音不能猜取，停局换场和重新打开归�
 })
 
 test('故障期间保留真人已锁定暗票，重试仅发给原故障席，待决组不可接管', async t => {
-  const config = { n: 5 }
+  const config = { n: 5, sheriff: false }
   const { villagers: [human, other] } = setup(config)
   let failed = false
   const { app, api, control } = await harness(t, { invoke: fake(c => {
@@ -1456,7 +1457,7 @@ test('未到场导演可停局，已开口才启动后一席，单幕缓冲不�
   await api('games',{voice:false,pace:'auto'})
   await until(()=>app.getActive().engine.s.nights[0]?.plots.length)
   assert.equal((await control('stop')).json.status,'stopped')
-  const {links} = (await api('games',{config:{n:5},voice:true})).json
+  const {links} = (await api('games',{config:{n:5,sheriff:false},voice:true})).json
   const director = await request(app,links.director)
   await until(()=>director.latest)
   for (const fx of ['plot','knife','pass','dawn','speech']) {
@@ -1794,7 +1795,7 @@ test('实际结算在清狼、屠边后检查人数，存活猎人或仍有毒�
   }
 })
 
-test('经验按模型原子持久化、去重保留最近十二条，过滤座号与越界内容，支持单独清空', async t => {
+test('经验按模型原子持久化、去重保留全部心得不限条数，过滤座号与越界内容，支持单独清空', async t => {
   const dir = await temp(t,async()=>{})
   const options = {memoryFile:join(dir,'经验.json')}
   const store = createModelMemory(options)
@@ -1804,7 +1805,7 @@ test('经验按模型原子持久化、去重保留最近十二条，过滤座�
   store.recordLessons(b,{game:'g15',role:'狼人',result:'好人胜',lessons:['先发言再解释投票']})
   const data = createModelMemory(options).getModelMemory(a)
   assert.equal(data.games,15)
-  assert.deepEqual(data.lessons,[3,4,5,6,7,9,10,11,12,13,14,8].map(i=>'复核理由'+i))
+  assert.deepEqual(data.lessons,[1,2,3,4,5,6,7,9,10,11,12,13,14,8].map(i=>'复核理由'+i))
   assert.equal(data.lastSummary.game,'g15')
   assert.ok(Date.parse(data.lastSummary.date))
   assert.deepEqual(await readdir(dir),['经验.json'])
@@ -2041,11 +2042,12 @@ test('旧记忆与旧发言可补齐整桌复盘，同局替换不计数，迟�
   const updated=createModelMemory({memoryFile}).getModelMemory(a)
   assert.equal(updated.games,4)
   assert.equal(updated.lastSummary.game,'g4')
-  assert.deepEqual(updated.rounds.map(r=>r.game),['g2','g3','g4'])
-  assert.equal(updated.rounds[0].self.reflection,'修订。')
+  assert.deepEqual(updated.rounds.map(r=>r.game),['g1','g2','g3','g4'])
+  assert.equal(updated.rounds[1].self.reflection,'修订。')
   assert.deepEqual(updated.lessons,['旧心得','修订心得','心得3','心得4'])
-  assert.equal(store.getModelMemory(b).rounds[0].tableSummary[0].reflection,'修订。')
+  assert.equal(store.getModelMemory(b).rounds[1].tableSummary[0].reflection,'修订。')
   entries[0].lessons=['旧心得']
+  entries[0].reflection=''
   rememberPostgame(createModelMemory({memoryFile}),{...frame,game:'g1'},entries,date(1))
   assert.deepEqual(store.getModelMemory(a),updated)
 })
@@ -2083,7 +2085,7 @@ test('记忆写入与实际开局均按白名单清洗，兼容仅有心得、�
     const model=end.config.seats[id-1].model
     if (model===a) {
       assert.deepEqual(me.experience.lessons,[])
-      assert.deepEqual(me.experience.recentRounds,[2,3,4].map(i=>({...saved,game:'g'+i,date:'2026-10-0'+i})))
+      assert.deepEqual(me.experience.recentRounds,[1,2,3,4].map(i=>({...saved,game:'g'+i,date:'2026-10-0'+i})))
     } else if (model===b) assert.deepEqual(me.experience,{lessons:['旧心得'],recentRounds:[]})
     else assert.ok(!('experience' in me))
     assert.doesNotMatch(JSON.stringify(pub),/experience|旧心得|本席发言/)
@@ -2367,4 +2369,48 @@ test('系列赛清单校验路径，列表和详情同享本机同源导演鉴�
     assert.equal((await request(app,path,{headers:auth,remoteAddress:'192.168.1.2'})).status,403)
     assert.equal((await request(app,path,{headers:auth,data})).status,404)
   }
+})
+
+test('整局持久会话：全员默认 high、每席独立目录与恒定前缀、续话增量提交、赛后复盘继承并在终局清理目录', async () => {
+  const seen = new Map()
+  const cwds = new Set()
+  const postgameSessions = []
+  const answer = fake()
+  const engine = new GameEngine({
+    config: { n: 5 }, seed, pace: quick(), voice: false, postgame: true, memory: false,
+    invoke: async (id, req) => {
+      assert.equal(req.effort, 'high')
+      if (req.jsonSchema.properties.lessons) {
+        postgameSessions.push({ id, sid: req.session?.sessionId, hasResume: Boolean(req.resumePrompt) })
+        return { data: { speech: '复盘。', reflection: '下局继续改进。', lessons: ['核对票型'], voice_emotion: '中性' } }
+      }
+      assert.equal(req.persistSession, true)
+      assert.ok(req.session?.cwd)
+      cwds.add(req.session.cwd)
+      const prev = seen.get(id)
+      if (!prev) {
+        assert.equal(req.session.sessionId, null)
+        seen.set(id, { sys: req.systemPrompt, schema: JSON.stringify(req.jsonSchema), calls: 1 })
+      } else {
+        assert.equal(req.session.sessionId, 'sess-' + id)
+        assert.equal(req.systemPrompt, prev.sys)
+        assert.equal(req.resumePrompt.systemPrompt, prev.sys)
+        assert.equal(JSON.stringify(req.jsonSchema), prev.schema)
+        assert.match(req.resumePrompt.userPrompt, /局势更新|本席私下重提/)
+        prev.calls++
+      }
+      const res = await answer(id, req)
+      return { ...res, provider: 'mock', model: req.seatRoute, sessionId: 'sess-' + id }
+    }
+  })
+  const end = await engine.run()
+  const root = dirname([...cwds][0])
+  assert.ok([...cwds].every(dir => dirname(dir) === root))
+  assert.equal(end.phase, 'end')
+  assert.equal(cwds.size, 5)
+  for (const [, info] of seen) assert.ok(info.calls >= 2)
+  assert.equal(postgameSessions.length, 5)
+  assert.ok(postgameSessions.every(p => p.sid === 'sess-' + p.id && p.hasResume))
+  for (const dir of cwds) await assert.rejects(access(dir))
+  await assert.rejects(access(root), { code: 'ENOENT' })
 })

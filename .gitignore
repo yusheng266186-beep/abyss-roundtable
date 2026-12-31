@@ -5,6 +5,7 @@ __pycache__/
 /replays/series/*
 !/replays/series/gpt9-evolution-10games.json
 !/replays/series/gpt9-hy41-evolution-10games.json
+!/replays/series/12models-grand-brawl-10games.json
 .DS_Store
 memory/
 .env.cloud.local

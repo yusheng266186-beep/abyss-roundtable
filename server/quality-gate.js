@@ -1,4 +1,4 @@
-import { stripVoiceTags, submit } from '../web/js/protocol.js'
+import { visibleSpeech, submit } from '../web/js/protocol.js'
 import { parsePayload } from './json.js'
 import { compilePrompts, emotions } from './prompts.js'
 
@@ -10,7 +10,7 @@ function explain(turn, choice) {
   if (options[0].target && !options.some(c => c.target === choice.target)) {
     return '所选座号不在本次动作的合法目标中。' + (turn.reason || '')
   }
-  if (choice.action === '发言' && (typeof choice.text !== 'string' || !stripVoiceTags(choice.text).trim())) return '发言正文不能为空。'
+  if (choice.action === '发言' && !visibleSpeech(choice.text)) return '发言正文不能为空。'
   return '选择包含多余字段或多个目标，请只交动作和该动作必需的字段。'
 }
 
@@ -31,20 +31,26 @@ function review(kind, role, choice) {
 }
 
 // 只接已核验身份和回合的本人答复。修辞建议与非法退回分开，合法的“过”立即锁定。
-export function qualityGate(turn, raw, { role, attempts = turn.attempts || 0, rewritten = false } = {}) {
+export function qualityGate(turn, raw, { role, attempts = turn.attempts || 0, rewritten = false, schema } = {}) {
   if (!turn.choices.length) throw new Error('无资格者没有提交回合')
   if (raw === undefined) return { pending: true }
   let data
   try { data = parsePayload(raw) } catch { /* 明确提交了无法解析的答卷 */ }
   const fields = ['choice','monologue','tags','voice_emotion']
-  const choice = data && Object.keys(data).every(key => fields.includes(key)) ? data.choice : null
+  // 正式路由严格核对请求声明的必填项。旧接口可以省略元数据，已给出的字段仍须合法。
+  const metadata = data && typeof data === 'object' && !Array.isArray(data) &&
+    (!schema || schema.required.every(key => Object.hasOwn(data, key))) &&
+    (!('monologue' in data) || typeof data.monologue === 'string') &&
+    (!('voice_emotion' in data) || emotions.includes(data.voice_emotion)) &&
+    (!('tags' in data) || Array.isArray(data.tags) && data.tags.length >= 1 && data.tags.length <= 2 &&
+      data.tags.every(tag => typeof tag === 'string' && tag.replace(/\p{Cf}/gu,'').trim() && [...tag].length <= 10))
+  const choice = metadata && Object.keys(data).every(key => fields.includes(key)) ? data.choice : null
   const result = submit(turn, choice, attempts)
   if (result.fallback) return result
-  if (result.error) return { ...result, error: explain(turn, choice) }
+  if (result.error) return { ...result, error: data?.choice && !metadata ? '请检查心声、情绪和一至两个短标签的格式。' : explain(turn, choice) }
   result.choice = { ...choice }
   result.monologue = typeof data.monologue === 'string' ? data.monologue.trim() : ''
-  result.tags = Array.isArray(data.tags) ? data.tags.filter(t => typeof t === 'string' && t.trim())
-    .slice(0, 2).map(t => t.trim().slice(0, 10)) : []
+  result.tags = data.tags?.map(t => t.trim()) || []
   result.voice_emotion = emotions.includes(data.voice_emotion) ? data.voice_emotion : '中性'
   if (!rewritten && attempts < 2) {
     const rewrite = review(turn.kind, role, choice)
@@ -54,21 +60,24 @@ export function qualityGate(turn, raw, { role, attempts = turn.attempts || 0, re
 }
 
 // invoke 与路由器的 invoke(seatId, request) 同形。进程故障向上抛出，绝不折算为非法选择。
-export async function decide(context, invoke, { polish = invoke, lock } = {}) {
+export async function decide(context, invoke, { polish = invoke, lock, buildPrompt = compilePrompts } = {}) {
   const { turn, private: { role } } = context
   let result = { attempts: turn.attempts || 0 }
   do {
-    const response = await invoke(turn.seat, compilePrompts(context, result))
+    const prompt = buildPrompt(context, result)
+    const response = await invoke(turn.seat, prompt)
     if (response?.data === undefined) throw new Error('模型尚未交卷')
-    result = qualityGate(turn, response.data, { role, attempts: result.attempts })
+    result = qualityGate(turn, response.data, { role, attempts: result.attempts,
+      schema: response.actualProvider && prompt.jsonSchema })
   } while (result.error)
   const { rewrite, ...original } = result
   lock?.(original)
   if (rewrite) {
     try {
-      const prompt = compilePrompts(context, { rewrite, draft: original.choice.text })
+      const prompt = buildPrompt(context, { rewrite, draft: original.choice.text })
       const response = await polish(turn.seat, { ...prompt, polish: true })
-      const edited = qualityGate(turn, response?.data, { role, rewritten: true })
+      const edited = qualityGate(turn, response?.data, { role, rewritten: true,
+        schema: response?.actualProvider && prompt.jsonSchema })
       if (edited.choice?.action === '发言') original.choice.text = edited.choice.text
     } catch { /* 初稿已经锁定，润色失败不影响本回合 */ }
   }

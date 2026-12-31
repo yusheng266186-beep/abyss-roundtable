@@ -1,4 +1,4 @@
-import { normalizeConfig, project, JUDGE_VOICE, VOICES_BY_GENDER } from '../../web/js/protocol.js'
+import { EFFORTS, normalizeConfig, project, JUDGE_VOICE, VOICES_BY_GENDER } from '../../web/js/protocol.js'
 
 export const validId = id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id)
 export const origins = extra => ['http://127.0.0.1:*', 'http://localhost:*', ...extra]
@@ -36,7 +36,7 @@ function board(config) {
 }
 
 export function publicMeta(meta) {
-  const row = pick(meta, ['game','status','result','createdAt','updatedAt','endedAt','audioCount','postgameCount','human','hasHuman','memory'])
+  const row = pick(meta, ['game','status','result','createdAt','updatedAt','endedAt','audioCount','postgameCount','human','hasHuman','memory','effectiveEffort','persistentSession'])
   if (meta.status !== 'ended') delete row.result
   row.frames = pick(meta.frames, ['public'])
   row.config = board(meta.config)
@@ -57,7 +57,7 @@ export function publicFrame(frame) {
     delete fields.cues
   }
   if (fields.postgame) fields.postgame = fields.postgame.map(item => {
-    const entry = pick(item, ['id','model','role','speech','reflection','lessons'])
+    const entry = pick(item, ['id','model','role','speech','reflection','lessons','execution'])
     if (item.audio === '/voice/' + frame.game + '/p-' + item.id + '.wav' && audioKey(frame.game, item.audio)) {
       Object.assign(entry, pick(item, ['audio','cues']))
     }
@@ -77,8 +77,9 @@ export function commandData(data) {
   if (expectedGame != null && !validId(expectedGame)) throw RangeError('局号无效')
   if (speed !== undefined && ![0.5, 1, 2].includes(speed)) throw RangeError('倍速无效')
   if (type === 'start') {
-    const flags = ['voice','memory','blindStart','postgame']
-    requireFields(data, [...common,'config','human','pace','speed', ...flags])
+    const flags = ['voice','memory','blindStart','postgame','persistentSession']
+    requireFields(data, [...common,'config','human','pace','speed','effort', ...flags])
+    if (data.effort !== undefined && !EFFORTS.includes(data.effort)) throw RangeError('思考档位无效')
     if (flags.some(key => data[key] !== undefined && typeof data[key] !== 'boolean') ||
         data.pace !== undefined && !['auto','manual'].includes(data.pace)) throw RangeError('开局选项无效')
     if (config !== undefined) {

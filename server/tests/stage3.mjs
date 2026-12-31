@@ -25,6 +25,7 @@ import { displayMs } from '../director-pace.js'
 import { entryMode, liveAddress, shareAddress, locks, clearAdmin, settings } from '../../web/js/controls.js'
 import { hall, setupPanel, healthLamps, sessionPanel, replayCards, profile, report, logPanel, livePanel, memoryPanel,
   seriesCards, seriesPanel } from '../../web/js/panels.js'
+import { modelFull } from '../../web/js/charts.js'
 
 const origin = 'http://127.0.0.1:3900'
 const config = preset(5)
@@ -488,14 +489,14 @@ test('终局荣誉条、命运牌和角色档案共用原评分，旧录像现�
       const award = 'data-award="'+title.toLowerCase()+'"'
       assert.ok(card.includes(award) && detail.includes(award) && detail.includes(title))
       const button = bar.match(new RegExp('<button [^>]*data-profile="'+id+'".*?</button>', 's'))[0]
-      for (const text of [model,role,title,score+' · '+grade,...tags,comment]) assert.ok(button.includes(text))
+      for (const text of [modelFull(model),role,title,score+' · '+grade,...tags,comment]) assert.ok(button.includes(text))
     }
     seats[mvp].comment = '原评分<保留>。'
     for (const content of [report(saved),profile(saved,mvp),finaleRoster(saved)]) {
       assert.match(content,/原评分&lt;保留&gt;。/)
       assert.doesNotMatch(content,/<保留>/)
     }
-    for (const version of [undefined, 1, '3', 4]) {
+    for (const version of [undefined, 1, '3', 5]) {
       const stale = { ...saved, finale:{ ...saved.finale, ratings:{ ...ratings, version, mvp:svp } } }
       assert.equal(report(stale), html)
       assert.equal(profile(stale,mvp), profile(old,mvp))
@@ -625,7 +626,7 @@ test('回放双排时间条按过滤后的首幕跳轮，跳过等待并直达�
   const speech=list.findIndex(({index})=>replay.frames[index].phase==='speak')
   const {speaker,day}=replay.frames[list[speech].index]
   assert.equal(previewStep(track,list,speech+1,true,replay),
-    '第 '+(speech+1)+' 幕 · 第 '+day+' 天 · '+speaker+'号 '+replay.frame.config.seats[speaker-1].model+' 发言')
+    '第 '+(speech+1)+' 幕 · 第 '+day+' 天 · '+speaker+'号 '+modelFull(replay.frame.config.seats[speaker-1].model)+' 发言')
   const plot=list.findIndex(step=>step.mark==='密谋')
   assert.ok(plot>0)
   assert.match(previewStep(track,list,plot+1,true,replay),/夜 · .*密谋/)

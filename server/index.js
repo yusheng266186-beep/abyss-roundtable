@@ -6,6 +6,7 @@ import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as cli from './cli/router.js'
 import * as speech from './tts-client.js'
+import { cleanupOrphans } from './cli/common.js'
 import { GameEngine } from './game-engine.js'
 import { DirectorPace } from './director-pace.js'
 import { token } from './session-hub.js'
@@ -149,7 +150,7 @@ export function createApp(options = {}) {
       return { cli: providers, tts: { model: 'Ming-3.0', ...voice } }
     } finally { probes.delete(checking) }
   }
-  const ready = store.recover()
+  const ready = Promise.all([store.recover(), cleanupOrphans().catch(() => console.warn('未能清理遗留会话目录'))])
   let active, closed = false, queue = ready.catch(() => {})
   function serial(work) {
     const result = queue.then(work)
@@ -188,7 +189,7 @@ export function createApp(options = {}) {
     await ready
     if (closed) error(409, '服务正在关闭')
     if ('seed' in data || 'preview' in data) error(400, '正式对局不接受演练选项')
-    for (const key of ['voice', 'blindStart', 'memory', 'postgame']) {
+    for (const key of ['voice', 'blindStart', 'memory', 'postgame', 'persistentSession']) {
       if (data[key] !== undefined && typeof data[key] !== 'boolean') error(400, '开局选项须为布尔值')
     }
     if (data.config !== undefined && (!data.config || typeof data.config !== 'object' || Array.isArray(data.config))) {
@@ -199,13 +200,14 @@ export function createApp(options = {}) {
     const createEngine = options.createEngine || (options => new GameEngine(options))
     const engine = createEngine({ config: data.config, human: data.human, directorExpected: !data.blindStart,
       voice: data.voice, pace, ttsClient: tts, invoke: options.invoke,
-      memory: data.memory, postgame: data.postgame, modelMemory,
+      memory: data.memory, postgame: data.postgame, modelMemory, effort: data.effort, persistentSession: data.persistentSession,
       archiveDecisions: decisions => recorder.archiveDecisions(decisions),
       audioPath: store.resolveAudioPath, onFrame: (view, frame) => {
         recorder.record(view, frame)
         for (const listener of listeners) listener.frame(view, frame)
       } })
-    recorder = await store.start({ game: engine.game, config: engine.config, human: engine.hub.human, memory: engine.useMemory })
+    recorder = await store.start({ game: engine.game, config: engine.config, human: engine.hub.human, memory: engine.useMemory,
+      effectiveEffort: engine.effort, persistentSession: engine.persistentSession })
     try { await stop() } catch (error) {
       await recorder.finish('failed')
       throw error

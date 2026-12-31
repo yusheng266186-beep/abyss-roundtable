@@ -1,6 +1,6 @@
 # 《盐湖之下》前后端接口契约 V2
 
-[protocol.js](../web/js/protocol.js) 的生产公共核包括板子与纯规则函数、`choices`、`submit`、`project`、`connect` 和票型文案。[main.js](../web/js/main.js) 消费真实快照，负责演出、私屏和提交。测试状态机 `match()` 只存在于 [仓库测试夹具](../tests/fixtures/match.js)，不进入生产依赖树。判定顺序以 [游戏规则](game-design-v2.md) 为准。后端裁判统一接入四路命令行模型与常驻语音服务，本机浏览器与裁判交换快照和选择，教室白板按第 8 节接入中继或离线录像。模型适配器、语音服务内部调用方式由后端管理。
+[protocol.js](../web/js/protocol.js) 的生产公共核包括板子与纯规则函数、`choices`、`submit`、`project`、`connect` 和票型文案。[main.js](../web/js/main.js) 消费真实快照，负责演出、私屏和提交。测试状态机 `match()` 只存在于 [仓库测试夹具](../tests/fixtures/match.js)，不进入生产依赖树。判定顺序以 [游戏规则](game-design-v2.md) 为准。后端裁判统一接入五路命令行模型与常驻语音服务，本机浏览器与裁判交换快照和选择，教室白板按第 8 节接入中继或离线录像。模型适配器、语音服务内部调用方式由后端管理。
 
 ## 1. 连接与生命周期
 
@@ -37,6 +37,7 @@ data: {"speed":1,"paused":false}
     "game":{"type":"string","minLength":1},"seq":{"type":"integer","minimum":1,"maximum":9007199254740991},
     "config":{"$ref":"#/$defs/config"},"day":{"$ref":"#/$defs/day"},
     "phase":{"enum":["ready","night","dawn","last","shot","run","campaign","stay","waiting","reveal","badge","speak","focus","pk","exile","transfer","turn","end"]},
+    "createdAt":{"type":"string"},
     "fx":{"enum":["night","speech","duel","run","stay","waiting","reveal","dawn","exile","shot","badge","transfer","tear","finale"]},
     "alive":{"$ref":"#/$defs/ids"},"badge":{"$ref":"#/$defs/id0"},"human":{"$ref":"#/$defs/id0"},
     "order":{"$ref":"#/$defs/ids"},"direction":{"enum":[1,-1]},"quiet":{"enum":[0,1,2]},
@@ -60,12 +61,15 @@ data: {"speed":1,"paused":false}
       "type":"object","additionalProperties":false,"required":["id","model","role","speech","lessons"],
       "dependentRequired":{"audio":["cues"],"cues":["audio"]},
       "properties":{"id":{"$ref":"#/$defs/id"},"model":{"type":"string","minLength":1},"role":{"$ref":"#/$defs/role"},
+        "execution":{"$ref":"#/$defs/execution"},
         "speech":{"type":"string","minLength":1},"reflection":{"type":"string","minLength":1},
         "lessons":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":60}},
         "audio":{"type":"string","pattern":"^/voice/[A-Za-z0-9_-]{1,100}/p-(?:[1-9]|1[0-2])\\.wav$"},"cues":{"$ref":"#/properties/cues"}}}},
     "finale":{"type":"object","additionalProperties":false,"required":["order","goal"],
       "properties":{"order":{"$ref":"#/$defs/ids"},"goal":{"enum":["屠边","屠城"]},
         "nights":{"type":"array","items":{"$ref":"#/$defs/night"}},
+        "executions":{"type":"object","propertyNames":{"pattern":"^([1-9]|1[0-2])$"},
+          "additionalProperties":{"type":"array","items":{"$ref":"#/$defs/execution"}}},
         "ratings":{"$ref":"#/$defs/ratings"}}},
     "observer":{"$ref":"#/$defs/observer"},"seat":{"$ref":"#/$defs/seat"}
   },
@@ -95,9 +99,17 @@ data: {"speed":1,"paused":false}
     "ids":{"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/id"}},
     "pair":{"type":"array","minItems":2,"maxItems":2,"uniqueItems":true,"items":{"$ref":"#/$defs/id"}},
     "strings":{"type":"array","items":{"type":"string"}},
+    "execution":{
+      "type":"object","additionalProperties":false,
+      "required":["actualProvider","actualModel","fallbackUsed","crossModelSubstituted","effectiveEffort"],
+      "properties":{"actualProvider":{"enum":["codex","agy","doubao","codebuddy","codebuddy-intl"]},
+        "actualModel":{"type":"string","minLength":1},"fallbackUsed":{"type":"boolean"},
+        "crossModelSubstituted":{"type":"boolean"},"effectiveEffort":{"enum":["low","medium","high","xhigh","max"]},
+        "day":{"$ref":"#/$defs/day"},"kind":{"type":"string"},"polish":{"type":"boolean"}}
+    },
     "ratings":{
       "type":"object","additionalProperties":false,"required":["version","mvp","svp","ranking","seats"],
-      "properties":{"version":{"enum":[2,3]},"mvp":{"$ref":"#/$defs/id"},"svp":{"$ref":"#/$defs/id0"},
+      "properties":{"version":{"enum":[2,3,4]},"mvp":{"$ref":"#/$defs/id"},"svp":{"$ref":"#/$defs/id0"},
         "ranking":{"$ref":"#/$defs/ids","minItems":5,"maxItems":12},
         "seats":{"type":"object","propertyNames":{"pattern":"^([1-9]|1[0-2])$"},
           "additionalProperties":{"$ref":"#/$defs/rating"}}}
@@ -250,28 +262,28 @@ data: {"speed":1,"paused":false}
 | `title`、`line`、`speaker`、`pair` | 本幕标题和完整原文，发言者座号，对质双方按发言顺序组成的数组。遗言席可已离场。 |
 | `audio`、`cues`、`still`、`links` | 公开公告和发言可选的录音地址与分句，发言还可附静帧预显句及光弦，见第 5 节。 |
 | `kind`、`voters` | 投票种类为竞选 `elect`、初票 `vote`、复票 `revote`。暗投仅列有资格的座号，顺序不表示提交顺序。 |
-| `thinking` | 可选公开推演状态，例如 `{"seats":[1,3],"label":"深度推演中"}`。等待四路命令行模型时，随完整快照发送公开轮到的一席或整组，结束后省略。前端补「（不限时）」，只渲染微环与文字。 |
+| `thinking` | 可选公开推演状态，例如 `{"seats":[1,3],"label":"深度推演中"}`。等待五路命令行模型时，随完整快照发送公开轮到的一席或整组，结束后省略。前端补「（不限时）」，只渲染微环与文字。 |
 | `ballots` | 本轮已揭的票。竞选结清后清空，初票保留至复票结束，次夜清空。暗投本轮票尚未揭晓时不加入。 |
 | `history` | 从首夜起累积的公开记录，按公告顺序排列。`day/title/line` 必填，发言可附 `speaker`，亮票附 `ballot`，出局附 `gone`，枪决另附 `shot`。公告的 `speaker/ballot` 可空。 |
 | `gone`、`shot` | 本批直接出局座号按升序排列，平安时为空数组。实际开枪另发一幕，`shot=[射手,目标]` 且 `gone=[目标]`。不公开放弃或禁枪。 |
 | `source`、`target` | 交徽时为失主和新持徽席，撕毁时目标 0。加冕仅发目标，无人当选为 0。 |
 | `result`、`roles` | 仅终局。结果取好人胜、狼人胜、和局之一，身份表包含全部座号，JSON 对象键为十进制座号字符串。 |
 | `recap`、`finale` | 仅终局。前者为按发生次序排列的中文字符串数组，记录逐夜行动、实际死因、复票、放逐、枪决和空轮判和等，禁止夹带私记。后者含翻牌顺序 `order` 和开局目标 `goal`。顺序必须恰好覆盖全部座号。 |
-| `finale.ratings` | 新局首个终局帧即附全员评分，`finale.ratings.version = 3`（历史旧局 `v2` 归档评分原样保留），与赛后心得开关无关。含荣誉席号 `mvp`、`svp`、全席名次 `ranking` 和以座号为键的 `seats`。非终局不发送。 |
+| `finale.ratings` | 新局首个终局帧即附全员评分，`finale.ratings.version = 4`（历史旧局 `v2 / v3` 归档评分原样保留），与赛后心得开关无关。含荣誉席号 `mvp`、`svp`、全席名次 `ranking` 和以座号为键的 `seats`。非终局不发送。 |
 | `postgame` | 可选，仅终局。按座号列出成功复盘的模型身份、公开发言 `speech`、可选深度反思 `reflection`、1 至 3 条公开心得与可选原声和分句。每条心得不超过 60 字。 |
 
 **评分和荣誉。** [共享评分模块](../web/js/scoring.js) 按本局实际席位记录 `id/model/role/camp/won`，包括真人与已离场同伴。每席另有整数分数 `score`、评级 `grade`、荣誉 `title`、一至两个事实标签 `tags` 和一句短评 `comment`。分数限于 50～99，90、82、74、65 分起依次为 S、A+、A、B，低于 65 为 C。全席按分数降序排列，同分依次优先胜方、存活者、小座号。胜方和败方各自排名最高的席位分别获 MVP 和 SVP。和局全员 `won=false`，全场第一为 MVP。和局或无败方时 `svp=0`，无荣誉席的 `title` 为空字符串。
 
-复盘馆、档案和系列赛仅复用 `version === 2` 的终局评分。版本缺失、类型或数值不符时，统一用 `rateMatch(view)` 重算全席评分和荣誉。缺少 `finale.nights` 时和逐夜图表共用 `recap` 解析。整个过程只使用终局客观记录，不调用模型，不读取私记，不改写录像。
+公开轨、导演轨、角色档案、系列赛、补跑和经验写入统一调用 `resolveReplayRatings(frame, meta)`。已封存的 v2、v3、v4 评分原样采用。无有效版本时，按录像 `createdAt`（UTC）恢复，2026-12-28 13:00 以前为 v2，此后至 2026-12-30 14:40 以前为 v3，再往后或日期缺失时使用 v4。缺少 `finale.nights` 时和逐夜图表共用 `recap` 解析。整个过程只使用终局客观记录，不调用模型，不读取私记，不改写录像。
 
-| 单局 v2 项目 | 计分依据 |
+| 单局 v4 项目 | 计分依据 |
 | --- | --- |
 | 起分与发言 | 基础 62，胜 +7、和 +3，存活 +2。至少有一次有效公开发言时加 `min(5, 2 + 非过发言次数)`，平民另加 1。全「过」扣 6，无发言机会不扣。 |
-| 女巫、守卫 | 解药首夜 +6，次夜起 +10。守卫挡刀 +12。两者均须刀口为好人、当夜生还且无同守同救。按毒死记录，毒狼 +12、误毒好人 −10。 |
+| 女巫、守卫 | 实际保护好人活过当夜时，解药首夜救民 +2、救神 +6，次夜起 +12。守卫挡刀首夜 +16，次夜起 +12。同守同救首夜救民 +2、救神 +5、守卫 +12，次夜起两者各 +9。误救自刀存活狼 −4。按毒死记录，毒狼 +12、误毒好人 −10。 |
 | 预言家、猎人 | 查出已出局狼人 +10、仍在场狼人 +7、好人 +3，同一目标只计一次。猎人带狼 +13、误射 −10。 |
-| 警徽 | 以裁判公告为准。当选警长的预言家 +3、狼人 +6。交徽给同阵营时预言家 +5、其他身份 +4，交给敌方 −2。 |
-| 好人投票 | 放逐初票与复票投狼 +5、误投神 −3、误投民 −2，复票改投狼 +3，投狼的关键半票 +4。平民无误投、无弃票时，一次命中另加 2，两次及以上另加 5。竞选票不计。 |
-| 狼人个人表现 | 夜刀不分摊。参加焦点对质且当轮未被放逐每次 +3，上限 6。有放逐初票且该日结束仍在场每轮 +2，上限 6。放逐投好人每票 +3，投中当轮被放逐的神职再加 6、平民再加 4。参与非全弃的放逐投票且未被投每次 +2，上限 4。 |
+| 警徽 | 以裁判公告为准。当选警长的好人 +3、狼人 +6。交徽给同阵营时预言家 +5、其他身份 +4，交给敌方 −2。 |
+| 好人投票 | 每天按本人复票计一次，没有复票权则沿用初票。投狼 +5、误投神 −3、误投民 −2，复票改投狼 +3，投狼的关键半票 +4。好人连续弃票至少两次且全局没有投中狼扣 3 分。平民无误投、最多弃票一次时，一次命中另加 2，两次及以上另加 5。竞选票不计。 |
+| 狼人个人表现 | 自刀骗解药且活过当夜 +8。夜刀实际击杀神职，在场狼每人 +3，最多 +6。参加焦点对质且当轮未被放逐每次 +3，上限 6。有放逐初票且该日结束仍在场每轮 +2，上限 4。放逐投好人每票 +3，投中当轮被放逐的神职再加 6、平民再加 4。参与非全弃的放逐投票且未被投每次 +2，上限 3。 |
 | 高分折算 | 累计分 `points` 超过 88 时折为 `88 + Math.round((points - 88) / 2.5)`，再将最终得分限制到 50～99。 |
 
 **赛后更新。** 原终局先行发布。播放器继续订阅，收到同局更高序号的终局时仅更新复盘区，保留翻牌和当前阅读位置。此时普通观众和导演均可听取 `/voice/<局号>/p-<座号>.wav`。先完成录音并加入公开白名单再推送。真人席不参加，个别失败的模型可缺席。补跑只更新已有终局，不重算旧局胜负。
@@ -280,7 +292,7 @@ data: {"speed":1,"paused":false}
 
 `validate(config)` 要求 5 至 12 席，狼数为总数除以 3 向下取整。神数等于狼数或多一，至多 4，五席限一神。民数补足全桌，介于狼数和狼数加二之间。神和民开局都至少三席为屠边，其余屠城。目标全局固定。结算先清同批死亡、遗言和猎人枪，再依次查全灭、清狼、屠边或屠城、狼数严格多于好人且无活猎人和持毒活女巫、连续两整轮无减员。人数相等不会提前判胜。判定使用整批结清后的存活名单和毒药余量，因人数优势判胜时将原因记入 `recap`。
 
-**夜间守护。** 每夜重置当夜守护目标，仅存活守卫本夜定案才能写入。上夜目标只用于禁连守，空守同时清除连守限制。守卫已出局时，后续夜不再有守护。奶穿、黎明判死和终局 `finale.nights[].guard` 都只认当夜目标，未守时省略该键。逐夜记录仅在终局可附，按夜次列出实际刀、守、验、救、毒和直接死者。
+**夜间守护。** 每夜重置当夜守护目标，仅存活守卫本夜定案才能写入。上夜目标只用于禁连守，空守同时清除连守限制。守卫已出局时，后续夜不再有守护。同守同救且未中毒的刀口存活（无奶穿）。解药耗尽后女巫看不到刀口或空刀。黎明判死和终局 `finale.nights[].guard` 都只认当夜目标，未守时省略该键。逐夜记录仅在终局可附，按夜次列出实际刀、守、验、救、毒和直接死者。
 
 **空轮。** 入夜锁定人数。晨间有直接死亡或枪决则清零，晨间判胜一律传入 0，不能按空轮判和。日终结清放逐、遗言与猎人一枪后，再比对入夜人数。整轮无人死亡才将 `quiet` 加一，否则清零。日终判胜按阵营优先级检查后才可因连续两整轮无减员判和。
 
@@ -332,7 +344,7 @@ data: {"speed":1,"paused":false}
 | `potions` | `heal` 和 `poison` 分别表示尚有解药和毒药。未配置女巫时不显示。 |
 | `thoughts` | 导演可见的自愿心声记录，含 `id/day/kind/quote`。与玩家可执行行动分离。 |
 | `title/line/speaker`、`quote/detail` | 当幕导演标题、台词、发言席、下方心声与补充信息。只在获准时覆盖公开层。 |
-| `fx` | `plot` 密谋，`knife` 刀票结清，`guard` 守护，`inspect` 查验，`save` 救，`poison` 毒，`clash` 同守同救，`pass` 神职未行动。空刀用 `knife` 并省略目标。 |
+| `fx` | `plot` 密谋，`knife` 刀票结清，`guard` 守护，`inspect` 查验，`save` 救，`poison` 毒，`clash` 仅用于旧录像明确记录的奶穿，`pass` 神职未行动。空刀用 `knife` 并省略目标。 |
 | `pack/pair` | 狼队幕的活狼队序和密谋参与席。可为一人或多人。密谋的 `speaker` 为当前主述席。 |
 | `audio`、`cues` | 仅导演夜行幕可附，格式同顶层，录音须伴随真实分句起点。多狼按本轮密谋顺序逐席朗读。 |
 | `tags` | 可选的 `observer.tags?: string[]`，仅导演可见。本幕心声可附一至两个短语，如 `["盘票型","藏银水"]`。省略或为空时前端从已授权的心声中提取，旧快照无需补字段。 |
@@ -341,7 +353,7 @@ data: {"speed":1,"paused":false}
 | `nights[].knifeVotes` | 最终刀票全部定案后填写。按入夜队序每名活狼一项 `{id,target}`，弃票的 `target=0`。 |
 | `nights[].knifeFirstVotes` | 仅发生分歧加时时记录已结清的初票，结构同上。加时密谋幕可见初票，此时不含重投结果。 |
 | `nights[].knifeDecider` | 仅重投仍平票时填写裁决狼座号。三个刀票扩展字段均可省略，旧录像只在授权范围内从已播落刀幕 `detail` 补读明细。公开终局 `finale.nights` 不含这些字段。 |
-| `source/target`、`inspectResult`、`clash` | 行动来源、目标，真实查验为金水或查杀，同守同救时 `clash=true`。最终刀票仍平局时来源为裁决者。 |
+| `source/target`、`inspectResult`、`clash` | 行动来源、目标，真实查验为金水或查杀，新局守救重合仍发 `save`，不得根据相同目标推断奶穿。旧局可保留 `clash=true`，正式死亡记录优先。最终刀票仍平局时来源为裁决者。 |
 
 `project(frame, god, privateSeat)` 从公开白名单重建画面。只有导演透视且无 `seat/human` 才展开导演字段。暗投即使透视也仅保留身份表、心声历史和药瓶，不展开当幕动作。以下是投影后生成的字段，发送端不要放到顶层。
 
@@ -359,7 +371,7 @@ data: {"speed":1,"paused":false}
 
 ### 模型阵容与路由
 
-`MODELS` 前 12 项保持预设顺序，5～12 席的默认阵容不变。新增九款可在 `config.seats[].model` 中按完整名称指定，也可以在自由组局选 9 席后点「GPT 专场」一次选齐。再次点按恢复默认阵容。模型抽签后按显示名匹配 [路由表](../config/roster.json) 的 `seats`，再查 `extraModels`。专场主备均使用表中同一 Codex 模型，思考档位依次取请求指定值、模型档位、全局默认值。
+`MODELS` 前 12 项保持预设顺序，5～12 席的默认阵容不变。九款 GPT 与 Gemini Hydrogen 共十款扩展型号可在 `config.seats[].model` 中按完整名称指定，也可以在自由组局选 9 席后点「GPT 专场」一次选齐。再次点按恢复默认阵容。模型抽签后按显示名匹配 [路由表](../config/roster.json) 的 `seats`，再查 `extraModels`。专场主备均使用表中同一 Codex 模型，下表为路由历史默认档位，正式开局以实际请求档位为准。组局厅可逐席选择全部 22 个模型键。
 
 | 显示名 | 缩略名 | Codex 模型 | 思考档位 |
 | --- | --- | --- | --- |
@@ -372,6 +384,15 @@ data: {"speed":1,"paused":false}
 | GPT-6 Sol | 6Sol | `gpt-6-sol` | `xhigh` |
 | GPT-6 Luna | 6Luna | `gpt-6-luna` | `max` |
 | GPT-5.6 Luna | 5.6Luna | `gpt-5.6-luna` | `max` |
+| Gemini Hydrogen | Hydrogen | `agy:gemini-4-hydrogen-high`（备 `gemini-helium-high`） | `high` |
+
+`混元 Hy4.1` 与 `深度 DeepSeek` 主通道优先走海外免费隔离会话 `codebuddy-intl`（独立 `HOME`，不透传国内 API Key/internal 环境变量），其余国产席位保持国内 `codebuddy` 主通道与 `doubao` 热备。`doubao`、`codebuddy-intl`、`codebuddy` 微信态与 `agy` 均内置单厂商串行排队与可配置防风控冷却间隔；主通道遇 `LIMIT`、`AUTH`、`UNSUPPORTED` 或 `ARGS` 时跳过二次重试直接切换热备。
+
+### 持久会话与统一思考档位
+
+新开对局默认全员采用 `effort: 'high'` 思考强度（保留历史合集实录中的原档位标注，亦支持显式覆写），并默认启用「一局一席一独立长会话」模式（`persistentSession: true`）：每个 AI 席位拥有独立工作目录与会话 ID，整局保持字节级恒定的 `systemPrompt` 与统一 `SESSION_SCHEMA`，首轮传入完整战况、后续回合仅追加新增公开记录与私有情报增量以命中五路 CLI（`codex` / `agy` / `codebuddy` / `codebuddy-intl` / `doubao`）的上下文缓存并自然延续记忆；Codex 优先粘滞原 Plus 槽位，发生换槽、主备切换或续话异常时自动回退为全量战况重建新会话，对局结束或终止后自动清理本局临时会话目录。
+
+开局顶层 `effort` 可取 `low/medium/high/xhigh/max`，`persistentSession` 须为布尔值。录像元数据记录 `effectiveEffort` 和 `persistentSession`，复盘及无状态重试沿用有效档位。续话提供各席生死、空轮数、候选席、已揭票箱增量和本席最终定案回执。首轮与重建同样提供回合指引。润色只改发言正文，定案、公开历史、个人档案及复盘输入同步更新。公开复盘严禁复述私记原句。正式路由答卷必须提供 `choice`、`monologue`、`tags` 和 `voice_emotion`。仅未携带路由信息的旧接口允许省略元数据，已提供的字段仍须合法。空白、纯语音标签或仅有不可见控制符的发言无效。
 
 通宵轮换默认关闭。仅当裁判进程设置 `WEREWOLF_CODEX_DRAIN_ALL=1` 时，先以 1% 的五小时余量门槛选槽，必要时检查白名单中仍有五小时和周余量的隔离槽位。撞限额后在同一把锁内标记冷却并换槽，本轮不复用已尝试的槽位。全池不可用时返回 `LIMIT`，主备同路时直接交由裁判挂起原回合。
 
@@ -414,7 +435,7 @@ data: {"speed":1,"paused":false}
 
 无徽也由模型播报，降级时无对应静态片段。盲猜每夜只播公开入口，任何私密动作、后续折叠帧和私屏定案均不得触发入夜播报。人声关闭、拖动时间轴或已有玩家录音时禁播法官。两者共用一个媒体元素及倍速，点按重播本幕可从头重听。录像自动演播等到媒体自然结束并满足本幕阅读保护时长才推进。线上仍由下一份快照推进，播报不会阻塞裁判。
 
-四路 CLI 接入时，常规公开发言第 1 天建议 40～90 字，第 2 天起建议 80～160 字，篇幅不参与合法性判断。每次发言的 `line` 和对应 `history[].line` 保存同一份完整原文。导演流的 `observer.quote` 保留本席自愿提供的完整心声，每轮狼队密谋的 `observer.dialogue[].text` 分别保留每席完整意见。三者均不截断，不为分页拆分裁判回合。密谋整轮结清后才发送，盲猜、共屏和私屏都不得附带导演字段。
+五路 CLI 接入时，常规公开发言第 1 天建议 40～90 字，第 2 天起建议 80～160 字，篇幅不参与合法性判断。每次发言的 `line` 和对应 `history[].line` 保存同一份完整原文。导演流的 `observer.quote` 保留本席自愿提供的完整心声，每轮狼队密谋的 `observer.dialogue[].text` 分别保留每席完整意见。三者均不截断，不为分页拆分裁判回合。密谋整轮结清后才发送，盲猜、共屏和私屏都不得附带导演字段。
 
 - 左上角「发言」等阶段主标题、公告标题、抽屉与复盘馆标题、真人定案标题、终局宣言、待机片名和操作按钮统一用常规字重宋体（`--song`，400）。阶段主标题字号为 `.78rem`，字距为 `.07em`。
 - 单句公告正文、发言全文、三行提词句、战局卷宗和赛后复盘的发言正文使用无衬线体（`--sans`，400）。可点按跳读的提词句也按正文排版。章节信息、模型名、席号和统计读数保留无衬线体（`--sans` 或 `--display`），席号、票数和统计读数使用等宽数字（`tabular-nums`）。
@@ -510,21 +531,21 @@ data: {"speed":1,"paused":false}
 | GET `/api/session` | 返回 `{admin:true,status}`。 |
 | GET `/api/state` | 返回对局状态。空闲时 `status=idle`，`links={}`。有对局时包括 `game/status/day/phase/alive/human/blindStart/directorPeeked/canTakeover/links/pace`，可选 `fault` 和 `recordingError`。 |
 | GET `/api/health` | 返回 `cli`、`tts`、`active`。常规检查可执行文件、登录标记及 Codex 的 `pool.available/slots/busy`。主动探活改用 `POST /api/health/probe`，提交 `{}` 后返回各自的 `probe`。语音使用 `ok/ready/device/queueLength`，不可用时降级为字幕。 |
-| POST `/api/games` | 提交 `{config,human,blindStart,pace,speed,voice,memory,postgame}`，成功返回 201 和新局状态。板子沿用第 2 节，`human` 为 0（全模型）、具体席号或 `"random"`。随机入席从全部座号中等概率抽选，与底牌、模型、性别相互独立。响应的 `human` 始终为数字，`blindStart` 仅用于未选真人时的盲猜开局。默认 `pace="manual"`、`speed=1`、`voice=true`、`memory=true`、`postgame=true`。关闭记忆会同时跳过读写，仍可在本局展示赛后心得。关闭复盘只发布原终局。前局运行中会先停局归档。 |
+| POST `/api/games` | 提交 `{config,human,blindStart,pace,speed,voice,memory,postgame,effort,persistentSession}`，成功返回 201 和新局状态。板子沿用第 2 节，`human` 为 0（全模型）、具体席号或 `"random"`。随机入席从全部座号中等概率抽选，与底牌、模型、性别相互独立。响应的 `human` 始终为数字，`blindStart` 仅用于未选真人时的盲猜开局。默认 `pace="manual"`、`speed=1`、`voice=true`、`memory=true`、`postgame=true`。关闭记忆会同时跳过读写，仍可在本局展示赛后心得。关闭复盘只发布原终局。前局运行中会先停局归档。 |
 | POST `/api/director/control` | 提交 `{action}`。支持 `step/manual/auto/pause/resume/retry/stop`。调速用 `{action:"speed",speed:0.5}`，可选 0.5、1、2。成功返回更新后的状态。 |
 | POST `/api/takeover` | 提交 `{seat:席号}`。只在未透视、无真人且已结清的可接管边界允许接管在场席。成功返回更新状态、`seat` 和 `links.seat`，原导演凭证立即失效。不可接管返回 409。 |
-| GET `/api/replays` | 返回按开局时间倒序的录像元数据数组，含 `game/createdAt/config/status/hasHuman/frames/audioCount/postgameCount/memory` 及已有的 `result`。运行中隐藏导演轨计数。 |
+| GET `/api/replays` | 返回按开局时间倒序的录像元数据数组，含 `game/createdAt/config/status/hasHuman/frames/audioCount/postgameCount/memory/effectiveEffort/persistentSession` 及已有的 `result`。运行中隐藏导演轨计数。 |
 | GET `/api/series` | 返回按合集创建时间倒序排列的可用系列赛摘要。目录不存在或没有完整合集时返回 `[]`。 |
 | GET `/api/series/:id` | 返回 `{meta,overview,leaderboard,records,matches}`。合集不存在、清单无效、缺局或尚未归档时返回 404。 |
 | GET `/api/replays/:id?view=public` | 返回单轨 `{meta,frames}`。默认公开轨。终局或停止后可取 `view=director`，运行中请求全知轨返回 403。两轨均不含私屏对象。 |
 | POST `/api/replays/:id/postgame` | 提交 `{}`，仅允许完整结束且仍缺 AI 席复盘的录像，只补缺席部分。返回 `{game,postgameCount,postgame}`，经验写入失败时附 `warning`。全席已齐、并发补跑或尚未结束返回 409。全部模型失败返回 502，可重试。 |
-| GET `/api/memory` | 按模型正式名返回 `{games,lessons,lastSummary:{game,role,result,date,summary},rounds}`。保留最近 12 条通用心得与最近 3 局复盘，旧库缺少 `rounds` 时按空数组读取。 |
+| GET `/api/memory` | 按模型正式名返回 `{games,lessons,lastSummary:{game,role,result,date,summary},rounds}`。永久保存全部有效通用心得和逐局复盘，旧库缺少 `rounds` 时按空数组读取。 |
 | DELETE `/api/memory` | 清空模型经验，带 `?model=正式名` 时只清空该模型。成功返回 204。保留录像与已开局的上下文。 |
 | DELETE `/api/replays/:id` | 删除两轨及其原声，成功返回 204。当前局仍在运行时返回 409。 |
 
-每份 `rounds[]` 含 `game/date/board/days/result`、逐轮战报 `recap`、本席 `self` 和其他成功复盘席位 `tableSummary[]`。两类席位都保留 `role/won/score/title/speech/reflection/lessons`，本席另含 `camp/grade/comment`，他席另含 `model`。评分与荣誉沿用终局口径。旧复盘缺少反思时记忆中留空。补齐后合并全桌发言，按局号覆盖该局记忆。
+每份 `rounds[]` 含 `game/date/board/days/result`、逐轮战报 `recap`、本席 `self` 和其他成功复盘席位 `tableSummary[]`。两类席位都保留 `role/won/score/title/speech/reflection/lessons`，本席另含 `camp/grade/comment`，他席另含 `model`。评分与荣誉沿用终局口径。旧复盘缺少反思时记忆中留空。补齐后合并全桌发言，按局号覆盖该局记忆。同模型多席时另以 `seatId` 区分，每席独立保存，累计局数按局号去重。
 
-开局只读一次，按模型名将 `{lessons,recentRounds}` 加入该模型的 `private.experience`，均为空时省略。复盘按结束时间从旧到新排列，移除语音标签、控制符和含提示注入词的句子。每局保留最近 32 条战报，每条最多 120 字。他席发言与反思分别最多保留 180、260 字。旧局仅供回顾，座位与底牌已重新随机分配，不得沿用旧局对应关系。整包不随对局快照下发。三局以外的局号仅在本机用于去重，不进入接口或模型上下文。
+开局只读一次，按模型名将 `{lessons,recentRounds}` 加入该模型的 `private.experience`，均为空时省略。复盘按结束时间从旧到新排列，移除语音标签、控制符和含提示注入词的句子。每局保留完整战报列表，每条最多 120 字。他席发言与反思分别最多保留 180、260 字。旧局仅供回顾，座位与底牌已重新随机分配，不得沿用旧局对应关系。整包不随对局快照下发。开局全量注入所有局次与心得，由官方 CLI 管理上下文压缩。白板按模型展开并分页显示，早年已被裁掉的记录不会自动恢复。纯心得来源索引仅在本机用于修订和去重。
 
 `status` 还可为 `running/ended/stopped/failed/interrupted`。运行中出现 `fault.retryable=true` 时在原回合等待 `retry`，未透视时只返回脱敏提示。节奏状态 `pace` 包含 `mode/speed/paused/waiting/buffered/stopped`。步进与倍速只控制已结清画面的展示，真人与模型行动均无倒计时。
 
@@ -560,10 +581,12 @@ data: {"speed":1,"paused":false}
 }
 ```
 
-- `id` 与文件名一致，合集和录像编号只允许 1～100 位英文字母、数字、下划线和连字符。`title` 非空，`createdAt` 为带时区的日期时间。`gameIds` 至少一项，按赛程排列，局号不得重复。`subtitle`、`summary` 和 `highlights` 可省略。清单仅保存引用和文字，移机时需一并迁移对应的单局录像目录。
+- `id` 与文件名一致，合集和录像编号只允许 1～100 位英文字母、数字、下划线和连字符。`title` 非空，`createdAt` 为带时区的日期时间。`gameIds` 至少一项，按赛程排列，局号不得重复。`subtitle`、`summary` 和 `highlights` 可省略。清单保存引用、文字及按局号记录的实际档位 `effectiveEffort`，移机时需一并迁移对应的单局录像目录。
 - 只纳入 `status=ended` 且局号匹配的终局。逐局调用 `loadReplay(gameId, 'director')` 还原完整 `history`，再取 `frames.at(-1)`。增量日志末行可能只包含空历史。缺局时整套合集从摘要列表撤下，剩余录像恢复单独展示。多个合集可引用同一局，录像馆折叠区按局号去重。
 - 摘要含 `id/title/subtitle/createdAt/gameIds/gameCount/goodWins/wolfWins/draws/totalAudio`、`champion {model,powerScore,rawAvgScore,avgScore,grade}` 和 `mvpLeader {model,mvp}`。并列 MVP 次数最多时，封面摘要取综合排名靠前者，详情保留并列名单。
-- 详情的 `meta` 含清单中除 `gameIds` 外的字段。其余数据由[共享聚合函数](../web/js/series.js) 计算，仅复用 v2 评分，其他录像通过 `rateMatch` 补算。比例均以 0～1 返回，分母为零时返回 `null`，画面显示「—」。均分与平均轮数保留一位小数。
+- 详情的 `meta` 含清单中除 `gameIds` 外的字段。其余数据由[共享聚合函数](../web/js/series.js) 计算，按 `ratingVersion` 展示每局实际计分版本，混合合集分别说明。比例均以 0～1 返回，分母为零时返回 `null`，画面显示「—」。均分与平均轮数保留一位小数。
+
+**执行归属。** 路由按主通道型号核对实际型号，异名同款由 `backup.canonicalModel` 显式绑定。录像决定的 `executions[]`、双轨终局的 `finale.executions[座号][]` 记录 `actualProvider`、`actualModel`、`effectiveEffort`、`fallbackUsed` 和 `crossModelSubstituted`。终局另附 `day/kind`，润色附 `polish`。复盘由 `postgame[].execution` 标记实际执行者。禁止公开凭据、槽位、线程号及目录。终局前不发布归属流水。跨模型代打保留单局事实，`matches[].substitutes` 列明席号、原模型与实际型号，该席不计系列赛和跨局记忆。仅复盘代打时排除该份心得。同型号换通道照常计入。若某一阵营全部席次被剔除，缺失的平滑均值取合集剩余有效席次均分。无有效 MVP 时 `mvpLeader` 为 `null`。
 
 **综合实力分。** 全局好人、狼人均分按本合集各阵营的全部有效席次分别计算。每个模型的 `goodAvg`、`wolfAvg` 为该模型分阵营的实际均分，零场为 `null`。`rawAvgScore` 为该模型全部实际出场的原始均分。
 
@@ -576,7 +599,7 @@ data: {"speed":1,"paused":false}
 | `overview` | `games/goodWins/wolfWins/draws/avgDays` 来自判决和终局轮次。`totalAudio` 合计各局已发布的 `audioCount`，包含赛后原声。`totalPostgame` 为已发布复盘席次。起止时间齐全时，`totalDurationMin` 为各局 `endedAt - createdAt` 的分钟数之和，不含局间空档。 |
 | `overview.skills` | `saveUses` 为用解药次数，`witchSaves` 为有效救下好人的次数，其中 `firstNightSaves` 仅计首夜。`witchPoisonWolf/witchPoisonGood` 按毒死身份计数，`hunterShotWolf/hunterShotGood` 按枪决目标计数，`seerKills/seerGood` 按查杀与金水次数计数。`focusPairs` 按出现互邀对质的轮次计场，双方发言只计一次。 |
 | `overview.evolution` | `first` 取前 `Math.floor(games/2)` 局，`second` 取剩余局。两段和全程均有局数、胜和负、平均轮数、毒中狼人次数 `poisonHits`、总毒杀次数 `poisonUses` 与命中率 `poisonRate`。对比描述实测变化，不能单独证明记忆的因果作用。 |
-| `leaderboard[]` | 按模型名跨座聚合。含 `rank/model/effort/games/wins/winRate`、`goodGames/goodWins/goodRate` 和 `wolfGames/wolfWins/wolfRate`。各胜率以对应出场数为分母，和局计出场。`scores` 按局次保存参赛分数，另有 `powerScore/balancedScore/rawAvgScore/goodAvg/wolfAvg/honorBonus/avgScore/grade/minScore/maxScore/mvp/svp/topTags/lesson`。`grade` 用综合实力分套用第 2 节阈值。依次按 `powerScore`、MVP 次数、总胜率、最高分降序，再按模型名升序。标签按出现次数取前三，同频按首次出现顺序。档位读取当前模型路由，心得优先取该模型当前最新一条经验，缺失时取本系列赛中该模型最近一次公开复盘的最后一条心得。公开云端榜单仍隐藏心得。 |
+| `leaderboard[]` | 按模型名跨座聚合。含 `rank/model/effort/matchesPlayed/games/wins/winRate`。`matchesPlayed` 为去重局数，`games` 为有效席次，胜率和荣誉分按席次计算、`goodGames/goodWins/goodRate` 和 `wolfGames/wolfWins/wolfRate`。各胜率以对应出场数为分母，和局计出场。`scores` 按局次保存参赛分数，另有 `powerScore/balancedScore/rawAvgScore/goodAvg/wolfAvg/honorBonus/avgScore/grade/minScore/maxScore/mvp/svp/topTags/lesson`。`grade` 用综合实力分套用第 2 节阈值。依次按 `powerScore`、MVP 次数、总胜率、最高分降序，再按模型名升序。标签按出现次数取前三，同频按首次出现顺序。档位依次取录像元数据、清单按局档位、清单 `efforts` 模型映射、历史路由默认值。跨局不同时列出各档位，心得优先取该模型当前最新一条经验，缺失时取本系列赛中该模型最近一次公开复盘的最后一条心得。公开云端榜单仍隐藏心得。 |
 | `records[]` | `{kind,title,value,holders}` 分别表示综合冠军 `champion`（取 `powerScore`）、最多 MVP `mvp`、全席单局最高分 `peak`、最多 SVP `svp`。零次荣誉省略。`holders` 含获奖 `model`，单局最高分另含 `matchNo/role`，同一模型多次追平也逐局保留。 |
 | `matches[]` | 按清单顺序返回 `matchNo/gameId/createdAt/result/days/audioCount/postgameCount/mvp/svp/mvpComment`。局次从 1 起，两项荣誉为 `{id,model,role,score,grade}`，无败方时 `svp=null`。 |
 
@@ -651,7 +674,7 @@ data: {"speed":1,"paused":false}
 
 仅允许四种指令。开局与控制可附 `expectedGame`，本机串行核对局号，防止迟到指令误操作新局。单主机按 1.5 秒间隔检查指令，连续空闲 5 分钟后改为 5 秒。超过两分钟仍未取走的旧指令返回失败。体检和同步独立回执，期间允许处理节奏指令。
 
-- `start` 沿用 `config,pace,speed,voice,memory,postgame,blindStart`，强制 `human:0`。不接受种子、模型地址或自由命令。
+- `start` 沿用 `config,pace,speed,voice,memory,postgame,blindStart,effort,persistentSession`，强制 `human:0`。不接受种子、模型地址或自由命令。
 - `control` 的 `action` 仅允许 `pause,resume,step,auto,manual,speed,retry,stop`。倍速为 0.5、1、2。
 - `probe` 由家里主机调用已配置的模型和语音体检，仅回传状态摘要。
 - `sync` 由家里主机增量同步录像和合集。

@@ -161,7 +161,7 @@ h1 .etch {width:.62em;height:.62em;color:#936549;stroke-width:1.12}
 .speech-roll strong {font:400 .205rem/1.3 var(--sans);color:var(--secondary);letter-spacing:.025em}
 .speech-roll .ribbon {height:.18rem;gap:.017rem;max-width:.66rem;min-width:.24rem}
 .speech-roll .ribbon i {flex-shrink:1}
-.speech-roll .speaker {min-width:1.1rem;max-width:2.6rem;font:500 .25rem/1.3 var(--display);text-overflow:ellipsis;overflow:hidden}
+.speech-roll .speaker {min-width:1.1rem;max-width:4.8rem;font:500 .245rem/1.3 var(--display);text-overflow:ellipsis;overflow:hidden}
 .speech-roll .identity {font:500 .21rem var(--sans);color:var(--accent)}
 .speech-roll header .coin,.wolf-lines header .coin {display:inline-flex;width:auto;height:auto;gap:.12rem;
   font:500 .245rem var(--display);color:inherit;background:none}
@@ -251,7 +251,7 @@ h1 .etch {width:.62em;height:.62em;color:#936549;stroke-width:1.12}
 #seats {position:absolute;inset:51.111111% 0 auto;height:1.15rem;pointer-events:none}
 .seat {position:absolute;pointer-events:auto;top:calc(-1 * var(--rise));bottom:0;text-align:center;transform:translateX(-50%);white-space:nowrap;
   font:500 .56rem/.64rem var(--display);transition:color .32s;padding:0}
-.seat b,.seat span {position:absolute;left:50%;transform:translateX(-50%)}
+.seat b,.seat>span {position:absolute;left:50%;transform:translateX(-50%)}
 .seat b {top:0;font-weight:500;transition:opacity .64s}
 .seat.speaking b {font-size:var(--label);color:var(--red)}
 .night .seat b {text-shadow:var(--shade)}
@@ -267,24 +267,31 @@ h1 .etch {width:.62em;height:.62em;color:#936549;stroke-width:1.12}
 .seat.dying b:before,.seat.dying b:after {animation:brush .28s .69s both}
 .seat.dying b:after {animation-delay:.91s}
 @keyframes brush {from{scale:0 1}to{scale:1 1}}
-.seat .plate {top:calc(var(--rise) + .22rem);width:max-content;color:#f5f9f8;font:500 .25rem/.34rem var(--sans)}
+.seat .plate {top:calc(var(--rise) + .16rem);display:inline-flex;flex-direction:column;align-items:center;gap:.015rem;width:max-content;color:#f5f9f8;font:500 .235rem/1.18 var(--sans)}
+.seat .plate .vendor {font:500 .165rem/1.12 var(--sans);font-style:normal;letter-spacing:.035em;color:#bce0e6;opacity:.92}
+.seat .plate .model-line {display:inline-flex;align-items:center;white-space:nowrap}
 .seat :is(.plate,.exit,.role,.state,.vote-tally) {text-shadow:var(--shade)}
 .seat :is(.plate,.exit,.role,.state):not(:empty):before {content:"";position:absolute;inset:-.14rem -.28rem;z-index:-1;
   background:radial-gradient(ellipse closest-side,var(--seat-mist,#06233161) 12%,transparent)}
-.crowded .seat .plate {font-size:.235rem}
+.crowded .seat .plate {font-size:.22rem}
+.crowded .seat .plate .vendor {font-size:.155rem}
+.seat .plate.wrapped {top:calc(var(--rise) + .1rem)}
+.seat .plate.wrapped .model-line {max-width:100%;font-size:.18rem;white-space:normal;text-align:center;line-height:1.1}
+.seat .plate.wrapped .model-line>span {min-width:0;overflow-wrap:anywhere;text-wrap:balance}
 .seat .plate small {font-size:.94em}
 .plate :is(i,small) .etch {margin:0 0 0 .2em}
 .plate [data-icon=冠] {color:#ffdc9a;fill:#c79a4522}
-.plate>.etch {color:#cbf1f0}
-.plate>.etch[data-icon=狼人] {color:#ff9985}
-.plate>.etch[data-icon=平民] {color:var(--paper)}
+.plate .model-line>.etch {color:#cbf1f0}
+.plate .model-line>.etch[data-icon=狼人] {color:#ff9985}
+.plate .model-line>.etch[data-icon=平民] {color:var(--paper)}
 .seat.gone .plate {color:#d2dfe1}
-.seat .exit {top:calc(var(--rise) + .57rem);color:#e2ebeb;font:400 .21rem/1.32 var(--sans)}
-.seat.gone .role {top:calc(var(--rise) + .91rem)}
-.seat .role,.seat .state {top:calc(.74rem + var(--rise));font:500 .39rem/1.25 var(--display);color:var(--paper);animation:flip .62s ease-out both}
-.seat .state {top:calc(.58rem + var(--rise));font:500 .24rem/1.35 var(--sans);animation-delay:.68s;color:#fff2cd}
+.seat.gone .plate .vendor {opacity:.75}
+.seat .exit {top:calc(var(--rise) + .72rem);color:#e2ebeb;font:400 .21rem/1.32 var(--sans)}
+.seat.gone .role {top:calc(var(--rise) + 1.06rem)}
+.seat .role,.seat .state {top:calc(.88rem + var(--rise));font:500 .39rem/1.25 var(--display);color:var(--paper);animation:flip .62s ease-out both}
+.seat .state {top:calc(.74rem + var(--rise));font:500 .24rem/1.35 var(--sans);animation-delay:.68s;color:#fff2cd}
 .seat .state:empty {display:none}
-.seat .vote-tally {top:calc(var(--rise) + 1rem);padding:.025rem .17rem;min-width:.95rem;color:#e6f6fc;
+.seat .vote-tally {top:calc(var(--rise) + 1.15rem);padding:.025rem .17rem;min-width:.95rem;color:#e6f6fc;
   font:500 .3rem/1.34 var(--display);font-variant-numeric:tabular-nums;
   background:radial-gradient(ellipse closest-side,#08263266,transparent);animation:float-in .42s both}
 .seat .vote-tally.lead {color:#ffdda1;text-shadow:0 0 .09rem rgba(255,205,127,.24)}
@@ -514,7 +521,8 @@ input[type=range]:focus-visible::-moz-range-thumb {box-shadow:0 0 0 .06rem rgba(
 .seat-strip .seal {gap:.025rem;color:inherit}
 .seat-strip .seal .coin {width:.3rem;height:.3rem;font-size:.2rem}
 .seat-strip .seal .etch {font-size:.215rem}
-#sheet .seat-strip small {font-size:.195rem;line-height:1.25;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+#sheet .seat-strip .card-vendor,#report .fate-card .card-vendor {font:500 .16rem/1.15 var(--sans);font-style:normal;letter-spacing:.03em;color:#a9d1da;opacity:.92;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sheet .seat-strip small {font-size:.19rem;line-height:1.22;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .seat-strip button>span {border-radius:.28rem;padding:.018rem .07rem;color:var(--red);background:#f47a670f;font-size:.19rem}
 .seat-strip [data-cause=存活]>span {color:var(--jade);background:#69f9cc0a}
 .seat-strip [data-icon=警徽] {position:absolute;top:-.115rem;right:.01rem;margin:0;width:.215rem;height:.215rem;
@@ -571,7 +579,8 @@ input[type=range]:focus-visible::-moz-range-thumb {box-shadow:0 0 0 .06rem rgba(
 .star-seat .hit {fill:transparent;stroke:transparent}
 .star-seat .seal-in {fill:#ebce890a;stroke:none}
 .star-seat text {font:500 29px var(--display);font-variant-numeric:tabular-nums;paint-order:stroke;stroke:#092331;stroke-width:1.5px}
-.star-seat .model {font-size:23px;color:#e6f2ee}
+.star-seat .model {font-size:21px;color:#e6f2ee}
+.star-seat .vendor-tspan {font-size:15.5px;fill:#a7cfd8;opacity:.92}
 .star-seat [data-icon=冠],.star-seat [data-icon=真人] {color:var(--gold);fill:#493a22}
 .star-seat.departed {opacity:.72}
 .departed .rim {stroke-dasharray:5 4}
@@ -773,6 +782,11 @@ th {color:var(--gold);font-weight:500}
 .altars b {font:500 .26rem var(--display)}
 .altars small {margin-top:.025rem}
 #cast-list {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:.09rem .12rem}
+#cast-list>div {display:grid;grid-template-columns:minmax(0,1fr);align-content:start}
+#cast-list select {color:var(--jade);background:transparent;min-width:0;width:100%;border:0;
+  font:400 .17rem/1.3 var(--sans);padding:.06rem .05rem;cursor:pointer}
+#cast-list option {background:#133039;color:var(--paper)}
+#cast-list button span {overflow-wrap:anywhere}
 #cast-list button {display:grid;grid-template-columns:auto 1fr;align-items:center;column-gap:.09rem;text-align:left;font:400 .22rem/1.28 var(--sans);padding:.055rem .12rem}
 #cast-list .coin {grid-row:span 2}
 #cast-list small {display:flex;align-items:center;gap:.09rem;font-size:.2rem}
@@ -872,7 +886,16 @@ th {color:var(--gold);font-weight:500}
 .insignia {gap:.15rem}
 .insignia>.etch {margin:0;font-size:.48rem}
 .fate-card strong {font:500 .27rem/1.14 var(--display);letter-spacing:.045em}
-#report .fate-card small {font-size:.205rem;white-space:nowrap}
+#report .fate-card small,#sheet .seat-strip small {max-width:100%;min-width:0;font-size:.18rem;line-height:1.14;
+  overflow:visible;white-space:normal;overflow-wrap:anywhere;text-wrap:balance;text-align:center}
+#report .fate-card,.seat-strip button {grid-template-columns:minmax(0,1fr)}
+.substitute {color:var(--gold);overflow-wrap:anywhere;white-space:normal;font:500 .17rem/1.24 var(--sans)}
+.series-match .substitute {grid-column:1/-1}
+.series-match .match-highlight {grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:baseline;gap:.05rem .14rem;
+  padding:.05rem .12rem .02rem;border-left:2px solid #f0c9804d;color:#bdd3d6;font-size:.192rem;line-height:1.5}
+.series-match .match-highlight b {font:400 .212rem/1.4 var(--song);color:var(--gold);margin:0;letter-spacing:.025em}
+#report .scoring-rules {margin:.08rem auto}
+#report .scoring-rules summary {cursor:pointer;list-style:none}
 .fate,.loss,.peace {white-space:nowrap;font-size:.21rem;padding:.028rem .075rem;color:var(--red)}
 .fate-card[data-cause=幸存] .fate {color:var(--jade)}
 .peace {color:var(--gold)}
@@ -991,8 +1014,8 @@ th {color:var(--gold);font-weight:500}
 #sheet .danger,#sheet .share-seat :is(b,small) {color:var(--red)}
 #sheet.live .diagnosis h3 {margin:.12rem .1rem}
 .diagnosis .secondary,.status-line small,.invitation div,.recording small:first-child {margin-left:auto}
-#lamps {display:grid;grid-template-columns:1.14fr repeat(4,1fr);gap:.1rem;margin:.03rem 0 .05rem}
-.lamp {display:grid;gap:.04rem;padding:.12rem .16rem;font-size:.215rem;line-height:1.3;
+#lamps {display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:.1rem;margin:.03rem 0 .05rem}
+.lamp {display:grid;min-width:0;overflow-wrap:anywhere;gap:.04rem;padding:.12rem .16rem;font-size:.215rem;line-height:1.3;
   background:var(--layer);border-radius:.14rem}
 .lamp i {display:inline-block;vertical-align:.025rem;margin-right:.12rem;border-radius:50%;width:.08rem;height:.08rem;
   background:currentColor;color:var(--jade)}

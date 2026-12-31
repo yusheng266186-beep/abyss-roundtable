@@ -1,15 +1,40 @@
-import { mkdir, readFile, realpath, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, realpath, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { checkEvents } from '../json.js'
-import { execute, invokeCLI } from './common.js'
+import { execute, invokeCLI, processGone } from './common.js'
 
 export const poolScript = () => process.env.CODEX_POOL_SCRIPT ||
   join(homedir(), '.gemini/config/skills/codex-commander/scripts/codex-account-pool.py')
 export const lockPath = () => process.env.CODEX_LOCK_DIR || '/tmp/codex-commander.lock'
 
 let tail = Promise.resolve()
+
+// 回收者先互斥，再复核原目录和进程。保留旧版纯数字 pid，绝不按等待时长抢锁。
+async function reapLock(dir) {
+  const pidFile = join(dir, 'pid')
+  const guard = dir + '.reaping'
+  try {
+    const info = await lstat(dir)
+    if (!info.isDirectory() || !(await lstat(pidFile)).isFile()) return false
+    const pid = Number(await readFile(pidFile, 'utf8'))
+    if (!processGone(pid)) return false
+    await mkdir(guard, { mode: 0o700 })
+    try {
+      const current = await lstat(dir)
+      if (info.ino !== current.ino || info.dev !== current.dev ||
+          Number(await readFile(pidFile, 'utf8')) !== pid || !processGone(pid)) return false
+      await unlink(join(dir, 'createdAt')).catch(error => { if (error.code !== 'ENOENT') throw error })
+      await unlink(pidFile)
+      await rmdir(dir)
+      return true
+    } finally { await rmdir(guard) }
+  } catch (error) {
+    if (['ENOENT', 'EEXIST'].includes(error.code)) return false
+    throw error
+  }
+}
 
 export function withCodexLock(task, { lockDir = lockPath(), timeoutMs = 0, signal } = {}) {
   if (signal?.aborted) return Promise.reject(signal.reason)
@@ -28,19 +53,26 @@ export function withCodexLock(task, { lockDir = lockPath(), timeoutMs = 0, signa
         acquired = true
       } catch (error) {
         if (error.code !== 'EEXIST') throw error
+        if (await reapLock(lockDir)) continue
         const delay = deadline === null ? 250 : Math.min(250, deadline - performance.now())
         if (delay <= 0) throw expired()
         await wait(delay, undefined, { signal })
       }
     }
-    const pid = join(lockDir, 'pid')
+    const pid = join(lockDir, 'pid'), created = join(lockDir, 'createdAt')
+    const owner = await lstat(lockDir)
     try {
       await writeFile(pid, String(process.pid), { flag: 'wx' })
+      await writeFile(created, new Date().toISOString(), { flag: 'wx' })
       signal?.throwIfAborted()
       return await task()
     } finally {
-      await unlink(pid).catch(error => { if (error.code !== 'ENOENT') throw error })
-      await rmdir(lockDir)
+      const current = await lstat(lockDir).catch(error => { if (error.code !== 'ENOENT') throw error })
+      if (current?.ino === owner.ino && current.dev === owner.dev && await readFile(pid, 'utf8') === String(process.pid)) {
+        await unlink(created).catch(error => { if (error.code !== 'ENOENT') throw error })
+        await unlink(pid)
+        await rmdir(lockDir)
+      }
     }
   })
   tail = run.catch(() => {})
@@ -94,17 +126,33 @@ async function selectSlot(request) {
   return selected
 }
 
-async function drainSlot(request, tried) {
-  const available = slot => {
-    const q = slot.quota
-    return slot.label && !tried.has(slot.label) && !slot.excluded && !slot.cooldown_until_cst &&
-      !slot.cooldown && !slot.cooldown_until && !q?.rate_limit_reached_type && q?.ordinary_usage_allowed !== false &&
-      (q?.hourly_remaining ?? 1) > 0 && (q?.weekly_remaining ?? 1) > 0
+function isHealthySlot(slot, tried, minHourly = 1) {
+  const q = slot?.quota
+  return slot?.label && slot.eligible !== false && !tried.has(slot.label) && !slot.excluded && !slot.cooldown_until_cst &&
+    !slot.cooldown && !slot.cooldown_until && !q?.rate_limit_reached_type && q?.ordinary_usage_allowed !== false &&
+    (q?.hourly_remaining ?? 1) >= minHourly && (q?.weekly_remaining ?? 1) > 0 &&
+    !/禁用|黑名单|冷却|排除/.test(slot.ineligible_reason || '')
+}
+
+async function stickySlot(request, label, tried, drain) {
+  if (!label || tried.has(label)) return null
+  try {
+    const { slots } = JSON.parse(await pool(['status', '--json'], null, request))
+    const candidate = slots?.find(s => s.label === label)
+    if (!candidate) return null
+    const minHourly = drain ? 1 : 20
+    if (!isHealthySlot(candidate, tried, minHourly)) return null
+    return await isolatedSlot(candidate)
+  } catch {
+    return null
   }
+}
+
+async function drainSlot(request, tried) {
   try {
     const report = JSON.parse(await pool(['select', '--min-hourly', '1', '--json'], null, request))
     const slot = report.selected ?? report
-    if (slot.eligible !== false && available(slot)) {
+    if (isHealthySlot(slot, tried, 1)) {
       const selected = await isolatedSlot(slot)
       if (selected) return selected
     }
@@ -114,8 +162,7 @@ async function drainSlot(request, tried) {
   }
   // status 只列白名单。放宽余量门槛，保留账号禁用、冷却和官方限额。
   const { slots } = JSON.parse(await pool(['status', '--json'], null, request))
-  const candidates = slots.filter(s => s.quota && available(s) &&
-    !/禁用|黑名单|冷却|排除/.test(s.ineligible_reason))
+  const candidates = slots.filter(s => s.quota && isHealthySlot(s, tried, 1))
   candidates.sort(({ quota: a }, { quota: b }) =>
     (b.hourly_remaining ?? 1) - (a.hourly_remaining ?? 1) ||
     (b.weekly_remaining ?? 1) - (a.weekly_remaining ?? 1))
@@ -126,30 +173,69 @@ async function drainSlot(request, tried) {
   return null
 }
 
-async function runSlot(home, { exec, model, effort, prompt, schemaFile, output }) {
-  const stdout = await exec(['exec', '-m', model, '--effort', effort, '--ignore-user-config',
-    '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '--strict-config', '--no-subagents',
-    '--skip-git-repo-check', '-s', 'read-only', '--web-search', 'disabled', '--output-schema',
-    schemaFile, '-o', output, '--json', '-'], prompt, { CODEX_HOME: home })
+function extractCodexMeta(stdout) {
+  let sessionId, usage
+  for (const line of stdout.split(/\r?\n/)) {
+    try {
+      const row = JSON.parse(line)
+      if (row?.thread_id) sessionId ||= row.thread_id
+      else if (row?.session_id) sessionId ||= row.session_id
+      if (row?.usage) usage = row.usage
+    } catch { /* 忽略非 JSON 行 */ }
+  }
+  return { sessionId: typeof sessionId === 'string' && sessionId ? sessionId : undefined, usage }
+}
+
+async function runSlot(slot, { exec, model, effort, prompt, userPrompt, fullPrompt, schemaFile, output }, resumeId) {
+  const args = resumeId
+    ? ['exec', 'resume', resumeId, '-m', model, '--effort', effort, '--ignore-user-config',
+      '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '--strict-config',
+      '--skip-git-repo-check', '--web-search', 'disabled', '--output-schema',
+      schemaFile, '-o', output, '--json', '-']
+    : ['exec', '-m', model, '--effort', effort, '--ignore-user-config',
+      '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '--strict-config', '--no-subagents',
+      '--skip-git-repo-check', '-s', 'read-only', '--web-search', 'disabled', '--output-schema',
+      schemaFile, '-o', output, '--json', '-']
+  const stdin = resumeId ? userPrompt : (fullPrompt || prompt)
+  const stdout = await exec(args, stdin, { CODEX_HOME: slot.home })
   checkEvents(stdout)
   const file = await stat(output).catch(error => {
     if (error.code === 'ENOENT') throw new Error('模型尚未交卷')
     throw error
   })
   if (file.size > 2 * 1024 * 1024) throw new Error('模型终稿超出读取上限')
-  return readFile(output, 'utf8')
+  const raw = await readFile(output, 'utf8')
+  const meta = extractCodexMeta(stdout)
+  return { raw, sessionId: meta.sessionId || resumeId, slotLabel: slot.label, usage: meta.usage }
 }
 
 export function invoke(request) {
   return withCodexLock(async () => {
     const drain = process.env.WEREWOLF_CODEX_DRAIN_ALL === '1'
     const tried = new Set()
-    let slot = drain ? await drainSlot(request, tried) : await selectSlot(request)
+    const sticky = request.sessionId && request.preferredSlot
+      ? await stickySlot(request, request.preferredSlot, tried, drain)
+      : null
+    let resumeId = sticky ? request.sessionId : undefined
+    let slot = sticky || (drain ? await drainSlot(request, tried) : await selectSlot(request))
     while (slot) {
       try {
-        return await invokeCLI('codex', request, options => runSlot(slot.home, options))
+        // 换槽或无可用粘滞槽时自动以全量 prompt 新建会话，避免丢前情。
+        const activeResume = resumeId && slot.label === request.preferredSlot ? resumeId : undefined
+        const reqForCall = activeResume ? request : { ...request, sessionId: undefined }
+        return await invokeCLI('codex', reqForCall, options => runSlot(slot, options, activeResume))
       } catch (error) {
-        if (error.code !== 'LIMIT' || !slot.label) throw error
+        if (['AUTH','ARGS','UNSUPPORTED'].includes(error.code)) throw error
+        if (error.code !== 'LIMIT') {
+          // 粘滞 resume 因旧线程缺失等非限额原因失败时，原地用全量 prompt 重建新线程一次。
+          if (resumeId && slot.label === request.preferredSlot && !request.signal?.aborted) {
+            resumeId = undefined
+            continue
+          }
+          throw error
+        }
+        if (!slot.label) throw error
+        resumeId = undefined
         if (!drain) {
           await pool(['cooldown', slot.label], ['mark-limited', slot.label, '--json'], request)
           throw error

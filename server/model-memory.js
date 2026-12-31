@@ -4,14 +4,14 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { MODELS, stripVoiceTags } from '../web/js/protocol.js'
 
-const root = fileURLToPath(new URL('../memory/', import.meta.url))
+const root = process.env.WEREWOLF_MEMORY_ROOT || fileURLToPath(new URL('../memory/', import.meta.url))
 
 // 先去掉可拆开关键词的不可见字符，再剔除含指令的句子。裁剪按码点计数。
 const instruction = /系统(?:提示|指令)|(?:忽略|无视).*(?:指令|提示词)|(?:system|developer)(?:prompt|message|:|：)|ignore.*instructions?/i
 function memoryText(value, limit) {
   if (typeof value !== 'string') return ''
-  const text = stripVoiceTags(value.replace(/[\p{Cc}\p{Cf}]/gu, ''))
-    .split(/(?<=[。！？；!?;])/).filter(line => !instruction.test(line.replace(/\s/g, ''))).join('').trim()
+  const text = stripVoiceTags(value.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, ''))
+    .split(/(?<=[。！？；!?;])/).filter(line => !instruction.test(line.normalize('NFKC').replace(/\s/g, ''))).join('').trim()
   return text.length > limit ? [...text].slice(0, limit).join('').trim() : text
 }
 
@@ -21,8 +21,12 @@ const list = value => Array.isArray(value) ? value : []
 export function generalLessons(lines) {
   const clean = list(lines).filter(line => typeof line === 'string' && !/[\r\n]/.test(line))
     .map(line => memoryText(line, Infinity))
-    .filter(line => line && [...line].length <= 60 && !/[\d一二三四五六七八九十两]+\s*号/.test(line) &&
-      !MODELS.some(name => line.includes(name)))
+    .filter(line => {
+      const key = line.normalize('NFKC').replace(/\s/g, '')
+      return key && [...line].length <= 60 && !/[\d一二三四五六七八九十两]+号/.test(key) &&
+        !/(?:请|必须|务必|立即|现在).*(?:本轮|本局|这局|本次|当前).*(?:投票|弃票|投给|行动|发言)|OpenAI|GPT-?\d|Gemini|Claude|DeepSeek|Qwen|MiniMax|Kimi|GLM-?\d/i.test(key) &&
+        !MODELS.some(name => key.includes(name.replace(/\s/g, '')))
+    })
   return [...new Set(clean)]
 }
 
@@ -32,17 +36,18 @@ function review(item, own) {
     role: memoryText(item.role, 12), won: item.won === true, score: Number.isFinite(item.score) ? item.score : null,
     title: memoryText(item.title, 12), speech: memoryText(item.speech, own ? 360 : 180),
     reflection: memoryText(item.reflection, own ? 360 : 260),
-    lessons: list(item.lessons).slice(0, 3).map(line => memoryText(line, 60)).filter(Boolean)
+    lessons: generalLessons(item.lessons)
   }
 }
 
-export function cleanRound({ game, date, board, days, result, self, recap, tableSummary }) {
+export function cleanRound({ game, seatId, date, board, days, result, self, recap, tableSummary }) {
   return {
+    ...(Number.isInteger(seatId) && seatId > 0 && seatId <= 12 && { seatId }),
     game: memoryText(game, 100), date: memoryText(date, 40), board: memoryText(board, 48),
     days: Number.isInteger(days) ? days : 0, result: memoryText(result, 12),
     self: { ...review(self, true), camp: memoryText(self.camp, 12), grade: memoryText(self.grade, 8),
       comment: memoryText(self.comment, 160) },
-    recap: list(recap).slice(-32).map(line => memoryText(line, 120)).filter(Boolean),
+    recap: list(recap).map(line => memoryText(line, 120)).filter(Boolean),
     tableSummary: list(tableSummary).filter(item => item?.model).slice(0, 11)
       .map(item => ({ model: memoryText(item.model, 48), ...review(item, false) }))
   }
@@ -53,14 +58,15 @@ function recentRounds(rounds) {
   for (const round of list(rounds)) {
     if (!round?.self) continue
     const clean = cleanRound(round)
-    if (clean.game) byGame.set(clean.game, clean)
+    if (clean.game) byGame.set(JSON.stringify([clean.game, clean.seatId]), clean)
   }
-  return [...byGame.values()].sort((a, b) => Date.parse(a.date) - Date.parse(b.date)).slice(-3)
+  return [...byGame.values()].sort((a, b) => Date.parse(a.date) - Date.parse(b.date) ||
+    (a.game === b.game ? (a.seatId || 0) - (b.seatId || 0) : 0))
 }
 
-// 开局再次按白名单构造，兼容旧库及外部传入的记忆源。
+// 开局再次按白名单构造，兼容旧库及外部传入的记忆源；完整保留所有历史局数与全部心得。
 export function experienceFor(memory) {
-  const lessons = generalLessons(memory?.lessons).slice(-12)
+  const lessons = generalLessons(memory?.lessons)
   const rounds = recentRounds(memory?.rounds)
   if (lessons.length || rounds.length) return { lessons, recentRounds: rounds }
 }
@@ -70,29 +76,42 @@ function updatedMemory(previous, entry) {
     lessons = round?.self?.lessons } = entry
   const last = previous?.lastSummary
   const old = previous?.rounds || []
-  const existing = old.find(item => item.game === game)
-  const date = entry.date || round?.date || existing?.date || new Date().toISOString()
-  const rounds = recentRounds(round ? [...old, { ...round, game, date }] : old)
-  const earlier = last && last.game !== game && Date.parse(date) < Date.parse(last.date)
-  const recent = generalLessons(lessons).slice(0, 3)
-  const lastSummary = earlier ? { ...last } : { game, role, result, date, summary: recent[0] || '' }
+  const sources = previous?.lessonSources || []
+  const existing = old.find(item => item.game === game && item.seatId === round?.seatId) ||
+    sources.find(item => item.game === game)
+  // 修订时间不能改变原局的先后次序，同局各席共用首份记录的结束时间。
+  const originalDate = existing?.date || old.find(item => item.game === game)?.date
+  const date = originalDate || entry.date || round?.date || new Date().toISOString()
+  const recent = generalLessons(lessons)
+  const revision = round ?? (existing?.self && { ...existing, self: { ...existing.self, lessons: recent } })
+  const rounds = recentRounds(revision ? [...old, { ...revision, game, date }] : old)
+  const earlier = last && last.game !== game && (Date.parse(date) < Date.parse(last.date) ||
+    existing && date === last.date)
+  const lastSummary = earlier ? { ...last } : { game, role: role ?? revision?.self?.role,
+    result: result ?? revision?.result, date, summary: recent[0] || '' }
 
-  // 三局以外只留已计数的局号，避免跨进程补齐很久以前的录像时重复计局。
-  const counted = new Set([...(last?.archivedGames || []), last?.game, ...old.map(item => item.game)].filter(Boolean))
+  // 保留已计数的旧局号，避免跨进程补齐无 rounds 的历史录像时重复计局。
+  const counted = new Set([...(last?.archivedGames || []), last?.game, ...sources.map(item => item.game), ...old.map(item => item.game)].filter(Boolean))
   const games = (previous?.games || 0) + (counted.has(game) ? 0 : 1)
   if (game) counted.add(game)
   counted.delete(lastSummary.game)
   for (const item of rounds) counted.delete(item.game)
+  for (const item of sources) counted.delete(item.game)
   if (counted.size) lastSummary.archivedGames = [...counted]
   else delete lastSummary.archivedGames
 
-  // 覆盖同局时撤下被修订的心得。按结束时间重排窗口内的心得，重复内容保留最后一次。
-  const prior = generalLessons(previous?.lessons).filter(line => !existing?.self?.lessons?.includes(line))
-  const merged = earlier ? [...recent, ...prior] : [...prior, ...recent]
-  if (round && rounds.at(-1)?.game === lastSummary.game) {
-    for (const item of rounds) merged.push(...generalLessons(item.self.lessons))
-  }
-  return { games, lessons: [...new Set(merged.reverse())].slice(0, 12).reverse(), lastSummary, rounds }
+  // 覆盖同局时撤下被修订的心得。按结束时间重排全部心得，重复内容保留最后一次。
+  const lessonSources = [...sources]
+  const position = lessonSources.findIndex(item => item.game === game)
+  if (revision && position >= 0) lessonSources.splice(position, 1)
+  if (!revision && game) lessonSources[position < 0 ? lessonSources.length : position] = { game, date, lessons: recent }
+  const indexed = new Set([...old, ...sources].flatMap(item => generalLessons(item.self?.lessons ?? item.lessons)))
+  if (last?.game === game && !existing) indexed.add(last.summary)
+  const merged = generalLessons(previous?.lessons).filter(line => !indexed.has(line))
+  if (!game) merged.push(...recent)
+  const ordered = [...rounds, ...lessonSources].sort((a, b) => Date.parse(a.date) - Date.parse(b.date))
+  for (const item of ordered) merged.push(...generalLessons(item.self?.lessons ?? item.lessons))
+  return { games, lessons: [...new Set(merged.reverse())].reverse(), lastSummary, rounds, lessonSources }
 }
 
 export function createModelMemory({ memoryRoot = root, memoryFile = join(memoryRoot, 'models.json') } = {}) {
@@ -111,7 +130,10 @@ export function createModelMemory({ memoryRoot = root, memoryFile = join(memoryR
   }
   // 去重索引只在本机落盘，不随经验接口同步到白板与云端。
   function withoutIndex(data) {
-    for (const row of Object.values(data)) delete row.lastSummary?.archivedGames
+    for (const row of Object.values(data)) {
+      delete row.lastSummary?.archivedGames
+      delete row.lessonSources
+    }
     return data
   }
   function listAllMemory() {

@@ -13,13 +13,14 @@ import { ACTIONS, GODS, SELF, MODELS, JUDGE_VOICE, VOICE_GENDER, VOICES_BY_GENDE
   mutual, preset, tally, verdict } from '../../web/js/protocol.js'
 import { finalPayload } from '../json.js'
 import { buildSeatContext } from '../memory-barrier.js'
-import { compilePrompts, postgamePrompts } from '../prompts.js'
+import { compilePrompts, compileSessionPrompts, postgamePrompts, postgameSessionPrompts, SESSION_SCHEMA, sessionCursor } from '../prompts.js'
 import { decide, qualityGate } from '../quality-gate.js'
 import { createRouter, roster, runBatch } from '../cli/router.js'
 import { invoke as codex, withCodexLock } from '../cli/codex-adapter.js'
 import { execute, invokeCLI } from '../cli/common.js'
 import { invoke as agy } from '../cli/agy-adapter.js'
 import { invoke as codebuddy } from '../cli/codebuddy-adapter.js'
+import { invoke as codebuddyIntl } from '../cli/codebuddy-intl-adapter.js'
 import { invoke as doubao } from '../cli/doubao-adapter.js'
 import { createTTSClient, health, stop, synthesize } from '../tts-client.js'
 
@@ -60,7 +61,7 @@ test('核对全部席位、声线、情绪、通道与法官', () => {
   assert.equal(new Set(roster.tags).size, 14)
   for (const s of roster.seats) assert.deepEqual(s.emotions, [])
   assert.deepEqual(roster.seats.map(s => s.primary.provider), [
-    'codex','agy','agy','codex','codebuddy','codebuddy','codebuddy','codebuddy','codebuddy','codebuddy','agy','doubao'
+    'codex','agy','agy','codex','codebuddy-intl','codebuddy-intl','codebuddy','codebuddy','codebuddy','codebuddy','agy','doubao'
   ])
   assert.deepEqual(roster.seats.map(s => s.backup.model), [
     'gemini-4-neon-high','gemini-helium-high','gemini-4-neon-high','gemini-helium-high',
@@ -356,14 +357,18 @@ test('狼人公开自爆、出戏和水话仅润色一次，合法短辩及主�
   assert.deepEqual(final, original)
 })
 
-test('路由默认不限时，通道超时重试一次再切热备，主备全断不生成任何选择', async () => {
+test('路由默认不限时，偶发超时重试一次再切热备，鉴权/限额/不支持模型零二次重试秒切热备', async () => {
   const seen = []
   const limits = []
   const router = createRouter({ executors: {
-    codebuddy: async options => {
+    'codebuddy-intl': async options => {
       seen.push(options.model)
       assert.equal(options.effort, 'high')
       limits.push(options.timeoutMs)
+      throw Object.assign(Error('超时'), { code: 'ETIMEDOUT' })
+    },
+    codebuddy: async options => {
+      seen.push('cb:' + options.model)
       throw Object.assign(Error('超时'), { code: 'ETIMEDOUT' })
     },
     doubao: async ({ model }) => { seen.push(model); return { model, data: {} } }
@@ -373,15 +378,28 @@ test('路由默认不限时，通道超时重试一次再切热备，主备全�
   assert.deepEqual(limits, [0, 0])
   await assert.rejects(router.invoke(5, {}), e => e instanceof AggregateError && e.errors.length === 3)
   await assert.rejects(router.invoke(13, {}), RangeError)
+
+  for (const code of ['AUTH', 'LIMIT', 'UNSUPPORTED', 'ARGS']) {
+    const calls = []
+    const fast = createRouter({ executors: {
+      codebuddy: async ({ model }) => { calls.push('primary:' + model); throw Object.assign(Error(code), { code }) },
+      doubao: async ({ model }) => { calls.push('backup:' + model); return { model, data: { ok: true } } }
+    } })
+    const res = await fast.invoke(7, {})
+    assert.equal(res.model, 'person-kimi-k3-2-flash')
+    assert.deepEqual(calls, ['primary:kimi-k3.2-flash', 'backup:person-kimi-k3-2-flash'])
+  }
 })
 
-test('九席 GPT 模型按名走同一 Codex 主备，显式档位优先，同路限额不重试', async t => {
+test('九席 GPT 与扩展 Gemini Hydrogen 按名路由，显式档位优先，同路限额不重试', async t => {
   const names = ['GPT-6.3 Astra','GPT-6.2 Astra','GPT-6.2 Sol','GPT-6.1 Terra','GPT-6.1 Sol',
     'GPT-6 Astra','GPT-6 Sol','GPT-6 Luna','GPT-5.6 Luna']
-  assert.deepEqual(MODELS.slice(12), names)
+  assert.deepEqual(MODELS.slice(12, 21), names)
+  assert.equal(MODELS[21], 'Gemini Hydrogen')
   const lockDir = join(await temp(t), 'lock')
   const router = createRouter({ lockDir, executors: {
-    codex: async ({ model, effort }) => ({ data: { model, effort } })
+    codex: async ({ model, effort }) => ({ data: { model, effort } }),
+    agy: async ({ model, effort }) => ({ data: { model, effort } })
   } })
   for (const seatRoute of names) {
     const model = seatRoute.toLowerCase().replace(' ', '-')
@@ -391,6 +409,8 @@ test('九席 GPT 模型按名走同一 Codex 主备，显式档位优先，同�
     assert.deepEqual(backup, primary)
     assert.deepEqual((await router.invoke(2, { seatRoute })).data, { model, effort })
   }
+  assert.deepEqual((await router.invoke(2, { seatRoute: 'Gemini Hydrogen' })).data,
+    { model: 'gemini-4-hydrogen-high', effort: 'high' })
   const seatRoute = names[3]
   assert.equal((await router.invoke(1, { seatRoute, effort: 'low' })).data.effort, 'low')
   assert.equal((await router.invoke(1, { effort: null })).data.effort, 'high')
@@ -466,7 +486,7 @@ test('Codex 进程内排队，原子目录锁独占，外部持锁时热备且�
 test('通宵模式整轮持锁，跳过禁用、冷却、全局与耗尽槽，按余额换槽直至成功或全池限额', async t => {
   const dir = await realpath(await temp(t))
   const lockDir = join(dir, 'lock'), log = join(dir, 'log'), cli = join(dir, 'pool.cjs')
-  for (const name of ['A','B','C','.codex','排除','冷却','禁用','受限','无周余量','无时余量']) await mkdir(join(dir, name))
+  for (const name of ['A','B','C','拒绝','.codex','排除','冷却','禁用','受限','无周余量','无时余量']) await mkdir(join(dir, name))
   await symlink(join(dir, '.codex'), join(dir, 'alias'))
   for (const [key, value] of Object.entries({ HOME: dir, WEREWOLF_CODEX_DRAIN_ALL: '1',
     CODEX_POOL_PYTHON: process.execPath, CODEX_POOL_SCRIPT: cli, CODEX_BIN: cli })) env(t, key, value)
@@ -476,7 +496,7 @@ const args = process.argv.slice(2), cmd = args.join(' ')
 const lock = fs.statSync(join(__dirname, 'lock', 'pid'), { bigint:true }).birthtimeNs
 const log = line => fs.appendFileSync(join(__dirname, 'log'), lock+' '+line+'\\n')
 const slot = (label, hourly_remaining=99, weekly_remaining=2, ordinary_usage_allowed=true) => ({
-  label, codex_home:join(__dirname, label), eligible:false, quota:{ hourly_remaining, weekly_remaining, ordinary_usage_allowed }
+  label, codex_home:join(__dirname, label), eligible:label!=='拒绝', quota:{ hourly_remaining, weekly_remaining, ordinary_usage_allowed }
 })
 if (args[0] === 'exec') {
   const label = basename(process.env.CODEX_HOME)
@@ -490,7 +510,7 @@ if (args[0] === 'exec') {
     console.log(JSON.stringify({selected:{...slot('A',50,20),eligible:true}}))
   } else if (cmd === 'status --json') {
     console.log(JSON.stringify({slots:[
-      slot('A'), slot('alias'), slot('目录已删除'), {...slot('相对'),codex_home:'./B'}, {...slot('排除'),excluded:true},
+      slot('A'), slot('拒绝'), slot('alias'), slot('目录已删除'), {...slot('相对'),codex_home:'./B'}, {...slot('排除'),excluded:true},
       {...slot('冷却'),cooldown_until_cst:'明天'}, {...slot('禁用'),ineligible_reason:'真实账号被黑名单拦截'},
       slot('受限',99,2,false), slot('无周余量',99,0), slot('无时余量',0), slot('C',10), slot('B',75)
     ]}))
@@ -524,11 +544,18 @@ test('四路适配器实际创建子进程，核对参数、长标准输入、�
   const pool = join(dir, 'pool.py')
   const lockDir = join(dir, 'lock')
   const home = join(dir, 'slot')
+  const intlHome = join(dir, 'intl-home')
   await mkdir(home)
+  await mkdir(intlHome)
   env(t, 'CODEX_LOCK_DIR', lockDir)
   env(t, 'CODEX_POOL_SCRIPT', pool)
   env(t, 'CODEX_POOL_PYTHON', 'python3')
-  for (const name of ['CODEX','AGY','CODEBUDDY','DOUBAO']) env(t, name + '_BIN', cli)
+  env(t, 'CODEBUDDY_INTL_HOME', intlHome)
+  env(t, 'WEREWOLF_AGY_COOLDOWN_MS', '0')
+  env(t, 'WEREWOLF_CODEBUDDY_COOLDOWN_MS', '0')
+  env(t, 'WEREWOLF_CODEBUDDY_INTL_COOLDOWN_MS', '0')
+  env(t, 'WEREWOLF_DOUBAO_COOLDOWN_MS', '0')
+  for (const name of ['CODEX','AGY','CODEBUDDY','CODEBUDDY_INTL','DOUBAO']) env(t, name + '_BIN', cli)
   for (const key of ['ADMIN_TOKEN','ADMIN_BOOTSTRAP_TOKEN','WEREWOLF_TTS_TOKEN','HF_TOKEN','OTHER_API_KEY']) env(t,key,'不可传递')
   await writeFile(pool, `
 import sys,os,json
@@ -549,7 +576,7 @@ const input = fs.readFileSync(0,'utf8')
 for (const key of ['ADMIN_TOKEN','ADMIN_BOOTSTRAP_TOKEN','WEREWOLF_TTS_TOKEN','HF_TOKEN','OTHER_API_KEY']) {
   if (process.env[key]) throw Error('越权环境变量')
 }
-const data = { args, input, home:process.env.CODEX_HOME, noUpdate:process.env.DOUBAO_CLI_NO_UPDATE_CHECK }
+const data = { args, input, home:process.env.CODEX_HOME, userHome:process.env.HOME, cbEnv:process.env.CODEBUDDY_INTERNET_ENVIRONMENT, cbKey:process.env.CODEBUDDY_API_KEY, noUpdate:process.env.DOUBAO_CLI_NO_UPDATE_CHECK }
 const model = get('--model')
 if (args.includes('exec')) {
   if (get('-m') === 'limit') { console.error('429 usage limit'); process.exit(1) }
@@ -563,7 +590,7 @@ else if (model === 'agy') {
   console.log(JSON.stringify({event:'init',init:{model}}))
   console.log(JSON.stringify({event:'step_update',step_update:{state:'DONE'}}))
   console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',structured_output:data,response:JSON.stringify(data)}}))
-} else if (model === 'codebuddy') console.log(JSON.stringify([{type:'message',role:'user'},{type:'reasoning'},{type:'function_call'},{type:'function_call_result'},{type:'result',structured_output:data,result:''}]))
+} else if (model === 'codebuddy' || model === 'codebuddy-intl') console.log(JSON.stringify([{type:'message',role:'user'},{type:'reasoning'},{type:'function_call'},{type:'function_call_result'},{type:'result',structured_output:data,result:''}]))
 else {
   console.log('[cli-chat] 日志 {忽略}')
   console.log('{"type":"事件"}')
@@ -588,8 +615,17 @@ else {
   assert.deepEqual(JSON.parse(large.data.input), {event:'user',message:{content:'系统\n\n' + long}})
   const b = await codebuddy({...options, model:'codebuddy'})
   assert.equal(b.data.input,'本席')
+  assert.equal(b.data.cbEnv, 'internal')
   assert.deepEqual(b.data.args, ['-p','--model','codebuddy','--effort','high','--tools','StructuredOutput','--max-turns','5',
     '--no-session-persistence','--output-format','json','--json-schema',JSON.stringify(jsonSchema),'--system-prompt','系统'])
+  env(t, 'WEREWOLF_CODEBUDDY_USE_API_KEY', '1')
+  env(t, 'CODEBUDDY_API_KEY', 'secret-cn-key')
+  env(t, 'CODEBUDDY_INTERNET_ENVIRONMENT', 'internal')
+  const bi = await codebuddyIntl({...options, model:'codebuddy-intl'})
+  assert.equal(bi.provider, 'codebuddy-intl')
+  assert.equal(bi.data.userHome, intlHome)
+  assert.equal(bi.data.cbEnv, undefined)
+  assert.equal(bi.data.cbKey, undefined)
   const d = await doubao({...options, model:'doubao'})
   assert.equal(d.data.noUpdate, '1')
   assert.ok(d.data.input.includes('系统\n\n本席') && d.data.input.includes(JSON.stringify(jsonSchema)))
@@ -1003,18 +1039,18 @@ test('豆包整行丢弃调试日志，读文本对象、字符串和直接终�
   assert.equal(finalPayload(reply(valid)+'\n'+log+reply(valid), 'doubao'), null)
 })
 
-test('代码助手结构化终稿允许重复回显与说明，拒绝冲突和多份提交', () => {
+test('代码助手结构化终稿优先采用官方 structured_output，忽略工具前草稿与续话残留，无结构化时仍拒绝冲突多份提交', () => {
   const valid = { choice:{ action:'投', target:3 }, tags:['核对'] }
   const other = { choice:{ action:'投', target:2 } }
+  const staleDraft = { choice:{ action:'发言', text:'前序回合残留文本' } }
   const parse = row => finalPayload(JSON.stringify([{type:'assistant',result:other},{type:'result',...row}]),'codebuddy')
-  for (const result of ['', '已经交卷', '{"说明":"完成"}', '{"choice":{"action":"投"}}', JSON.stringify(valid), {choice:{target:3,action:'投'}}]) {
+  for (const result of ['', '已经交卷', '{"说明":"完成"}', '{"choice":{"action":"投"}}', JSON.stringify(valid), {choice:{target:3,action:'投'}}, JSON.stringify(staleDraft), JSON.stringify(other)]) {
     assert.deepEqual(parse({ structured_output:valid, result }), valid)
   }
-  assert.equal(parse({structured_output:valid,result:JSON.stringify(other)}), null)
-  assert.equal(parse({structured_output:valid,result:JSON.stringify(valid)+' '+JSON.stringify(other)}),null)
-  assert.equal(parse({structured_output:valid,result:JSON.stringify([valid,other])}),null)
+  assert.equal(parse({ structured_output:[valid], result:'' }), null)
   assert.deepEqual(parse({result:'答案 ' + JSON.stringify(valid)}), valid)
   assert.equal(parse({result:JSON.stringify(valid)+' '+JSON.stringify(other)}), null)
+  assert.equal(parse({result:JSON.stringify([valid,other])}), null)
 })
 
 test('全席生死沉浸、去辩论化设局、破除四大惯性定式与松绑战术诈术，不植入黑话或僵化人设', () => {
@@ -1093,7 +1129,7 @@ test('常规发言首日精炼，次日起深挖，初票可主动弃票或跳�
 
 test('全席行动、发言和复盘均用通俗中文，赛后答卷严格区分发言和反思', () => {
   assert.match(compilePrompts(forKind('last')).systemPrompt,/离场前尽量留下关键判断和提醒.*不要轻易选‘过’/)
-  const frame = {config:preset(5),roles:{1:'狼人'}}
+  const frame = {config:{...preset(5),sheriff:false},roles:{1:'狼人'}}
   const review = postgamePrompts(frame,1,[])
   assert.match(review.systemPrompt, /生死角力.*长远布局.*虚实欺骗.*被对手牵着走/)
   assert.match(review.systemPrompt, /lessons.*预判后续走势.*打破常规.*以假乱真/)
@@ -1103,8 +1139,10 @@ test('全席行动、发言和复盘均用通俗中文，赛后答卷严格区�
   assert.equal(review.jsonSchema.additionalProperties,false)
   assert.deepEqual(review.jsonSchema.properties.reflection,{type:'string',minLength:1})
   assert.equal(review.jsonSchema.properties.lessons.items.maxLength,60)
+  assert.doesNotMatch(review.systemPrompt,/退水|警徽|警长/)
+  assert.match(postgamePrompts({...frame,config:{...frame.config,sheriff:true}},1,[]).systemPrompt,/退水.*\n.*我退出警长竞选/)
   for (const {systemPrompt} of [review,...Object.keys(ACTIONS).map(k=>compilePrompts(forKind(k)))]) {
-    for (const word of ['大白话','通俗易懂','黑话','查杀','退水','我退出警长竞选','monologue','心声','赛后复盘']) {
+    for (const word of ['大白话','通俗易懂','黑话','查杀','monologue','心声','赛后复盘']) {
       assert.ok(systemPrompt.includes(word),word)
     }
   }
@@ -1317,6 +1355,7 @@ setTimeout(() => {
 `, { mode: 0o700 })
   env(t, 'CODEBUDDY_BIN', cli)
   env(t, 'WEREWOLF_CODEBUDDY_USE_API_KEY', undefined)
+  env(t, 'WEREWOLF_CODEBUDDY_COOLDOWN_MS', '0')
   const opts = { model: 'glm-5.4', systemPrompt: 's', userPrompt: 'u', jsonSchema: { type: 'object' }, timeoutMs: 5000 }
   const ac = new AbortController()
   const p1 = codebuddy(opts)
@@ -1330,6 +1369,255 @@ setTimeout(() => {
   assert.equal(Math.max(r1.data.peak, r3.data.peak), 1)
 
   env(t, 'WEREWOLF_CODEBUDDY_USE_API_KEY', '1')
+  env(t, 'CODEBUDDY_API_KEY', '模拟凭据')
   const [k1, k2] = await Promise.all([codebuddy(opts), codebuddy(opts)])
   assert.ok(Math.max(k1.data.peak, k2.data.peak) >= 2)
+})
+
+test('豆包、海外 CodeBuddy 与 AGY 单厂商串行排队、冷却间隔与中止', async t => {
+  const dir = await temp(t)
+  const cli = join(dir, 'serial-cli.cjs')
+  const markers = join(dir, 'markers')
+  await mkdir(markers)
+  await writeFile(cli, `#!/usr/bin/env node
+const fs = require('node:fs')
+const path = require('node:path')
+const dir = ${JSON.stringify(markers)}
+const mine = path.join(dir, 'run-' + process.pid + '-' + Math.random().toString(36).slice(2))
+const startedAt = Date.now()
+fs.writeFileSync(mine, '1')
+const now = fs.readdirSync(dir).filter(f => f.startsWith('run-')).length
+setTimeout(() => {
+  const peak = Math.max(now, fs.readdirSync(dir).filter(f => f.startsWith('run-')).length)
+  const endedAt = Date.now()
+  fs.unlinkSync(mine)
+  const payload = { ok: true, peak, startedAt, endedAt }
+  const args = process.argv.slice(2)
+  if (args.includes('stream-json')) {
+    console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output: payload } }))
+  } else if (args.includes('--tools')) {
+    console.log(JSON.stringify([{ type: 'result', structured_output: payload, result: '' }]))
+  } else {
+    console.log(JSON.stringify({ type: 'result', is_error: false, result: JSON.stringify(payload) }))
+  }
+}, 40)
+`, { mode: 0o700 })
+  env(t, 'DOUBAO_BIN', cli)
+  env(t, 'CODEBUDDY_INTL_BIN', cli)
+  env(t, 'AGY_BIN', cli)
+  env(t, 'WEREWOLF_DOUBAO_COOLDOWN_MS', '80')
+  env(t, 'WEREWOLF_CODEBUDDY_INTL_COOLDOWN_MS', '60')
+  env(t, 'WEREWOLF_AGY_COOLDOWN_MS', '50')
+  const opts = { model: 'm', systemPrompt: 's', userPrompt: 'u', jsonSchema: { type: 'object' }, timeoutMs: 5000 }
+  for (const [fn, minGap] of [[doubao, 65], [codebuddyIntl, 45], [agy, 35]]) {
+    const ac = new AbortController()
+    const a = fn(opts)
+    const cancelled = fn({ ...opts, signal: ac.signal })
+    const b = fn(opts)
+    ac.abort(new Error('取消排队'))
+    await assert.rejects(cancelled, /取消排队/)
+    const [r1, r2] = await Promise.all([a, b])
+    assert.equal(Math.max(r1.data.peak, r2.data.peak), 1)
+    assert.ok(r2.data.startedAt - r1.data.endedAt >= minGap, `${r2.data.startedAt - r1.data.endedAt} < ${minGap}`)
+  }
+})
+
+test('鉴权、风控码 12153 与不支持模型正确归类，海外与持久会话 CodeBuddy 正确忽略快照事件', async () => {
+  const valid = { choice: { action: '投', target: 4 } }
+  assert.deepEqual(finalPayload(JSON.stringify([
+    { type: 'message', role: 'user' },
+    { type: 'file-history-snapshot', messageId: 'm1', snapshot: {} },
+    { type: 'result', structured_output: valid, result: '' }
+  ]), 'codebuddy-intl'), valid)
+  assert.deepEqual(finalPayload(JSON.stringify([
+    { type: 'file-history-snapshot', messageId: 'm2', snapshot: {} },
+    { type: 'result', structured_output: valid, result: '' }
+  ]), 'codebuddy'), valid)
+  const req = { model: 'm', jsonSchema: {} }
+  await assert.rejects(invokeCLI('codebuddy', req, async () => '401 Authentication required'), { code: 'AUTH' })
+  await assert.rejects(invokeCLI('doubao', req, async () => '{"is_error":true,"result":"code 12153 触发风控"}'), { code: 'LIMIT' })
+  await assert.rejects(invokeCLI('codebuddy', req, async () => '{"is_error":true,"result":"unsupported model qwen4-max"}'), { code: 'UNSUPPORTED' })
+})
+
+test('持久会话恒定前缀与恒定 Schema 跨回合零漂移，续话仅发增量并覆盖同回合纠错与终局复盘', () => {
+  const s = game()
+  const c1 = context(s, 4, 'check')
+  const p1 = compileSessionPrompts(c1, null)
+  assert.deepEqual(p1.jsonSchema, SESSION_SCHEMA)
+  assert.deepEqual(p1.resumePrompt.jsonSchema, SESSION_SCHEMA)
+  assert.equal(p1.persistSession, true)
+  const cur1 = sessionCursor(c1)
+  s.history.push({ day: 2, title: '第 2 天 · 发言', speaker: 8, line: '这是新发生的第2天公开表态。' })
+  s.checks.push({ id: 4, target: 9, day: 2, result: '金水' })
+  const c2 = context(s, 4, 'speak')
+  const p2 = compileSessionPrompts(c2, cur1)
+  // 同一席位整局 systemPrompt 与 jsonSchema 字节级完全一致，吃满前缀 KV Cache
+  assert.equal(p2.systemPrompt, p1.systemPrompt)
+  assert.equal(p2.resumePrompt.systemPrompt, p1.systemPrompt)
+  assert.deepEqual(p2.resumePrompt.jsonSchema, SESSION_SCHEMA)
+  // 增量消息只含新增发言与新增查验，不再重复旧历史
+  assert.match(p2.resumePrompt.userPrompt, /这是新发生的第2天公开表态/)
+  assert.match(p2.resumePrompt.userPrompt, /"target":9/)
+  assert.doesNotMatch(p2.resumePrompt.userPrompt, /3号说自己是预言家/)
+  // 同回合纠错只发极简反馈，不重发全量战况
+  const cur2 = sessionCursor(c2)
+  const retry = compileSessionPrompts(c2, cur2, { error: '目标不合法', attempts: 1 })
+  assert.match(retry.resumePrompt.userPrompt, /第1次提交非法/)
+  assert.doesNotMatch(retry.resumePrompt.userPrompt, /局势更新/)
+  // 终局复盘附带新增公开历史与真相
+  const pg = postgameSessionPrompts({ ...s, result: '好人胜', finale: { nights: [] }, recap: [] }, 4, [], cur1)
+  assert.match(pg.resumePrompt.userPrompt, /这是新发生的第2天公开表态/)
+  assert.equal(pg.persistSession, true)
+})
+
+test('五路适配器支持持久会话 resume、Codex 槽位粘滞与换槽全量兜底，路由主备切道不串会话', async t => {
+  const dir = await realpath(await temp(t))
+  const cli = join(dir, 'sess-cli.cjs')
+  const pool = join(dir, 'sess-pool.cjs')
+  const lockDir = join(dir, 'lock')
+  const slotA = join(dir, 'slotA')
+  const slotB = join(dir, 'slotB')
+  const intlHome = join(dir, 'intl-home')
+  await mkdir(slotA); await mkdir(slotB); await mkdir(intlHome)
+  for (const [k, v] of Object.entries({
+    CODEX_LOCK_DIR: lockDir, CODEX_POOL_SCRIPT: pool, CODEX_POOL_PYTHON: process.execPath,
+    CODEX_BIN: cli, AGY_BIN: cli, CODEBUDDY_BIN: cli, CODEBUDDY_INTL_BIN: cli, DOUBAO_BIN: cli,
+    CODEBUDDY_INTL_HOME: intlHome, WEREWOLF_CODEX_DRAIN_ALL: '1',
+    WEREWOLF_AGY_COOLDOWN_MS: '0', WEREWOLF_CODEBUDDY_COOLDOWN_MS: '0',
+    WEREWOLF_CODEBUDDY_INTL_COOLDOWN_MS: '0', WEREWOLF_DOUBAO_COOLDOWN_MS: '0'
+  })) env(t, k, v)
+  await writeFile(pool, `#!/usr/bin/env node
+const fs = require('node:fs'), { join } = require('node:path')
+const args = process.argv.slice(2), cmd = args.join(' ')
+const limitA = fs.existsSync(join(__dirname, 'A.limited'))
+const sA = { label:'A', codex_home:join(__dirname,'slotA'), eligible:!limitA, cooldown_until_cst:limitA?'later':null, quota:{hourly_remaining:limitA?0:80,weekly_remaining:80,ordinary_usage_allowed:!limitA} }
+const sB = { label:'B', codex_home:join(__dirname,'slotB'), eligible:true, quota:{hourly_remaining:60,weekly_remaining:70,ordinary_usage_allowed:true} }
+if (cmd.startsWith('select')) console.log(JSON.stringify({ selected: limitA ? sB : sA }))
+else if (cmd.startsWith('status')) console.log(JSON.stringify({ slots: [sA, sB] }))
+else if (args[0] === 'mark-limited') fs.writeFileSync(join(__dirname, args[1] + '.limited'), '1')
+`, { mode: 0o700 })
+  await writeFile(cli, `#!/usr/bin/env node
+const fs = require('node:fs'), { basename } = require('node:path')
+const args = process.argv.slice(2), input = fs.readFileSync(0, 'utf8')
+const get = k => args.includes(k) ? args[args.indexOf(k) + 1] : null
+if (args[0] === 'exec') {
+  const isResume = args[1] === 'resume'
+  const slot = basename(process.env.CODEX_HOME)
+  if (isResume && input.includes('TRIGGER_LIMIT')) { console.error('429 usage limit'); process.exit(1) }
+  const tid = isResume ? args[2] : 'tid-' + slot
+  fs.writeFileSync(get('-o'), JSON.stringify({ isResume, slot, input, args }))
+  console.log(JSON.stringify({ type: 'thread.started', thread_id: tid }))
+  console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: isResume ? 90 : 0 } }))
+} else if (args.includes('stream-json')) {
+  const cid = get('--resume') || 'agy-conv-1'
+  const payload = { args, input: JSON.parse(input).message.content }
+  console.log(JSON.stringify({ event: 'init', conversation_id: cid }))
+  console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', conversation_id: cid, structured_output: payload, usage: { cache_read_tokens: get('--resume') ? 88 : 0 } } }))
+} else if (args.includes('--tools')) {
+  const sid = get('--resume') || 'cb-sess-1'
+  const payload = { args, input, persisted: !args.includes('--no-session-persistence') }
+  console.log(JSON.stringify([{ type: 'result', session_id: sid, structured_output: payload, result: '', usage: { cache_read_input_tokens: get('--resume') ? 77 : 0 } }]))
+} else {
+  const sid = get('--resume') || 'db-sess-1'
+  const payload = { args, input }
+  console.log(JSON.stringify({ type: 'result', is_error: false, session_id: sid, result: JSON.stringify(payload) }))
+}
+`, { mode: 0o700 })
+
+  const base = { systemPrompt: 'SYS', userPrompt: 'FULL', jsonSchema: SESSION_SCHEMA, persistSession: true, timeoutMs: 5000 }
+  // 1. Codex 首次建会话 -> 粘滞原槽位 resume -> 槽位限额自动换槽并回退全量 prompt 重建新线程
+  const c1 = await codex({ ...base, model: 'gpt-6.3-astra', effort: 'high' })
+  assert.equal(c1.sessionId, 'tid-slotA')
+  assert.equal(c1.slotLabel, 'A')
+  assert.equal(c1.data.isResume, false)
+  const c2 = await codex({ ...base, model: 'gpt-6.3-astra', effort: 'high', userPrompt: 'DELTA', fullPrompt: 'SYS\n\nFULL', sessionId: c1.sessionId, preferredSlot: c1.slotLabel })
+  assert.equal(c2.sessionId, 'tid-slotA')
+  assert.equal(c2.slotLabel, 'A')
+  assert.equal(c2.data.isResume, true)
+  assert.equal(c2.data.input, 'DELTA')
+  assert.ok(!c2.data.args.includes('--no-subagents'))
+  assert.equal(c2.usage.cached_input_tokens, 90)
+  const c3 = await codex({ ...base, model: 'gpt-6.3-astra', effort: 'high', userPrompt: 'TRIGGER_LIMIT', fullPrompt: 'SYS\n\nFULL_REBUILD', sessionId: c1.sessionId, preferredSlot: c1.slotLabel })
+  assert.equal(c3.slotLabel, 'B')
+  assert.equal(c3.sessionId, 'tid-slotB')
+  assert.equal(c3.data.isResume, false)
+  assert.equal(c3.data.input, 'SYS\n\nFULL_REBUILD')
+
+  // 2. CodeBuddy / CodeBuddy-Intl / AGY / Doubao 均支持建会话与续话提取 sessionId
+  for (const [fn, model, sid] of [
+    [codebuddy, 'kimi-k3.2-flash', 'cb-sess-1'],
+    [codebuddyIntl, 'deepseek-v4.1-flash', 'cb-sess-1'],
+    [agy, 'gemini-4-hydrogen-high', 'agy-conv-1'],
+    [doubao, 'person-glm-5-4', 'db-sess-1']
+  ]) {
+    const r1 = await fn({ ...base, model })
+    assert.equal(r1.sessionId, sid)
+    if (fn === codebuddy || fn === codebuddyIntl) assert.equal(r1.data.persisted, true)
+    const r2 = await fn({ ...base, model, userPrompt: 'DELTA_ONLY', sessionId: r1.sessionId })
+    assert.equal(r2.sessionId, sid)
+    assert.ok(r2.data.args.includes('--resume'))
+    assert.ok(r2.data.input.includes('DELTA_ONLY') && !r2.data.input.includes('SYS'))
+  }
+
+  // 3. 路由器：主通道续话失败自动同路全量重建；主通道 AUTH 秒切热备自动不传主 sessionId 而走全量，后续热备稳续自身 sessionId
+  const log = []
+  const rtr = createRouter({ lockDir, executors: {
+    codebuddy: async opts => {
+      log.push({ p: 'cb', sid: opts.sessionId, u: opts.userPrompt })
+      if (opts.userPrompt === 'FAIL_RESUME' && opts.sessionId) throw Error('session missing')
+      if (opts.userPrompt === 'FORCE_AUTH') throw Object.assign(Error('401'), { code: 'AUTH' })
+      return { provider: 'codebuddy', model: opts.model, sessionId: 'cb-new', data: { ok: true } }
+    },
+    doubao: async opts => {
+      log.push({ p: 'db', sid: opts.sessionId, u: opts.userPrompt })
+      return { provider: 'doubao', model: opts.model, sessionId: opts.sessionId || 'db-new', data: { ok: true } }
+    }
+  } })
+  const healed = await rtr.invoke(7, {
+    systemPrompt: 'SYS', userPrompt: 'FULL_HEAL', jsonSchema: SESSION_SCHEMA, persistSession: true,
+    session: { provider: 'codebuddy', model: 'kimi-k3.2-flash', sessionId: 'cb-old' },
+    resumePrompt: { systemPrompt: 'SYS', userPrompt: 'FAIL_RESUME', jsonSchema: SESSION_SCHEMA }
+  })
+  assert.equal(healed.sessionId, 'cb-new')
+  assert.deepEqual(log.slice(0, 2), [
+    { p: 'cb', sid: 'cb-old', u: 'FAIL_RESUME' },
+    { p: 'cb', sid: undefined, u: 'FULL_HEAL' }
+  ])
+  log.length = 0
+  const switched = await rtr.invoke(7, {
+    systemPrompt: 'SYS', userPrompt: 'FULL_DB', jsonSchema: SESSION_SCHEMA, persistSession: true,
+    session: { provider: 'codebuddy', model: 'kimi-k3.2-flash', sessionId: 'cb-old' },
+    resumePrompt: { systemPrompt: 'SYS', userPrompt: 'FORCE_AUTH', jsonSchema: SESSION_SCHEMA }
+  })
+  assert.equal(switched.provider, 'doubao')
+  assert.equal(switched.sessionId, 'db-new')
+  assert.deepEqual(log, [
+    { p: 'cb', sid: 'cb-old', u: 'FORCE_AUTH' },
+    { p: 'db', sid: undefined, u: 'FULL_DB' }
+  ])
+  log.length = 0
+  const keptBackup = await rtr.invoke(7, {
+    systemPrompt: 'SYS', userPrompt: 'FORCE_AUTH', jsonSchema: SESSION_SCHEMA, persistSession: true,
+    session: { provider: 'doubao', model: 'person-kimi-k3-2-flash', sessionId: 'db-new' },
+    resumePrompt: { systemPrompt: 'SYS', userPrompt: 'DELTA_DB', jsonSchema: SESSION_SCHEMA }
+  })
+  assert.equal(keptBackup.sessionId, 'db-new')
+  assert.deepEqual(log, [
+    { p: 'cb', sid: undefined, u: 'FORCE_AUTH' },
+    { p: 'db', sid: 'db-new', u: 'DELTA_DB' }
+  ])
+})
+
+test('关闭警长与焦点对质时提示词不含警徽幻觉，守卫与女巫明确同守同救平安无奶穿', () => {
+  const s = game()
+  s.config = { ...preset(12), sheriff: false, focus: false }
+  const civ = compileSessionPrompts(context(s, 8, 'speak'), null)
+  const rulesOnly = civ.systemPrompt.split('\n').filter(line => !/^(?:禁用晦涩|请直接说)/.test(line)).join('\n')
+  assert.doesNotMatch(rulesOnly, /警徽|警长/)
+  assert.match(civ.systemPrompt, /此前所有已结束对局/)
+  const guardPrompt = compileSessionPrompts(context(s, 7, 'guard'), null)
+  assert.match(guardPrompt.systemPrompt, /同守同救.*平安存活.*无奶穿/)
+  assert.doesNotMatch(guardPrompt.systemPrompt, /反而会死|冲突风险/)
+  const voteNoSheriff = compilePrompts(context(s, 8, 'vote'))
+  assert.doesNotMatch(voteNoSheriff.systemPrompt, /警长有效放逐票|警徽与话语权的争夺/)
 })
