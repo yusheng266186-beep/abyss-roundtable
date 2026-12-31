@@ -273,7 +273,7 @@ export function report(f,stream,live=false,cloud) {
     <div class="recap" id="recap" inert>
       ${finaleMvp(f,ratings)}
       <h3>${icon('卷宗')}全席身份与命运 <small>点选底牌查看角色档案</small></h3>${finaleRoster(f,ratings)}
-      ${scoringRules([ratings.version])}
+      ${scoringRules([ratings.version],ratings.version)}
       <div id="postgame">${reviewSection(f)}</div>
       <section>${finaleTimeline(f)}${finaleAwards(f)}</section>
       <div class="columns"><div><h3>${icon('轮次')}逐夜行动与实际死因</h3>${finaleNights(f) || empty('暂无逐夜记录')}</div>
@@ -491,6 +491,13 @@ function seriesOverview(o) {
   </div>`
 }
 
+function starBadge(stars) {
+  if (!Number.isInteger(stars) || stars<1 || stars>5) return ''
+  const label=stars>=5?'必看神局':stars===4?'高能局':stars+'星推荐'
+  const filled='★'.repeat(stars),empty='☆'.repeat(5-stars)
+  return `<span class="rec-stars" data-stars="${stars}" aria-label="推荐指数 ${stars} 星 · ${label}" title="推荐指数 ${stars}/5 · ${label}"><i>${filled}${empty?'<em>'+empty+'</em>':''}</i><span class="rec-stars-label">${label}</span></span>`
+}
+
 function seriesReview({overview:o,matches,meta,records}) {
   const {first,second}=o.evolution
   const half=(label,p)=>`<article><header>${label} · ${p.games} 局 <b>毒狼 ${percent(p.poisonRate)}</b></header>
@@ -506,7 +513,7 @@ function seriesReview({overview:o,matches,meta,records}) {
     </div>
     <div class="series-records">${records.map(medal).join('')}</div>
     ${meta.summary?`<p class="series-summary">${safe(meta.summary)}</p>`:''}
-    <div class="series-highlights">${meta.highlights?.map(h=>`<article><header>${safe(h.title)}</header><p>${safe(h.text)}</p></article>`).join('') || ''}</div>
+    <div class="series-highlights">${meta.highlights?.map(h=>`<article><header><span>${safe(h.title)}</span>${starBadge(h.stars)}</header><p>${safe(h.text)}</p></article>`).join('') || ''}</div>
   </section>`
 }
 
@@ -516,7 +523,7 @@ function seriesSchedule(matches,cloud,highlights=[]) {
   const byMatch=new Map()
   for (const h of highlights || []) {
     const hit=/^第\s*(\d+)\s*局(?:\s*[·:：—-]\s*)?(.*)$/.exec(h?.title || '')
-    if (hit) byMatch.set(Number(hit[1]),{title:hit[2].trim() || h.title,text:h.text || ''})
+    if (hit) byMatch.set(Number(hit[1]),{title:hit[2].trim() || h.title,text:h.text || '',stars:h.stars})
   }
   return `<section id="series-schedule"><h3>${icon('recording')}${countText(matches.length)}局赛程与回放</h3>
     ${matches.map(m=>{
@@ -525,32 +532,39 @@ function seriesSchedule(matches,cloud,highlights=[]) {
       <strong>第 ${m.matchNo} 局</strong><span data-result="${safe(m.result)}">${safe(m.result)}</span>
       <small>${m.days} 轮 · ${m.audioCount} 段原声</small>
       ${winner('MVP',m.mvp)}${winner('SVP',m.svp)}${watchButtons(m.gameId,false,cloud)}
-      ${note?`<div class="match-highlight"><b>${safe(note.title)}</b><span>${safe(note.text)}</span></div>`:''}
+      ${note?`<div class="match-highlight">${starBadge(note.stars)}<b>${safe(note.title)}</b><span>${safe(note.text)}</span></div>`:''}
       ${m.substitutes?.map(s=>`<small class="substitute">${s.id} 号 · 替补代打 · ${safe(s.actualModels.join('、'))} · 不计入模型排名</small>`).join('') || ''}
     </article>`}).join('')}</section>`
 }
 
-export function scoringRules(versions=[RATING_VERSION]) {
-  const sections=[...new Set(versions)].map(version=>{
-    const v4=version>=4,v3=version>=3
-    return `<section><h4>单局评分（v${version}）</h4>
+export function scoringRules(versions=[RATING_VERSION],seriesVersion) {
+  const list=[...new Set(versions)]
+  const v5Board=(seriesVersion ?? (list.length && list.every(v=>v===5)?5:4))>=5
+  const sections=list.map(version=>{
+    const v5=version>=5,v4=version>=4,v3=version>=3
+    return `<section><h4>单局评分（v${version}${v5?' · 十二席校准版':''}）</h4>
       <p>基础 62 分，胜 +7，和 +3，存活 +2。公开有效发言加 2 分再按次数各加 1 分，最多 +5，平民另 +1。有发言轮却全过 -6。超过 88 的部分除以 2.5 后四舍五入，总分限 50～99。</p>
       <p>${v4?'每日初票与复票合并计一次最终有效票。连续弃票至少两次且全局零投狼 -3。':'初票和复票分别计分。'}好人投狼 +5，误投民 -2、神 -3，复票改投中狼另 +3，关键半票 +4。平民零投错且${v4?'至多弃票一次':'从未弃票'}，命中一次另 +2，多次另 +5。</p>
       <p>${v3?'女巫首夜救民 +2、救神 +6，次夜起 +12。守卫首夜 +16、次夜起 +12。':'女巫首夜救人 +6、次夜起 +10。守卫挡刀 +12。'}
-      ${v4?'同守同救平安，首夜救民 +2、救神 +5，守卫 +12，次夜起双方各 +9。误救自刀狼 -4。':'同守同救不计保护分。'}毒狼 +12、误毒 -10。猎人带狼 +13、误射 -10。预言家验出已出局狼 +10、活狼 +7、好人 +3，同席不重复。</p>
-      <p>${v3?'狼人自刀骗药 +8。':''}${v4?'夜刀击杀神职，在场狼每人 +3，最多 +6。':''}狼人投好人 +3，放逐神职额外 +6、平民 +4。对质脱身每次 +3，最多 +6。潜伏每轮 +2，最多 +${v3?4:6}，避票每次 +2，最多 +${v3?3:4}。</p>
-      <p>当选警长，狼人 +6，${v3?'好人':'预言家'} +3。交徽同阵营 +4（预言家 +5），交给敌方 -2。</p>
+      ${v4?'同守同救平安，首夜救民 +2、救神 +5，守卫 +12，次夜起双方各 +9。误救自刀狼 -4。':'同守同救不计保护分。'}${v5?'毒狼 +12、误毒民 -10、误毒神 -14。猎人带狼 +13、误射民 -10、误射神 -14；误毒或误射神职者取消当场败方 SVP 资格。预言家验出已出局狼 +10、活狼 +8、好人 +4，同席不重复。':'毒狼 +12、误毒 -10。猎人带狼 +13、误射 -10。预言家验出已出局狼 +10、活狼 +7、好人 +3，同席不重复。'}</p>
+      <p>${v3?'狼人自刀骗药 +8。':''}${v4 && !v5?'夜刀击杀神职，在场狼每人 +3，最多 +6。':v5?'取消全狼共享夜刀杀神分。':''}狼人投好人 +${v5?2:3}，放逐神职额外 +${v5?4:6}、平民 +${v5?2:4}。对质脱身每次 +3，最多 +6。潜伏每轮 +${v5?1:2}，最多 +${v5?2:v3?4:6}，避票每次 +${v5?1:2}，最多 +${v5?2:v3?3:4}。</p>
+      <p>当选警长，狼人 +${v5?5:6}，${v5?'好人 +4':(v3?'好人':'预言家')+' +3'}。交徽同阵营 +4（预言家 +5），交给敌方 -2。</p>
     </section>`
   })
-  return `<details class="scoring-rules">
-    <summary>${icon('卷宗')}计分与排位规则 ${icon('fold')}</summary>
-    <div>${sections.join('')}
-      <section><h4>多局综合榜</h4>
+  const boardRules=v5Board
+    ? `<section><h4>多局综合榜（v5 校准版 · 仅本合集生效）</h4>
+        <p>为压制小样本阵营偏差，好人和狼人各补 2 局本阵营全场均分（贝叶斯先验 k = 2）。<br>按各局理论阵营占比均值加权，十二人局为 2/3 好人 + 1/3 狼人。</p>
+        <p>综合实力分 = 均衡加权分 + 荣誉分 + 稳定性修正。<br>荣誉分 = MVP 率 × 3.5 + SVP 率 × 1.5（打满十局，1 次 MVP +0.35 分，1 次 SVP +0.15 分）。<br>稳定性修正：全程最低分 ≥ 72（零崩盘）奖 +0.5 分；每出现 1 场 &lt; 65 大崩盘扣 0.3 分，上限扣 1.2 分。</p>
+        <p>同型号换通道照常计分；跨模型代打席次不计入模型排名和跨局经验。<br>综合分相同，依次比较 MVP 次数、总胜率、单局最高分，最后按模型名升序。</p>
+      </section>`
+    : `<section><h4>多局综合榜</h4>
         <p>为减少抽签影响，好人和狼人各补一局，分数取全场该阵营的均分。<br>按各局理论阵营占比的平均值加权，九人局为 2/3 好人 + 1/3 狼人。</p>
         <p>综合实力分 = 加权分 + 荣誉分。荣誉分 = MVP 率 × 8 + SVP 率 × 3。<br>打满十局，一次 MVP 加 0.8 分，一次 SVP 加 0.3 分。</p>
         <p>同型号换通道照常计分。跨模型代打席次不计入模型排名和跨局经验。<br>同型号多席按席次计算，原始均分只计算有效席次的单局分数。<br>综合分相同，依次比较 MVP 次数、总胜率、单局最高分，最后按模型名升序。</p>
-      </section>
-    </div>
+      </section>`
+  return `<details class="scoring-rules">
+    <summary>${icon('卷宗')}计分与排位规则 ${icon('fold')}</summary>
+    <div>${sections.join('')}${boardRules}</div>
   </details>`
 }
 
@@ -566,7 +580,7 @@ export function seriesPanel(detail,cloud) {
       <section id="series-ranking">
         <div class="ranking-heading"><h3>${icon('星盘')}${countText(leaderboard.length)}席综合实力排行榜
           <small>阵营胜率旁为<span class="camp-count">胜局 / 出场局数</span><span class="camp-avg">该阵营原始均分</span></small></h3>
-          ${scoringRules(matches.map(m=>m.ratingVersion ?? RATING_VERSION))}</div>
+          ${scoringRules(matches.map(m=>m.ratingVersion ?? RATING_VERSION),meta.ratingVersion)}</div>
         ${seriesLeaderboard(leaderboard)}</section>
       ${seriesReview(detail)}${seriesSchedule(matches,cloud,meta.highlights)}
     </div>`

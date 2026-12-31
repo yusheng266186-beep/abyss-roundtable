@@ -3,11 +3,27 @@ import {GODS,stripVoiceTags} from './protocol.js'
 export const RATING_VERSION = 4
 export const RATING_V3_SINCE = Date.parse('2026-12-28T13:00:00Z')
 export const RATING_V4_SINCE = Date.parse('2026-12-30T14:40:00Z')
+// 十二席百模大乱斗十局合集专属校准版（v5），不影响旧合集与历史录像的 v2/v3/v4 归档评分。
+export const V5_SERIES_GAMES = new Set([
+  '21817214-631b-4749-a709-cabb81450b0d',
+  '3c397c2b-a1c9-4435-b2a3-77511a4f76a5',
+  'e5ed8e54-2031-4dfc-99cc-ca56b92aac89',
+  '3e1434b4-9ea6-466d-a070-a648c56ec2df',
+  '07c71f74-4f6a-4853-9191-b9bba6d96f1e',
+  '68f69269-6390-4fd6-8afa-da70f1dd5c5c',
+  '644f2442-9270-42a5-8a14-092fd5463c31',
+  'd74a960e-e5bf-4f1d-9b3c-afdf23d1fbe0',
+  '9700d18f-8fdf-4e23-bc13-1dee3094eab7',
+  '70444b14-bda1-4530-a861-884e63d029ae'
+])
 
-// 保留已封存的 v2/v3/v4 归档评分；无版本号的旧录像按时间戳还原原版本，防止历史榜单漂移。
-export function resolveReplayRatings(view,{createdAt}={}) {
+// 保留已封存的 v2/v3/v4 归档评分；仅十二席十局合集（或显式指定 v5）启用校准评分，防止历史榜单漂移。
+export function resolveReplayRatings(view,{createdAt,version}={}) {
   const ratings=view?.finale?.ratings
   const ver=ratings?.version
+  if (version===5 || V5_SERIES_GAMES.has(view?.game)) {
+    return ver===5?ratings:rateMatch(view,5)
+  }
   if (Number.isInteger(ver) && ver>=2 && ver<=RATING_VERSION) return ratings
   const stamp=createdAt ?? view?.createdAt
   if (typeof stamp==='string') {
@@ -73,15 +89,17 @@ function exitDay(id,history,nights) {
     nights.find(n=>n.deaths?.some(d=>d.id===id))?.day ?? Infinity
 }
 
-function skillPoints(id,role,{roles,history=[],alive=[]},nights,note,version=RATING_VERSION) {
+function skillPoints(id,role,{roles,history=[],alive=[]},nights,note,version=RATING_VERSION,flags) {
   let points=0
   const wolf=target=>roles[target]==='狼人'
-  const v3=version>=3,v4=version>=4
+  const v3=version>=3,v4=version>=4,v5=version>=5
   if (role==='猎人') {
     const target=history.find(h=>h.shot?.[0]===id)?.shot[1]
     if (!roles[target]) return 0
-    note(wolf(target)?'一枪带狼':'误射好人','开枪带走了'+target+'号'+roles[target])
-    return wolf(target)?13:-10
+    const friendlyGod=!wolf(target) && GODS.includes(roles[target])
+    if (v5 && friendlyGod && flags) flags.friendlyGodKill=true
+    note(wolf(target)?'一枪带狼':v5 && friendlyGod?'误射神职':'误射好人','开枪带走了'+target+'号'+roles[target])
+    return wolf(target)?13:(v5 && friendlyGod?-14:-10)
   }
   if (role==='预言家') {
     // 同一席重复查验没有增加新信息。
@@ -97,7 +115,7 @@ function skillPoints(id,role,{roles,history=[],alive=[]},nights,note,version=RAT
     if (out.size) note('查杀出局',describe(out,'狼人')+'且已出局')
     if (wolves.size) note('查出狼人',describe(wolves,'狼人'))
     if (good.size) note('验明好人',describe(good,'好人'))
-    return 10*out.size+7*wolves.size+3*good.size
+    return 10*out.size+(v5?8:7)*wolves.size+(v5?4:3)*good.size
   }
   const wolfExit=role==='狼人'?exitDay(id,history,nights):Infinity
   let godKills=0
@@ -107,7 +125,7 @@ function skillPoints(id,role,{roles,history=[],alive=[]},nights,note,version=RAT
       points+=8
       note('自刀骗药','自刀骗出女巫解药并安然活过当夜')
     }
-    if (v4 && role==='狼人' && knife && GODS.includes(roles[knife]) && !n.legacy &&
+    if (v4 && !v5 && role==='狼人' && knife && GODS.includes(roles[knife]) && !n.legacy &&
         (n.day ?? 1)<=wolfExit && n.deaths?.some(d=>d.id===knife && d.cause==='刀死')) {
       godKills++
     }
@@ -125,8 +143,10 @@ function skillPoints(id,role,{roles,history=[],alive=[]},nights,note,version=RAT
         note('误救狼人','解药误救了自刀的'+save+'号狼人')
       }
       if (roles[poison] && n.deaths?.some(d=>d.id===poison && d.cause==='毒死')) {
-        points+=wolf(poison)?12:-10
-        note(wolf(poison)?'毒中狼人':'误毒好人','用毒药带走了'+poison+'号'+roles[poison])
+        const friendlyGod=!wolf(poison) && GODS.includes(roles[poison])
+        if (v5 && friendlyGod && flags) flags.friendlyGodKill=true
+        points+=wolf(poison)?12:(v5 && friendlyGod?-14:-10)
+        note(wolf(poison)?'毒中狼人':v5 && friendlyGod?'误毒神职':'误毒好人','用毒药带走了'+poison+'号'+roles[poison])
       }
     }
     if (role==='守卫' && protectedGood(n,roles,'guard',version)) {
@@ -146,7 +166,7 @@ function skillPoints(id,role,{roles,history=[],alive=[]},nights,note,version=RAT
 }
 
 function votePoints(id,role,{roles,history=[]},nights,exiles,note,version=RATING_VERSION) {
-  const wolf=role==='狼人',v3=version>=3,v4=version>=4
+  const wolf=role==='狼人',v3=version>=3,v4=version>=4,v5=version>=5
   let points=0,hits=0,misses=0,avoided=0,passes=0,highlight=false
   // 黎明出局和放逐后的枪决都不能算作潜伏过了这一天。复票不另算一天。
   const exit=wolf && exitDay(id,history,nights)
@@ -156,7 +176,7 @@ function votePoints(id,role,{roles,history=[]},nights,exiles,note,version=RATING
   for (const {ballot:b,day,title,speaker,line} of history) {
     if (!speaker) {
       if ((v3 || wolf || role==='预言家') && +line?.match(/^(\d+)\s*号当选/)?.[1]===id) {
-        points+=wolf?6:3
+        points+=wolf?(v5?5:6):(v5?4:3)
         note(wolf?'悍跳夺徽':role==='预言家'?'警长带队':'带队夺徽','在竞选中当选警长')
       }
       const transfer=line?.match(/^(\d+)\s*号交徽给(\d+)\s*号[。.]?$/)
@@ -225,7 +245,7 @@ function votePoints(id,role,{roles,history=[]},nights,exiles,note,version=RATING
         continue
       }
       hits++
-      points+=wolf?3:5
+      points+=wolf?(v5?2:3):5
       if (!wolf && revoteEntry && revote.changes?.some(c=>c.id===id)) {
         points+=3
         highlight=true
@@ -238,7 +258,7 @@ function votePoints(id,role,{roles,history=[]},nights,exiles,note,version=RATING
       }
       if (wolf && exiles.get(day)===target) {
         const god=GODS.includes(roles[target])
-        points+=god?6:4
+        points+=god?(v5?4:6):(v5?2:4)
         highlight=true
         note(god?'抗推神职':'放逐好人','投给了随后被放逐的'+target+'号'+roles[target])
       }
@@ -246,7 +266,7 @@ function votePoints(id,role,{roles,history=[]},nights,exiles,note,version=RATING
   }
   if (escaped) note('对质脱身','参与对质后有'+escaped+'轮未被放逐')
   if (hidden) note('潜伏隐匿','在'+hidden+'轮放逐结束后仍在场')
-  points+=Math.min(6,escaped*3)+Math.min(v3?4:6,hidden*2)
+  points+=Math.min(6,escaped*3)+Math.min(v5?2:v3?4:6,hidden*(v5?1:2))
   const accurate=role==='平民' && hits>0 && !misses && (v4?passes<=1:!passes)
   const steady=accurate && hits>=2
   if (accurate) points+=steady?5:2
@@ -260,7 +280,7 @@ function votePoints(id,role,{roles,history=[]},nights,exiles,note,version=RATING
   } else if (!hits && misses) note(wolf?'投向狼队':'投向好人','放逐时有'+misses+'次投给了'+(wolf?'狼人':'好人'))
   if (avoided) note('避开选票','有'+avoided+'次放逐投票未收到选票')
   else if (!hits && !misses && passes && !(v4 && !wolf && maxPassStreak>=2)) note('放逐弃票','放逐时弃票'+passes+'次')
-  return points+Math.min(v3?3:4,avoided*2)
+  return points+Math.min(v5?2:v3?3:4,avoided*(v5?1:2))
 }
 
 export const grade=score=>score>=90?'S':score>=82?'A+':score>=74?'A':score>=65?'B':'C'
@@ -299,6 +319,7 @@ export function rateMatch(view,version=RATING_VERSION) {
   if (view.history?.some(h=>!h.day)) view={...view,history:datedHistory(view.history)}
   const {result,roles,alive=[],history=[],badge}=view
   const nights=nightRecords(view),draw=result==='和局',seats={}
+  const v5=version>=5,disqualifiedSvp=new Set()
   const exiles=new Map()
   for (const h of history) {
     if (h.gone?.length && !h.shot && /放逐/.test(h.title)) exiles.set(h.day,h.gone[0])
@@ -308,8 +329,10 @@ export function rateMatch(view,version=RATING_VERSION) {
     const won=result===camp+'胜',live=alive.includes(id)
     const facts=new Map()
     const note=(tag,text)=>{ if (facts.size<2 && !facts.has(tag)) facts.set(tag,text) }
+    const flags={}
     let points=62+(won?7:draw?3:0)+(live?2:0)
-    points+=skillPoints(id,role,view,nights,note,version)
+    points+=skillPoints(id,role,view,nights,note,version,flags)
+    if (v5 && flags.friendlyGodKill) disqualifiedSvp.add(id)
     points+=votePoints(id,role,view,nights,exiles,note,version)
     const turns=history.filter(h=>h.speaker===id).map(h=>stripVoiceTags(h.line || '').replace(/[\p{P}\s]/gu,'')).filter(Boolean)
     const speeches=turns.filter(line=>!/^过+$/.test(line)).length
@@ -330,7 +353,7 @@ export function rateMatch(view,version=RATING_VERSION) {
   const ranking=Object.values(seats).sort((a,b)=>b.score-a.score || b.won-a.won ||
     alive.includes(b.id)-alive.includes(a.id) || a.id-b.id).map(s=>s.id)
   const mvp=ranking.find(id=>seats[id].won) ?? ranking[0]
-  const svp=draw?0:ranking.find(id=>!seats[id].won) || 0
+  const svp=draw?0:((v5?ranking.find(id=>!seats[id].won && !disqualifiedSvp.has(id)):0) || ranking.find(id=>!seats[id].won) || 0)
   seats[mvp].title='MVP'
   if (svp) seats[svp].title='SVP'
   return {version,mvp,svp,ranking,seats}

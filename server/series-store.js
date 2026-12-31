@@ -5,11 +5,13 @@ import { summarizeSeries } from '../web/js/series.js'
 import { atomic, rejectLink, validId } from './recorder.js'
 
 function manifest(data, id) {
-  const { title, subtitle = '', createdAt, summary = '', highlights = [], gameIds, efforts, effectiveEffort } = data || {}
+  const { title, subtitle = '', createdAt, summary = '', highlights = [], gameIds, efforts, effectiveEffort, ratingVersion } = data || {}
   if (data?.id !== id || typeof title !== 'string' || !title.trim() || typeof subtitle !== 'string' ||
       typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt)) || typeof summary !== 'string' ||
-      !Array.isArray(highlights) || !highlights.every(h => typeof h?.title === 'string' && typeof h.text === 'string') ||
+      !Array.isArray(highlights) || !highlights.every(h => typeof h?.title === 'string' && typeof h.text === 'string' &&
+        (h.stars === undefined || Number.isInteger(h.stars) && h.stars >= 1 && h.stars <= 5)) ||
       !Array.isArray(gameIds) || !gameIds.length || !gameIds.every(validId) || new Set(gameIds).size !== gameIds.length ||
+      (ratingVersion !== undefined && (!Number.isInteger(ratingVersion) || ratingVersion < 2 || ratingVersion > 5)) ||
       (effectiveEffort !== undefined && (!effectiveEffort || typeof effectiveEffort !== 'object' ||
         Array.isArray(effectiveEffort) || Object.entries(effectiveEffort).some(([game, level]) =>
           !gameIds.includes(game) || !EFFORTS.includes(level)))) ||
@@ -17,7 +19,8 @@ function manifest(data, id) {
     throw new RangeError('合集清单无效')
   }
   return { id, title, subtitle, createdAt, summary,
-    highlights: highlights.map(({ title, text }) => ({ title, text })), gameIds,
+    ...(ratingVersion !== undefined && { ratingVersion }),
+    highlights: highlights.map(({ title, text, stars }) => ({ title, text, ...(stars !== undefined && { stars }) })), gameIds,
     ...(effectiveEffort && { effectiveEffort }),
     ...(efforts ? { efforts: { ...efforts } } : null) }
 }

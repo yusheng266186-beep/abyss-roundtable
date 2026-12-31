@@ -598,24 +598,95 @@ test('P1-12、P3-02 规则文档与面板同步，旧版和混合赛制分别说
   for (const key of ['effectiveEffort','crossModelSubstituted','persistentSession','单局 v4']) assert.ok(contract.includes(key))
 })
 
-test('合集赛程卡片自动展示按局剧名与亮点，并兼容无分集标题的旧合集', () => {
+test('合集赛程卡片自动展示按局剧名、推荐星标与亮点，并兼容无分集标题的旧合集', () => {
   const f = ended()
   const base = summarizeSeries({
     id: 'test-series', title: '十二席大乱斗', createdAt: new Date().toISOString(),
     highlights: [
-      { title: '第 1 局 · 《祸从口出：四狼覆灭》', text: '1号狼漏嘴自爆刀口，4号平民四投四中带队赢。' },
-      { title: '总览高光', text: '不绑定局次的旧式合集亮点。' }
+      { title: '第 1 局 · 《祸从口出：四狼覆灭》', stars: 5, text: '1号狼漏嘴自爆刀口，4号平民四投四中带队赢。' },
+      { title: '总览高光', stars: 4, text: '不绑定局次的旧式合集亮点。' }
     ]
   }, [{ matchNo: 1, gameId: f.game, meta: { createdAt: new Date().toISOString(), audioCount: 10 }, endFrame: f }])
   const html = seriesPanel(base, { demo: true })
   assert.match(html, /class="match-highlight"/)
   assert.match(html, /《祸从口出：四狼覆灭》/)
   assert.match(html, /1号狼漏嘴自爆刀口/)
+  assert.match(html, /class="rec-stars" data-stars="5"/)
+  assert.match(html, /必看神局/)
+  assert.match(html, /class="rec-stars" data-stars="4"/)
+  assert.match(html, /高能局/)
   assert.match(html, /class="podium-model"/)
   assert.match(html, /class="series-board-wrap"/)
   const legacy = summarizeSeries({
     id: 'legacy-series', title: '旧合集', createdAt: new Date().toISOString(),
     highlights: [{ title: '八胜登顶', text: '旧式总览亮点' }]
   }, [{ matchNo: 1, gameId: f.game, meta: { createdAt: new Date().toISOString(), audioCount: 10 }, endFrame: f }])
-  assert.doesNotMatch(seriesPanel(legacy, { demo: true }), /class="match-highlight"/)
+  const legacyHtml = seriesPanel(legacy, { demo: true })
+  assert.doesNotMatch(legacyHtml, /class="match-highlight"/)
+  assert.doesNotMatch(legacyHtml, /class="rec-stars"/)
+  assert.doesNotMatch(legacyHtml, /v5 校准版/)
+})
+
+test('十二席十局专属 v5 校准评分：压平狼队通胀、误毒神职禁 SVP、k=2 与稳定性修正且旧合集零漂移', () => {
+  const frame = {
+    ...ended(),
+    config: preset(6),
+    result: '狼人胜',
+    roles: { 1:'狼人', 2:'女巫', 3:'猎人', 4:'预言家', 5:'平民', 6:'平民' },
+    alive: [1, 2],
+    finale: {
+      nights: [
+        { day: 1, knife: 4, guard: 0, save: 0, poison: 0, check: { id: 4, target: 5, result: '金水' }, deaths: [{ id: 4, cause: '刀死' }] },
+        { day: 2, knife: 5, guard: 0, save: 5, poison: 0, deaths: [] },
+        { day: 3, knife: 0, guard: 0, save: 0, poison: 3, deaths: [{ id: 3, cause: '毒死' }] }
+      ]
+    },
+    history: [
+      { day: 1, speaker: 1, title: '白天发言', line: '我归票 6 号。' },
+      { day: 1, speaker: 2, title: '白天发言', line: '我昨天救了 5 号，我觉得 1 号像狼。' },
+      { day: 1, speaker: 5, title: '白天发言', line: '我出 1 号。' },
+      { day: 1, title: '亮票', ballot: { kind: 'vote', day: 1, votes: [
+        { id: 1, target: 6, weight: 1 }, { id: 2, target: 1, weight: 1 },
+        { id: 3, target: 6, weight: 1 }, { id: 5, target: 1, weight: 1 }, { id: 6, target: 1, weight: 1 }
+      ], totals: { 1: 3, 6: 2 }, leaders: [1], excluded: [] } },
+      { day: 1, title: '放逐结算', gone: [6] },
+      { day: 2, speaker: 2, title: '白天发言', line: '我继续投 1 号。' },
+      { day: 2, title: '亮票', ballot: { kind: 'vote', day: 2, votes: [
+        { id: 1, target: 5, weight: 1 }, { id: 2, target: 1, weight: 1 }, { id: 5, target: 0, weight: 1 }
+      ], totals: { 1: 1, 5: 1 }, leaders: [1, 5], excluded: [] } }
+    ]
+  }
+  const v4 = rateMatch(frame, 4)
+  const v5 = rateMatch(frame, 5)
+  assert.equal(v4.version, 4)
+  assert.equal(v5.version, 5)
+  // v5 取消狼人夜刀杀神分并下调狼人票分/潜伏/避票，狼人 1 号分显著低于 v4
+  assert.ok(v5.seats[1].score < v4.seats[1].score)
+  // v5 预言家验好人从 +3 升至 +4
+  assert.equal(v5.seats[4].score - v4.seats[4].score, 1)
+  // v5 女巫误毒神职（3号猎人）扣 -14（比 v4 多扣 4 分），且即使分数仍是败方第一也会被取消 SVP 资格
+  assert.equal(v4.seats[2].score - v5.seats[2].score, 4)
+  assert.ok(v5.seats[2].score > v5.seats[5].score)
+  assert.ok(v5.seats[2].tags.includes('误毒神职'))
+  assert.equal(v4.svp, 2)
+  assert.notEqual(v5.svp, 2)
+  assert.equal(v5.svp, 5)
+  // v5 规则文案与多局综合榜稳定性修正验证
+  const rulesHtml = scoringRules([5], 5)
+  assert.match(rulesHtml, /单局评分（v5 · 十二席校准版）/)
+  assert.match(rulesHtml, /多局综合榜（v5 校准版 · 仅本合集生效）/)
+  assert.match(rulesHtml, /取消当场败方 SVP 资格/)
+  assert.match(rulesHtml, /贝叶斯先验 k = 2/)
+  assert.doesNotMatch(scoringRules([4], 4), /十二席校准版|贝叶斯先验 k = 2/)
+  // 多局综合榜：声明 ratingVersion: 5 时启用 k=2 + (3.5*mvp+1.5*svp)/games + 稳定性修正；旧合集保持原公式
+  const v5Series = summarizeSeries({ id: 's5', title: 'v5 测试', ratingVersion: 5, createdAt: new Date().toISOString() },
+    [{ matchNo: 1, gameId: frame.game, meta: { createdAt: new Date().toISOString(), audioCount: 1 }, endFrame: frame }])
+  const v4Series = summarizeSeries({ id: 's4', title: 'v4 测试', createdAt: new Date().toISOString() },
+    [{ matchNo: 1, gameId: frame.game, meta: { createdAt: new Date().toISOString(), audioCount: 1 }, endFrame: frame }])
+  assert.equal(v5Series.matches[0].ratingVersion, 5)
+  assert.equal(v4Series.matches[0].ratingVersion, 4)
+  assert.ok(v5Series.leaderboard.every(row => Number.isFinite(row.stabilityBonus)))
+  assert.ok(v4Series.leaderboard.every(row => row.stabilityBonus === undefined))
+  // resolveReplayRatings 对普通局保持 v4，不污染非十二席十局录像
+  assert.equal(resolveReplayRatings({ ...frame, finale: { ...frame.finale, ratings: v4 } }).version, 4)
 })

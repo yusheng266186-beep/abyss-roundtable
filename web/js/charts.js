@@ -648,12 +648,19 @@ export function seriesPodium(board) {
 export function seriesLeaderboard(board) {
   const camp=(name,rate,wins,games,avg)=>games?
     `<td title="${name}均分 ${avg.toFixed(1)}">${percent(rate)} <small class="camp-count">${wins}/${games}</small><small class="camp-avg">均 ${avg.toFixed(1)}</small></td>`:'<td>—</td>'
+  const breakdown=row=>{
+    const parts=[`均衡 ${row.balancedScore.toFixed(1)}`,`荣誉 +${row.honorBonus.toFixed(2)}`]
+    if (Number.isFinite(row.stabilityBonus)) {
+      parts.push(`稳定 ${row.stabilityBonus>0?'+':''}${row.stabilityBonus.toFixed(1)}`)
+    }
+    return parts.join(' · ')
+  }
   return `<div class="series-board-wrap"><table class="series-board" aria-label="综合实力排行榜"><thead><tr>
     <th>名次</th><th>模型与档位</th><th>综合实力分</th><th>总胜率</th><th>好人胜率</th><th>狼人胜率</th>
     <th>MVP / SVP</th><th>最高 / 最低</th><th>高频标签</th></tr></thead>
     <tbody>${board.map(row=>`<tr data-rank="${row.rank}">
       <td>${row.rank}</td><th scope="row">${modelLabel(row)}${row.matchesPlayed<row.games?`<small> ${row.matchesPlayed} 局 · ${row.games} 席次</small>`:''}</th>
-      <td><div class="series-score"><i style="--score:${row.powerScore}%"></i>${row.powerScore.toFixed(1)}<b>${safe(row.grade)}</b>
+      <td title="${safe(breakdown(row))}"><div class="series-score"><i style="--score:${row.powerScore}%"></i>${row.powerScore.toFixed(1)}<b>${safe(row.grade)}</b>
         <small>原始 ${row.rawAvgScore.toFixed(1)}</small></div></td>
       <td>${percent(row.winRate)}</td>${camp('好人',row.goodRate,row.goodWins,row.goodGames,row.goodAvg)}
       ${camp('狼人',row.wolfRate,row.wolfWins,row.wolfGames,row.wolfAvg)}
