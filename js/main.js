@@ -7,7 +7,7 @@ import {teacherButton,settings,lock,locks,bindRounds,entryMode,clearAdmin,liveAd
 import {mountLake} from './salt-lake-gl.js'
 import {layout,captionBreaks,pages,publicTrail,speechScript,readingMs} from './stage.js'
 import {icon,bottles,astrolabe,corners} from './icons.js'
-import {collectDirectorNights,constellationGraph,modelFull,modelParts,modelLines,substituteLabel} from './charts.js'
+import {collectDirectorNights,constellationGraph,modelFull,modelParts,modelLines,substituteLabel,decisionItem,mindBadges} from './charts.js'
 import {soundStage,flipTime} from './sfx.js'
 import {judgeClip,extractStance,thoughtTags,formatSpeechHtml} from './cues.js'
 import {safe,changes,seatVote,profile,journal,watermark,logPanel,hall,hallTabs,setupPanel,balance,validText,report,ceremony,finalDelay,museum,
@@ -227,25 +227,34 @@ function publicLine(text,index=0) {
   }
 }
 
+const decisionTitles={vote:'放逐投票',revote:'平票复票',elect:'警长投票',run:'竞选报名',stay:'留选退水',knife:'狼队落刀'}
+const expandThought='<button data-do="thought" aria-expanded="false">全思</button>'
 function innerVoice(f) {
   const x=lake?.reflectionX ?? layout(f.config.n)[(f.reflectionSeat || f.speaker)-1] ?? 0
   below.replaceChildren()
   below.className=x>960?'left':''
   below.style.removeProperty('--space')
   manualThought=false
-  if (!observing()) return
+  if (!observing() || !f.identities) return
   if (f.dialogue) {
     below.classList.add('pack')
     below.innerHTML='<div class="wolf-lines" tabindex="0">'+f.dialogue.map(({id,text})=>
       '<div><header><b class="coin">'+safe(id)+'号</b>'+icon('狼人')+safe(modelFull(f.config.seats[id-1].model))+
       '</header><span>'+formatSpeechHtml(text)+'</span></div>').join('')+'</div>'
+  } else if (prefs.showThoughts && f.decisionNotes?.length) {
+    const title=decisionTitles[f.decisionKind] || '决策'
+    const detail=f.detail?'<div class="decision-detail">'+safe(f.detail)+'</div>':''
+    const matrix=f.phase==='reveal'?'<button data-do="matrix">'+icon('亮票')+'查看完整票型</button>':''
+    below.className='fold decisions'
+    below.innerHTML='<header>'+title+'依据 · 仅导演'+matrix+expandThought+'</header>'+
+      '<div class="decision-grid" tabindex="0">'+detail+f.decisionNotes.map(t=>decisionItem(f,t)).join('')+'</div>'
   } else if (prefs.showThoughts && (f.quote || f.detail)) {
     below.classList.add('fold')
     // 为主倒影留下锚点两侧的瓶身、狼首与枪管，中央席位相应收窄卷面。
     below.style.setProperty('--space',(Math.max(x,1920-x)-265)/100+'rem')
-    const tags=thoughtTags(f).map(t=>'<em>'+safe(t)+'</em>').join('')
-    const stamp=f.reflectionRole?'<b>'+icon(f.reflectionRole)+f.reflectionSeat+'号 '+safe(f.reflectionRole)+'</b>':''
-    below.innerHTML='<header>心声 · 仅导演'+stamp+tags+'<button data-do="thought" aria-expanded="false">全思</button></header>'+
+    const id=f.phase==='transfer'?f.source:f.reflectionSeat,role=f.identities[id]
+    const stamp=role?'<b>'+icon(role)+safe(id)+'号 '+safe(role)+'</b>':''
+    below.innerHTML='<header>心声 · 仅导演'+stamp+mindBadges({action:f.action,tags:thoughtTags(f)})+expandThought+'</header>'+
       '<div class="mind" tabindex="0">'+safe(f.quote || '')+(f.detail?'<small>'+safe(f.detail)+'</small>':'')+'</div>'
     const mind=below.querySelector('.mind')
     const fade=()=>below.classList.toggle('more',mind.scrollTop+mind.clientHeight<mind.scrollHeight-2)
@@ -271,7 +280,7 @@ function toggleRoll(box) {
     $('#summary').inert=open
   } else {
     manualThought=true
-    below.querySelector('.mind').onscroll()
+    below.querySelector('.mind')?.onscroll()
   }
   if (!expanded() && auto && !due && !paused && (!clip || clip.failed || voice.ended)) schedule(320)
 }
@@ -1046,7 +1055,8 @@ function rememberNight(f) {
   }
 }
 function logView() {
-  if (!observing() || !view.identities || view.nights?.every(n=>n.knife==null || n.knifeVotes)) return view
+  if (!observing() || !view.identities) return project(frame,false,privateSeat)
+  if (view.nights?.every(n=>n.knife==null || n.knifeVotes)) return view
   const nights=director?collectDirectorNights(director.frames,director.index):
     collectDirectorNights(view.nights?[...liveDirectorFrames,frame]:liveDirectorFrames)
   return {...view,nights}
@@ -1060,6 +1070,12 @@ function filterGraph() {
   }
   const match=active.join(',') || ':not(.skill)'
   for (const arc of sheet.querySelectorAll('.flow')) arc.classList.toggle('filtered',!arc.matches(match))
+}
+function filterThoughts(group) {
+  for (const button of sheet.querySelectorAll('[data-thought-filter]'))
+    button.setAttribute('aria-pressed',button.dataset.thoughtFilter===group)
+  for (const article of sheet.querySelectorAll('[data-thought-group]'))
+    article.hidden=group!=='all' && article.dataset.thoughtGroup!==group
 }
 function refreshPanel(keep=false) {
   if (panel==='log') {
@@ -1076,7 +1092,12 @@ function refreshPanel(keep=false) {
       $('#scroll').scrollTop=top
     }
   } else if (panel==='profile') {
-    sheet.innerHTML=profile(view,inspected,canJoin())
+    const top=keep?$('#scroll').scrollTop:0
+    const group=keep && sheet.querySelector('[data-thought-filter][aria-pressed=true]')?.dataset.thoughtFilter
+    const f=observing() && view.identities?view:project(frame,false,privateSeat)
+    sheet.innerHTML=profile(f,inspected,canJoin())
+    if (group) filterThoughts(group)
+    if (keep) $('#scroll').scrollTop=top
   } else if (panel==='invite') {
     sheet.innerHTML=heading('真人',state.human+' 号已入席','仅将私屏链接交给该席')+
       sharePanel(state,shareOrigin)+'<button class="secondary" data-do="live">联机演播台 '+icon('next')+'</button>'
@@ -1240,6 +1261,7 @@ sheet.onclick=e=>{
   const b=e.target.closest('button')
   if (!b) return
   if (b.getAttribute('aria-disabled')==='true') return notice(b.title)
+  if (b.dataset.thoughtFilter && observing() && view.identities) return filterThoughts(b.dataset.thoughtFilter)
   if (cloud && admin && b.dataset.remote) {
     return command(b.dataset.remote,b.dataset.rate?+b.dataset.rate:undefined)
   }

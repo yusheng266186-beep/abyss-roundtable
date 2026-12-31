@@ -277,7 +277,17 @@ export function constellationGraph(view,day) {
     <div class="legend">${row(filters)}${night?row(nightFilters):''}</div></section>`
 }
 
-export function voteBars(b,view) {
+function voteReasons(b,view,day) {
+  if (!view.identities || !view.thoughts?.length) return ''
+  const notes=new Map(view.thoughts.filter(t=>t.day===day && t.kind===b.kind).map(t=>[t.id,t]))
+  const body=b.votes.map(v=>{
+    const t=notes.get(v.id)
+    return t?.quote?decisionItem(view,{...t,...v}):''
+  }).join('')
+  return body?accordion('投票依据 · 仅导演',body,'vote-reasons',true):''
+}
+
+export function voteBars(b,view,day=b.day ?? view.history?.find(h=>h.ballot===b)?.day ?? view.day) {
   const rows=Object.entries(b.totals).sort((a,b)=>b[1]-a[1])
   const unit=268/(rows[0]?.[1] || 1)
   const bars=rows.map(([id,total],i)=>{
@@ -304,7 +314,7 @@ export function voteBars(b,view) {
       const v=b.votes.find(x=>x.id===id)
       return `<tr><th>${icon(face(view,id))}${id}</th><td>${v?v.target || '弃票':b.excluded.includes(id)?'无票权':'离场'}</td>
         <td>${v?.weight??'—'}</td><td>${b.totals[id] || 0}</td></tr>`
-    }).join('')}</tbody></table>`,'breakdown')}</div>`
+    }).join('')}</tbody></table>`,'breakdown')}${voteReasons(b,view,day)}</div>`
 }
 
 export function seatRadar(view,id) {
@@ -347,6 +357,23 @@ const camp=role=>role==='狼人'?'wolf':role==='平民'?'folk':'god'
 function seal(view,id) {
   const role=face(view,id)
   return `<span class="seal ${camp(role)}" title="${id} 号 · ${safe(role)}"><b class="coin">${id}</b>${icon(role)}</span>`
+}
+
+export function mindBadges({action,tags,round,weight}) {
+  const ballot=round===2?'加时重投 · ':round===1?'初票 · ':''
+  const badge=action?'<span class="mind-action">'+ballot+safe(action)+(weight===1.5?' ×1.5':'')+'</span>':''
+  return badge+(tags || []).map(tag=>'<span class="mind-tag">'+safe(tag)+'</span>').join('')
+}
+
+// 票型、逐夜与舞台共用座号和行动摘要。身份只认导演投影，终局亮牌不授予读取权。
+export function decisionItem(view,note) {
+  const {id,quote}=note
+  const role=view.identities?.[id],seat=view.config.seats[id-1]
+  if (!role || !seat || !quote) return ''
+  return `<article class="decision-item"><div class="mind-heading">
+    <span class="mind-seat">${seal(view,id)}${safe(role)}</span>
+    <span class="mind-model" title="${safe(modelFull(seat.model))}">${safe(seat.model)}</span>
+    ${mindBadges(note)}</div><p>${safe(quote)}</p></article>`
 }
 
 function losses(view,nights) {
@@ -408,6 +435,17 @@ function knifeNotes({knifeVotes:votes,knifeFirstVotes:first,knifeDecider:judge,k
   return '<div class="knife-notes">'+body+'</div>'
 }
 
+function nightReasons(view,{day,reasons}) {
+  const items=[]
+  for (const kind of ['knife','guard','check','medicine']) {
+    const notes=reasons?.[kind]
+    if (notes) items.push(...(kind==='knife'?notes:[notes]))
+    else if (view.thoughts) items.push(...view.thoughts.filter(t=>t.day===day && t.kind===kind))
+  }
+  const body=items.map(note=>decisionItem(view,note)).join('')
+  return body?'<section class="night-reasons"><h4>夜间决策依据 · 仅导演</h4>'+body+'</section>':''
+}
+
 export function nightCard(view,night,summary=false) {
   if (!view.identities) return ''
   const {day,knife,check,save,poison,pending,deaths,plots}=night
@@ -430,8 +468,9 @@ export function nightCard(view,night,summary=false) {
   }
   const dialogue=wolfPlots(view,plots)
   const chips=(actions.length?'<div class="actions">'+actions.join('')+'</div>':'')+knifeNotes(night)
+  const reasons=nightReasons(view,night)
   return `<article class="night-card" data-night="${day}"><header><strong>${icon('轮次')}第 ${day} 夜</strong>${result}</header>
-    ${summary?chips+dialogue:dialogue+chips}</article>`
+    ${summary?chips+reasons+dialogue:dialogue+reasons+chips}</article>`
 }
 
 export const matchRatings=view=>revealed(view)?currentRatings(view):null
