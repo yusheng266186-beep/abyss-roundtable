@@ -30,6 +30,11 @@ export const GPT_MODELS = ['GPT-6.3 Astra','GPT-6.2 Astra','GPT-6.2 Sol','GPT-6.
 export const MODELS = ['OpenAI 6.3Astra','Gemini Neon','Gemini Helium','OpenAI 6.2Sol','混元 Hy4.1','深度 DeepSeek',
   '月之暗面 Kimi3.2','通义 Qwen4Max','稀宇 MiniMax','智谱 GLM-5.4','Claude Opus','字节豆包',...GPT_MODELS,'Gemini Hydrogen']
 export const EFFORTS=['low','medium','high','xhigh','max']
+export function resolveVoiceMode({voiceMode,voice}) {
+  if (voiceMode===undefined) return voice===false?'off':'deferred'
+  if (!['deferred','realtime','off'].includes(voiceMode)) throw new RangeError('语音模式无效')
+  return voiceMode
+}
 export const JUDGE_VOICE='灵决冥'
 export const VOICES_BY_GENDER={
   male:['灵阅川','灵渊霆','灵惊鸿','灵旭扬','灵断尘','灵思齐'],
@@ -303,7 +308,7 @@ function publicData(value,ratings) {
 export function project(frame,god=false,privateSeat=false) {
   const {phase,observer,seat}=frame
   const pub={reflectionRole:null,reflectionSeat:null,observer:{role:null}}
-  const fields=['v','version','game','seq','config','day','phase','alive','badge','order','direction',
+  const fields=['v','version','game','seq','config','voiceMode','day','phase','alive','badge','order','direction',
     'ballots','history','quiet','human']
   const fx=phase==='transfer'?(frame.badge?'transfer':'tear'):publicEvents[phase]
   // 公告只接受成对的公开录音和分句。导演夜行原声仅可从 observer 展开。
