@@ -478,6 +478,8 @@ export function replayCards(rows,seriesList=[],cloud) {
 
 function seriesOverview(o) {
   const s=o.skills
+  const director=o.totalDirectorAudio ?? 0
+  const audioTitle='公开原声 '+o.totalAudio+' 段，导演夜间原声 '+director+' 段，合计 '+(o.totalAudio+director)+' 段'
   const ratio=(hits,uses)=>uses?hits+'/'+uses:'—'
   const metrics=[['轮次','场次',o.games+' 局'],['天平','平均轮数',o.avgDays+' 轮'],['voice','原声',o.totalAudio+' 段'],
     ['卷宗','赛后复盘',o.totalPostgame+' 份'],['解药','解药救好人',ratio(s.witchSaves,s.saveUses)],
@@ -487,7 +489,7 @@ function seriesOverview(o) {
     <div class="series-balance"><div><span data-result="好人胜">${icon('破晓')}好人 ${o.goodWins} 胜</span>
       ${o.draws?`<span>${o.draws} 和</span>`:''}<span data-result="狼人胜">狼人 ${o.wolfWins} 胜 ${icon('血月')}</span></div>
       <div class="series-ratio" aria-hidden="true"><i style="flex:${o.goodWins}"></i><i style="flex:${o.draws}"></i><i style="flex:${o.wolfWins}"></i></div>
-    </div>${metrics.map(([mark,label,value])=>`<div><small>${icon(mark)}${label}</small><b>${value}</b></div>`).join('')}
+    </div>${metrics.map(([mark,label,value])=>`<div${mark==='voice'?' title="'+safe(audioTitle)+'"':''}><small>${icon(mark)}${label}</small><b>${value}</b></div>`).join('')}
   </div>`
 }
 

@@ -1,4 +1,4 @@
-import { createSerialGate, invokeCLI } from './common.js'
+import { createSerialGate, invokeCLI, reportedSettings } from './common.js'
 
 // agy 通道保持单并发与轻冷却，防止多席同发冲击本地网关。
 const withAgyGate = createSerialGate({
@@ -8,9 +8,13 @@ const withAgyGate = createSerialGate({
 
 function extractAgyMeta(raw) {
   let sessionId, usage
+  const settings = {}
   for (const line of raw.split(/\r?\n/)) {
     try {
       const row = JSON.parse(line)
+      if (row?.event === 'init' || row?.event === 'result') {
+        Object.assign(settings, reportedSettings(row), reportedSettings(row.init ?? row.result))
+      }
       if (row?.event === 'init') sessionId ||= row.conversation_id || row.init?.conversation_id
       if (row?.event === 'result' && row.result) {
         sessionId ||= row.result.conversation_id
@@ -18,7 +22,7 @@ function extractAgyMeta(raw) {
       }
     } catch { /* 忽略非 JSON 行 */ }
   }
-  return { sessionId: typeof sessionId === 'string' && sessionId ? sessionId : undefined, usage }
+  return { ...settings, sessionId: typeof sessionId === 'string' && sessionId ? sessionId : undefined, usage }
 }
 
 export function invoke(request) {

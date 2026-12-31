@@ -149,8 +149,11 @@ export function choices(kind,id,s) {
   return result
 }
 
-export const visibleSpeech=text=>typeof text==='string' &&
-  !!stripVoiceTags(text.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu,'')).trim()
+export function visibleSpeech(text) {
+  if (typeof text!=='string') return false
+  const clean=stripVoiceTags(text.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu,''))
+  return /[\p{L}\p{N}]/u.test(clean)
+}
 
 export function submit(turn,choice,attempts=0) {
   const exact = turn.choices.find(c=>c.action===choice?.action && c.target===choice?.target)

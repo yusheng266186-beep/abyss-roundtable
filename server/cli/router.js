@@ -2,8 +2,8 @@ import { constants } from 'node:fs'
 import { access, readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { preset } from '../../web/js/protocol.js'
-import { binaries, binary, domesticKey, isolatedIntlHome } from './common.js'
+import { EFFORTS, preset } from '../../web/js/protocol.js'
+import { binaries, binary, createSerialGate, domesticKey, isolatedIntlHome } from './common.js'
 import { invoke as codex, withCodexLock, poolScript, lockPath } from './codex-adapter.js'
 import { invoke as agy } from './agy-adapter.js'
 import { invoke as codebuddy } from './codebuddy-adapter.js'
@@ -58,14 +58,58 @@ async function poolStatus(lockDir) {
   }
 }
 
-// 只有执行归属可以进入录像，绝不复制原始输出、账号槽、工作目录或线程号。
-export function executionOf(reply) {
-  if (!reply?.actualProvider || !reply.actualModel) return
-  const { actualProvider, actualModel, fallbackUsed, crossModelSubstituted, effectiveEffort } = reply
-  return { actualProvider, actualModel, fallbackUsed, crossModelSubstituted, effectiveEffort }
+export function seatRoutes(name) {
+  return roster.seats.find(s => s.model === name) ?? roster.extraModels?.[name]
 }
 
-export function createRouter({ executors = {}, lockDir } = {}) {
+const modelName = value => typeof value === 'string' && /^[\p{L}\d][\p{L}\d ._:-]{0,95}$/u.test(value) ? value : null
+
+// 终局与复盘只投影原有执行归属。落盘审计字段不进入帧。
+export function executionOf(reply) {
+  if (!reply?.actualProvider || !reply.actualModel) return
+  const { actualProvider, actualModel, fallbackUsed, crossModelSubstituted, effectiveEffort, polish } = reply
+  return { actualProvider: modelName(actualProvider), actualModel: modelName(actualModel),
+    fallbackUsed: !!fallbackUsed, crossModelSubstituted: !!crossModelSubstituted,
+    effectiveEffort: EFFORTS.includes(effectiveEffort) ? effectiveEffort : null, ...(polish && { polish: true }) }
+}
+
+function tokenCounts(usage) {
+  if (!usage) return
+  const counts = {
+    inputTokens: usage.inputTokens ?? usage.input_tokens ?? usage.prompt_tokens ?? usage.promptTokenCount,
+    cachedTokens: usage.cachedTokens ?? usage.cached_input_tokens ?? usage.cache_read_input_tokens ??
+      usage.cache_read_tokens ?? usage.prompt_tokens_details?.cached_tokens ?? usage.cachedContentTokenCount,
+    outputTokens: usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens ?? usage.candidatesTokenCount
+  }
+  const fields = Object.entries(counts).filter(([, n]) => Number.isSafeInteger(n) && n >= 0)
+  if (fields.length) return Object.fromEntries(fields)
+}
+
+function sessionState(reply, request) {
+  const previous = request.session?.sessionId
+  const resumeRequested = reply.resumeRequested ?? !!previous
+  const resumeConfirmed = resumeRequested && !reply.rebuilt && reply.resumeConfirmed !== false &&
+    !!previous && previous === reply.sessionId
+  const sessionMode = !request.persistSession || !reply.sessionId ? 'stateless'
+    : resumeConfirmed ? 'resumed' : previous || request.session?.rebuild || reply.rebuilt ? 'rebuilt' : 'created'
+  return { sessionMode, resumeRequested, resumeConfirmed }
+}
+
+export function auditExecution(reply, request, attempt, validationCode, polish) {
+  const base = executionOf(reply)
+  if (!base) return
+  const usage = tokenCounts(reply.usage)
+  return { ...base, ...(polish && { polish: true }), attempt, ...sessionState(reply, request),
+    durationMs: Number.isFinite(reply.durationMs) && reply.durationMs >= 0 ? Math.round(reply.durationMs) : null,
+    validationCode, requestedEffort: EFFORTS.includes(reply.requestedEffort) ? reply.requestedEffort : base.effectiveEffort,
+    reportedEffort: EFFORTS.includes(reply.reportedEffort) ? reply.reportedEffort : null,
+    requestedModel: modelName(reply.requestedModel ?? reply.actualModel), reportedModel: modelName(reply.reportedModel),
+    ...(usage && { usage }) }
+}
+
+export function createRouter({ executors = {}, lockDir, strictModelOnly = false } = {}) {
+  // 同一路由器的主备也共享厂商队列，避免别席切热备时撞上该厂商的主请求。
+  const gates = new Map(Object.keys(adapters).map(name => [name, createSerialGate()]))
   const call = (route, request, { useSession = false } = {}) => {
     const { provider, model } = route
     const session = request.session
@@ -92,33 +136,50 @@ export function createRouter({ executors = {}, lockDir } = {}) {
       } : { sessionId: undefined, preferredSlot: undefined })
     }
     const run = executors[provider] || adapters[provider]
-    if (provider === 'codex' && executors.codex) return withCodexLock(() => run(options), options)
-    return run(options)
+    return gates.get(provider)(request.signal, () => provider === 'codex' && executors.codex
+      ? withCodexLock(() => run(options), options) : run(options))
   }
 
   async function invoke(seatId, request) {
-    const seat = request.seatRoute
-      ? roster.seats.find(s => s.model === request.seatRoute) ?? roster.extraModels?.[request.seatRoute]
-      : roster.seats[seatId - 1]
+    const seat = request.seatRoute ? seatRoutes(request.seatRoute) : roster.seats[seatId - 1]
     if (!seat?.primary || !Number.isInteger(seatId) || !roster.seats[seatId - 1]) throw new RangeError('席号不存在')
     const errors = []
     const sameRoute = seat.primary.provider === seat.backup.provider && seat.primary.model === seat.backup.model
-    const plan = request.polish ? [seat.primary] : [seat.primary, seat.primary, seat.backup]
+    const strict = strictModelOnly || request.strictModelOnly
+    const plan = request.polish ? [seat.primary] : [seat.primary, seat.primary]
+    if (!request.polish && (!strict || (seat.backup.canonicalModel ?? seat.backup.model) === seat.primary.model)) {
+      plan.push(seat.backup)
+    }
     const triedResume = new Set()
+    let resumeRequested = false
     for (let i = 0; i < plan.length; i++) {
       const route = plan[i]
       const routeKey = route.provider + ':' + route.model
       const useSession = !triedResume.has(routeKey)
+      const resumed = !!(useSession && request.session?.sessionId && request.session.provider === route.provider &&
+        request.session.model === route.model)
+      resumeRequested ||= resumed
       request.signal?.throwIfAborted()
       try {
+        const start = performance.now()
         const result = await call(route, request, { useSession })
         if (result?.data === undefined) throw new Error('模型尚未交卷')
-        const actualModel = result.model || route.model
-        const actualProvider = result.provider || route.provider
+        const actualModel = result.reportedModel || result.actualModel || result.model || route.model
+        const actualProvider = result.actualProvider || result.provider || route.provider
         const identity = actualModel === route.model ? route.canonicalModel ?? actualModel : actualModel
-        return { ...result, provider: actualProvider, model: actualModel, actualProvider, actualModel,
-          effectiveEffort: request.effort ?? route.effort ?? roster.effort,
-          fallbackUsed: route === seat.backup, crossModelSubstituted: identity !== seat.primary.model }
+        const crossModelSubstituted = identity !== seat.primary.model || result.crossModelSubstituted === true
+        if (strict && crossModelSubstituted) throw Object.assign(Error('执行型号与本席不符'), { code: 'UNSUPPORTED' })
+        const effort = request.effort ?? route.effort ?? roster.effort
+        const resumeConfirmed = resumed && !result.rebuilt && result.resumeConfirmed !== false &&
+          result.sessionId === request.session.sessionId
+        // 仅发送了增量却收到陌生线程，不能视为全量重建。下一回合须从完整战况开始。
+        const sessionId = resumed && !resumeConfirmed && !result.rebuilt ? undefined : result.sessionId
+        const state = sessionState({ sessionId, resumeRequested, resumeConfirmed, rebuilt: result.rebuilt }, request)
+        return { ...result, sessionId, ...state, provider: actualProvider, model: route.model, actualProvider, actualModel,
+          requestedEffort: effort, effectiveEffort: effort, requestedModel: route.model,
+          reportedModel: result.reportedModel ?? null, reportedEffort: result.reportedEffort ?? null,
+          durationMs: result.durationMs ?? Math.round(performance.now() - start),
+          fallbackUsed: route === seat.backup, crossModelSubstituted }
       } catch (error) {
         request.signal?.throwIfAborted()
         const fastFailover = FAST_FAILOVER_CODES.has(error.code)
@@ -126,8 +187,6 @@ export function createRouter({ executors = {}, lockDir } = {}) {
         errors.push(error)
         // 仅对当前这条续话失败的路由禁用二次续话，改用全量自愈；不影响热备通道复用自身会话。
         if (useSession) triedResume.add(routeKey)
-        const resumed = useSession && request.session?.sessionId && request.session.provider === route.provider &&
-          request.session.model === route.model
         // 热备已是最后一跳。续话失效时只追加一次同路全量重建。
         if (resumed && !fastFailover && i === plan.length - 1 && !request.polish) plan.push(route)
         // 鉴权失败、限额/风控、不支持模型或参数不兼容时，零二次重试立刻切备用通道。

@@ -2,9 +2,13 @@ import { appendFile, lstat, mkdir, readFile, readdir, rename, rm, writeFile } fr
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
+import { auditMatch } from './match-audit.js'
 
 const defaultRoot = process.env.WEREWOLF_REPLAY_ROOT || fileURLToPath(new URL('../replays/', import.meta.url))
 const tracks = ['director', 'public']
+const classifications = ['official', 'archived', 'interrupted']
+export const publishable = meta => meta.status === 'ended' && (meta.classification ?? 'official') === 'official' &&
+  (!meta.auditVersion || meta.audit?.status === 'accepted')
 export const validId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id)
 const readJSON = async path => JSON.parse(await readFile(path, 'utf8'))
 
@@ -112,7 +116,15 @@ export function createReplayStore(root = defaultRoot) {
     await rejectLink(dir)
     const path = join(dir, 'meta.json')
     await rejectLink(path)
-    return readJSON(path)
+    const meta = await readJSON(path)
+    meta.classification ??= 'official'
+    return meta
+  }
+  // 新十二席正式完赛必须通过落盘复读才能进入合集和云目录。中途退出可在恢复时补验。
+  async function accept(meta) {
+    if (meta.status !== 'ended' || !meta.auditVersion) return
+    meta.audit = await auditMatch(store, meta.game)
+    await atomic(join(directory(meta.game), 'meta.json'), { ...await metadata(meta.game), audit: meta.audit })
   }
   async function listReplays() {
     const entries = await readdir(root, { withFileTypes: true }).catch(error => {
@@ -181,20 +193,25 @@ export function createReplayStore(root = defaultRoot) {
     meta.postgameCount = postgame.length
     meta.postgameIds = [...seats]
     meta.updatedAt = new Date().toISOString()
+    delete meta.audit
     await atomic(join(dir, 'meta.json'), meta)
+    await accept(meta)
     return meta
   }
   async function recover() {
     for (const meta of await listReplays()) {
+      if (meta.status === 'ended' && meta.auditVersion && !meta.audit) await accept(meta)
       if (meta.status !== 'running') continue
       const dir = directory(meta.game)
       // 赛后生成期间退出也保留已经落盘的判决，允许之后补跑。
       meta.status = meta.endedAt && meta.result ? 'ended' : 'interrupted'
+      if (meta.status === 'interrupted' && meta.classification !== 'archived') meta.classification = 'interrupted'
       meta.endedAt ??= new Date().toISOString()
       for (const view of tracks) {
         try {
           const frames = await readTrack(dir, view)
           meta.frames[view] = frames.length
+          if (view === 'director') meta.directorAudioCount = new Set(frames.map(f => f.observer?.audio).filter(Boolean)).size
           if (view === 'public') {
             const audio = new Set()
             for (const frame of frames) collectAudio(frame, audio)
@@ -205,6 +222,7 @@ export function createReplayStore(root = defaultRoot) {
         } catch { /* 仍允许删除这局或读取另一轨 */ }
       }
       await atomic(join(dir, 'meta.json'), meta).catch(() => {})
+      await accept(meta)
     }
   }
   async function deleteReplay(id) {
@@ -213,13 +231,17 @@ export function createReplayStore(root = defaultRoot) {
     await rm(directory(id), { recursive: true })
   }
 
-  async function start({ game, config, human = 0, memory = true, effectiveEffort, persistentSession }) {
+  async function start({ game, config, human = 0, memory = true, effectiveEffort, persistentSession,
+    strictFog, strictModelOnly, classification = 'official' }) {
+    if (!classifications.includes(classification)) throw new RangeError('录像分类无效')
     const dir = directory(game)
     await mkdir(root, { recursive: true, mode: 0o700 })
     await rejectLink(root)
     await mkdir(dir, { mode: 0o700 })
     await mkdir(join(dir, 'audio'), { mode: 0o700 })
-    const meta = { game, createdAt: new Date().toISOString(), status: 'running', config,
+    const meta = { game, createdAt: new Date().toISOString(), status: 'running', config, classification,
+      strictFog, strictModelOnly, directorAudioCount: 0,
+      ...(config.n === 12 && !human && classification === 'official' && { auditVersion: 1 }),
       effectiveEffort, persistentSession, human, hasHuman: !!human, frames: { director: 0, public: 0 }, audioCount: 0, postgameCount: 0, memory }
     const frames = { director: [], public: [] }
     const audio = new Set(), directorAudio = new Set()
@@ -232,6 +254,7 @@ export function createReplayStore(root = defaultRoot) {
       while (dirty) {
         dirty = false
         const snapshot = { ...meta, frames: { ...meta.frames }, updatedAt: new Date().toISOString() }
+        if (snapshot.status === 'running') delete snapshot.directorAudioCount
         if (snapshot.status !== 'running') snapshot.audioFiles = [...audio].map(url => url.split('/').at(-1))
         for (const view of tracks) {
           const end = snapshot.frames[view]
@@ -260,7 +283,10 @@ export function createReplayStore(root = defaultRoot) {
       if (!['director', 'public'].includes(view) || frame.game !== game || frame.seat) throw new Error('录像轨道不匹配')
       frames[view].push(frame)
       meta.frames[view]++
-      if (view === 'director' && frame.observer.audio) directorAudio.add(frame.observer.audio)
+      if (view === 'director' && frame.observer.audio) {
+        directorAudio.add(frame.observer.audio)
+        meta.directorAudioCount = directorAudio.size
+      }
       if (view === 'public') {
         meta.human = frame.human
         meta.hasHuman ||= !!frame.human
@@ -279,11 +305,13 @@ export function createReplayStore(root = defaultRoot) {
       meta.hasHuman = dirty = true
       timer ??= setTimeout(() => flush().catch(() => {}), 200)
     }
-    function finish(status = meta.result ? 'ended' : 'stopped') {
+    async function finish(status = meta.result ? 'ended' : 'stopped') {
       meta.status = status
+      if (status !== 'ended' && meta.classification !== 'archived') meta.classification = 'interrupted'
       meta.endedAt ??= new Date().toISOString()
       dirty = true
-      return flush()
+      await flush()
+      await accept(meta)
     }
     await flush()
     async function archiveDecisions(decisions) {
@@ -294,7 +322,8 @@ export function createReplayStore(root = defaultRoot) {
     }
     return { meta, record, takeover, finish, flush, archiveDecisions, audio, directorAudio, get failure() { return failure } }
   }
-  return { root, recover, start, listReplays, loadReplay, loadDecisions, savePostgame, deleteReplay, resolveAudioPath, audioFile }
+  const store = { root, recover, start, listReplays, loadReplay, loadDecisions, savePostgame, deleteReplay, resolveAudioPath, audioFile }
+  return store
 }
 
 export const { listReplays, loadReplay, deleteReplay, resolveAudioPath } = createReplayStore()

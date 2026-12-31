@@ -1,4 +1,4 @@
-import { createSerialGate, invokeCLI } from './common.js'
+import { createSerialGate, invokeCLI, reportedSettings } from './common.js'
 
 // 豆包 CLI 严格单并发并加冷却间隔，避免多席并发触发账号风控。
 const withDoubaoGate = createSerialGate({
@@ -8,14 +8,19 @@ const withDoubaoGate = createSerialGate({
 
 function extractDoubaoMeta(raw) {
   const cleaned = raw.replace(/^[ \t]*\[cli-chat\].*$/gm, '').trim()
+  const meta = {}
   for (const line of cleaned.split(/\r?\n/).reverse()) {
     try {
       const row = JSON.parse(line)
       const sessionId = row?.session_id || row?.conversation_id
-      if (typeof sessionId === 'string' && sessionId) return { sessionId, usage: row.usage }
+      if (row?.type === 'result' || sessionId) {
+        Object.assign(meta, reportedSettings(row))
+        if (row.usage) meta.usage = row.usage
+      }
+      if (typeof sessionId === 'string' && sessionId) return { ...meta, sessionId }
     } catch { /* 忽略非 JSON 行 */ }
   }
-  return {}
+  return meta
 }
 
 export function invoke(request) {

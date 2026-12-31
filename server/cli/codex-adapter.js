@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { checkEvents } from '../json.js'
-import { execute, invokeCLI, processGone } from './common.js'
+import { execute, invokeCLI, processGone, reportedSettings } from './common.js'
 
 export const poolScript = () => process.env.CODEX_POOL_SCRIPT ||
   join(homedir(), '.gemini/config/skills/codex-commander/scripts/codex-account-pool.py')
@@ -175,15 +175,17 @@ async function drainSlot(request, tried) {
 
 function extractCodexMeta(stdout) {
   let sessionId, usage
+  const settings = {}
   for (const line of stdout.split(/\r?\n/)) {
     try {
       const row = JSON.parse(line)
+      Object.assign(settings, reportedSettings(row))
       if (row?.thread_id) sessionId ||= row.thread_id
       else if (row?.session_id) sessionId ||= row.session_id
       if (row?.usage) usage = row.usage
     } catch { /* 忽略非 JSON 行 */ }
   }
-  return { sessionId: typeof sessionId === 'string' && sessionId ? sessionId : undefined, usage }
+  return { ...settings, sessionId: typeof sessionId === 'string' && sessionId ? sessionId : undefined, usage }
 }
 
 async function runSlot(slot, { exec, model, effort, prompt, userPrompt, fullPrompt, schemaFile, output }, resumeId) {
@@ -205,8 +207,7 @@ async function runSlot(slot, { exec, model, effort, prompt, userPrompt, fullProm
   })
   if (file.size > 2 * 1024 * 1024) throw new Error('模型终稿超出读取上限')
   const raw = await readFile(output, 'utf8')
-  const meta = extractCodexMeta(stdout)
-  return { raw, sessionId: meta.sessionId || resumeId, slotLabel: slot.label, usage: meta.usage }
+  return { raw, ...extractCodexMeta(stdout), slotLabel: slot.label }
 }
 
 export function invoke(request) {
@@ -223,7 +224,9 @@ export function invoke(request) {
         // 换槽或无可用粘滞槽时自动以全量 prompt 新建会话，避免丢前情。
         const activeResume = resumeId && slot.label === request.preferredSlot ? resumeId : undefined
         const reqForCall = activeResume ? request : { ...request, sessionId: undefined }
-        return await invokeCLI('codex', reqForCall, options => runSlot(slot, options, activeResume))
+        const result = await invokeCLI('codex', reqForCall, options => runSlot(slot, options, activeResume))
+        if (request.sessionId && !activeResume) result.rebuilt = true
+        return result
       } catch (error) {
         if (['AUTH','ARGS','UNSUPPORTED'].includes(error.code)) throw error
         if (error.code !== 'LIMIT') {

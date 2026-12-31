@@ -4,7 +4,7 @@ import { lstat, mkdir, readFile, readdir, realpath, rename, rm } from 'node:fs/p
 import { join, basename, dirname, extname } from 'node:path'
 import { promisify } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
-import { createReplayStore, rejectLink, validId } from './recorder.js'
+import { createReplayStore, publishable, rejectLink, validId } from './recorder.js'
 import { createSeriesStore } from './series-store.js'
 import { audioKey, audioPaths, commandData, pick, publicFrame, publicMeta, publicSeries, staticAssetKey } from '../cloud/scf-gateway/contract.js'
 
@@ -118,8 +118,11 @@ export async function syncCatalogToCloud({ cos, replayStore = createReplayStore(
   const config = { cos, prefix, replayStore, transcode }
   const uploaded = new Set((await Promise.all(['audio/', 'audio-director/', 'replays/'].map(dir =>
     cos.listObjects(prefix + dir + (onlyGame ? onlyGame + '/' : ''))))).flat())
-  const rows = (await replayStore.listReplays()).filter(row => row.status === 'ended')
-  const catalog = onlyGame ? (await cos.getJson(prefix + 'catalog/replays.json') || []).filter(r => r.game !== onlyGame) : []
+  const local = await replayStore.listReplays()
+  const rows = local.filter(publishable)
+  const excluded = new Set(local.filter(row => !publishable(row)).map(row => row.game))
+  const catalog = onlyGame ? (await cos.getJson(prefix + 'catalog/replays.json') || [])
+    .filter(r => r.game !== onlyGame && !excluded.has(r.game) && r.classification !== 'archived') : []
   for (const row of rows) {
     const game = row.game
     if (onlyGame && game !== onlyGame) continue
@@ -315,16 +318,32 @@ export function createCloudBridge({ app, cos, replayStore = app.store, seriesSto
       return pick(result, ['game','postgameCount','warning'])
     }
   }
-  async function acknowledge(command) {
+  const inFlight = new Set(), processed = new Map()
+  async function complete(command, key) {
     const { cmdId } = command
-    const ack = { cmdId, status: 'ok' }
-    try { ack.result = await execute(command) }
-    catch (error) {
-      ack.status = 'error'
-      ack.error = error.status === 409 ? '对局状态已变更，请刷新后重试' : '家里主机执行失败，请检查服务或重新发送'
+    const path = prefix + 'control/acks/' + cmdId + '.json'
+    inFlight.add(cmdId)
+    try {
+      if (!await cos.getJson(path)) {
+        let ack = processed.get(cmdId)
+        if (!ack) {
+          ack = { cmdId, status: 'ok' }
+          try { ack.result = await execute(command) }
+          catch (error) {
+            ack.status = 'error'
+            ack.error = error.status === 409 ? '对局状态已变更，请刷新后重试' : '家里主机执行失败，请检查服务或重新发送'
+          }
+          // 即使状态同步或回执写入失败，本进程下次也只补写，绝不重放命令。
+          processed.set(cmdId, ack)
+        }
+        await serial(() => snapshot())
+        await cos.putJson(path, ack)
+      }
+      await cos.deleteObject(key)
+      processed.delete(cmdId)
+    } finally {
+      inFlight.delete(cmdId)
     }
-    await serial(() => snapshot())
-    await cos.putJson(prefix + 'control/acks/' + cmdId + '.json', ack)
   }
   async function scan() {
     const dir = prefix + 'control/commands/'
@@ -333,10 +352,10 @@ export function createCloudBridge({ app, cos, replayStore = app.store, seriesSto
     for (const key of keys) {
       const command = await cos.getJson(key)
       if (!command || !validId(command.cmdId) || key !== dir + command.cmdId + '.json') continue
-      await cos.deleteObject(key)
+      if (inFlight.has(command.cmdId)) continue
       // 体检、补跑和目录写入独立回执，不阻塞随后的暂停、停止等指令。
-      if (['sync','probe','backfill','deleteReplay','clearMemory'].includes(command.type)) background(acknowledge(command))
-      else await acknowledge(command)
+      if (['sync','probe','backfill','deleteReplay','clearMemory'].includes(command.type)) background(complete(command, key))
+      else await complete(command, key)
     }
   }
   function poll() {

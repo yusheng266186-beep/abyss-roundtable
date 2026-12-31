@@ -288,7 +288,7 @@ data: {"speed":1,"paused":false}
 
 **赛后更新。** 原终局先行发布。播放器继续订阅，收到同局更高序号的终局时仅更新复盘区，保留翻牌和当前阅读位置。此时普通观众和导演均可听取 `/voice/<局号>/p-<座号>.wav`。先完成录音并加入公开白名单再推送。真人席不参加，个别失败的模型可缺席。补跑只更新已有终局，不重算旧局胜负。
 
-新复盘要求模型提交 `speech`、`reflection`、`lessons` 和 `voice_emotion` 四项。仅发言参与原声合成，情绪用于配音。发言与反思去除语音标签后各须非空，最多保留 360 字。本地、单文件白板与云端公开轨均展示终局反思。旧录像缺少该字段时直接省略，补跑保留已有席位原文和原声。
+新复盘要求模型提交 `speech`、`reflection`、`lessons` 和 `voice_emotion` 四项。仅发言参与原声合成。固定声纹合成暂未启用情绪参数驱动。发言与反思去除语音标签后各须非空，最多保留 360 字。本地、单文件白板与云端公开轨均展示终局反思。旧录像缺少该字段时直接省略，补跑保留已有席位原文和原声。
 
 `validate(config)` 要求 5 至 12 席，狼数为总数除以 3 向下取整。神数等于狼数或多一，至多 4，五席限一神。民数补足全桌，介于狼数和狼数加二之间。神和民开局都至少三席为屠边，其余屠城。目标全局固定。结算先清同批死亡、遗言和猎人枪，再依次查全灭、清狼、屠边或屠城、狼数严格多于好人且无活猎人和持毒活女巫、连续两整轮无减员。人数相等不会提前判胜。判定使用整批结清后的存活名单和毒药余量，因人数优势判胜时将原因记入 `recap`。
 
@@ -392,7 +392,15 @@ data: {"speed":1,"paused":false}
 
 新开对局默认全员采用 `effort: 'high'` 思考强度（保留历史合集实录中的原档位标注，亦支持显式覆写），并默认启用「一局一席一独立长会话」模式（`persistentSession: true`）：每个 AI 席位拥有独立工作目录与会话 ID，整局保持字节级恒定的 `systemPrompt` 与统一 `SESSION_SCHEMA`，首轮传入完整战况、后续回合仅追加新增公开记录与私有情报增量以命中五路 CLI（`codex` / `agy` / `codebuddy` / `codebuddy-intl` / `doubao`）的上下文缓存并自然延续记忆；Codex 优先粘滞原 Plus 槽位，发生换槽、主备切换或续话异常时自动回退为全量战况重建新会话，对局结束或终止后自动清理本局临时会话目录。
 
-开局顶层 `effort` 可取 `low/medium/high/xhigh/max`，`persistentSession` 须为布尔值。录像元数据记录 `effectiveEffort` 和 `persistentSession`，复盘及无状态重试沿用有效档位。续话提供各席生死、空轮数、候选席、已揭票箱增量和本席最终定案回执。首轮与重建同样提供回合指引。润色只改发言正文，定案、公开历史、个人档案及复盘输入同步更新。公开复盘严禁复述私记原句。正式路由答卷必须提供 `choice`、`monologue`、`tags` 和 `voice_emotion`。仅未携带路由信息的旧接口允许省略元数据，已提供的字段仍须合法。空白、纯语音标签或仅有不可见控制符的发言无效。
+默认长会话使用**自然连续记忆（非严格信息迷雾）**。开局顶层另有两个独立布尔开关，默认均为 `false`，本机和云端共用，录像元数据保留原值。
+
+- `strictFog: true` 让首轮、换槽、切路与重建提示均使用 `fogPublicView` 和雾化提醒。第 3 天起每席当日第一次行动清空上轮会话与游标，同一天可继续使用增量提示。无状态请求始终使用雾化历史。只缩略早于前一天的普通长发言，保留遗言、裁判公告、票型与本人私有事实。
+- `strictModelOnly: true` 只调主路由和同型号热备，允许 `canonicalModel` 显式绑定的别名。拒绝实际回报异型号的答卷。可用通道均失败时保持原回合与已锁定选择，等导演重试。复盘及补跑同样禁止异型号。默认模式保留原跨型号回退。
+- 同批独立行动按抽签后各席主路由的 `provider` 分队列，队内串行、队间并行，切热备时仍按实际厂商串行。所有席位使用批前快照，真人与 AI 全组定案才揭晓。
+
+开局顶层 `effort` 可取 `low/medium/high/xhigh/max`，`persistentSession` 须为布尔值。录像元数据记录 `effectiveEffort` 和 `persistentSession`，复盘及无状态重试沿用有效档位。续话提供各席生死、空轮数、候选席、已揭票箱增量和本席最终定案回执。首轮与重建同样提供回合指引。润色只改发言正文，定案、公开历史、个人档案及复盘输入同步更新。公开复盘严禁复述私记原句。正式路由答卷必须提供 `choice`、`monologue` 和 `tags`。发言须提供合法 `voice_emotion`，静默动作缺省或错填时按中性处理。无路由信息的旧接口允许省略元数据。去掉语气标签与不可见字符后，发言必须至少含一个文字或数字。润色不能增删或替换明确提及的座号。
+
+只有校验通过才提交会话和游标。空答卷立即清空绑定，同一回合第二次非法也清空，下一次按完整上下文重建。传输错误不计答卷次数。
 
 通宵轮换默认关闭。仅当裁判进程设置 `WEREWOLF_CODEX_DRAIN_ALL=1` 时，先以 1% 的五小时余量门槛选槽，必要时检查白名单中仍有五小时和周余量的隔离槽位。撞限额后在同一把锁内标记冷却并换槽，本轮不复用已尝试的槽位。全池不可用时返回 `LIMIT`，主备同路时直接交由裁判挂起原回合。
 
@@ -407,7 +415,7 @@ data: {"speed":1,"paused":false}
 | 3 | 灵渊霆 | 7 | 灵旭扬 | 11 | 灵思齐 |
 | 4 | 灵妩月 | 8 | 灵语烟 | 12 | 灵慈萱 |
 
-[声纹清单](../server/voices/manifest.json) 中每个原声线 ID 对应一段固定参考音和逐字参考稿。服务启动时将已有参考音转为 44100 Hz 单声道浮点波形并常驻内存。每句均向 Ming-3.0 传同一组 `ref_audio` 和 `ref_text`，尚无锚点的声线使用原始 `voice`。席位 `emotions` 为空数组。上游仍可传 `voice_emotion`，语音接口仍接受 `emotion`，该值不参与音色选择和短句缓存。原有语气标签仅交合成引擎。
+[声纹清单](../server/voices/manifest.json) 中每个原声线 ID 对应一段固定参考音和逐字参考稿。服务启动时将已有参考音转为 44100 Hz 单声道浮点波形并常驻内存。每句均向 Ming-3.0 传同一组 `ref_audio` 和 `ref_text`，尚无锚点的声线使用原始 `voice`。席位 `emotions` 为空数组。上游仍可传 `voice_emotion`，语音接口仍接受 `emotion`，当前固定声纹合成暂未启用情绪参数驱动，该值不参与音色选择和短句缓存。原有语气标签仅交合成引擎。
 
 13 条声纹均用从容略慢的日常聊天语气，参考稿含 28～34 个汉字和 3 处逗号气口。正常播放时玩家目标为每秒 3.5～4.5 字，法官为每秒 3.3～4.2 字。参考音按去除首尾多余静音后的时长和汉字数质检。玩家允许每秒 3.4～4.6 字，目标 4.0 字，法官允许每秒 3.2～4.3 字，目标 3.75 字。每条最多试 10 次，首个语速合格、内部无长静音且结尾无突断的候选即采用。全部不合格则停止发布。
 
@@ -531,10 +539,10 @@ data: {"speed":1,"paused":false}
 | GET `/api/session` | 返回 `{admin:true,status}`。 |
 | GET `/api/state` | 返回对局状态。空闲时 `status=idle`，`links={}`。有对局时包括 `game/status/day/phase/alive/human/blindStart/directorPeeked/canTakeover/links/pace`，可选 `fault` 和 `recordingError`。 |
 | GET `/api/health` | 返回 `cli`、`tts`、`active`。常规检查可执行文件、登录标记及 Codex 的 `pool.available/slots/busy`。主动探活改用 `POST /api/health/probe`，提交 `{}` 后返回各自的 `probe`。语音使用 `ok/ready/device/queueLength`，不可用时降级为字幕。 |
-| POST `/api/games` | 提交 `{config,human,blindStart,pace,speed,voice,memory,postgame,effort,persistentSession}`，成功返回 201 和新局状态。板子沿用第 2 节，`human` 为 0（全模型）、具体席号或 `"random"`。随机入席从全部座号中等概率抽选，与底牌、模型、性别相互独立。响应的 `human` 始终为数字，`blindStart` 仅用于未选真人时的盲猜开局。默认 `pace="manual"`、`speed=1`、`voice=true`、`memory=true`、`postgame=true`。关闭记忆会同时跳过读写，仍可在本局展示赛后心得。关闭复盘只发布原终局。前局运行中会先停局归档。 |
+| POST `/api/games` | 提交 `{config,human,blindStart,pace,speed,voice,memory,postgame,effort,persistentSession,strictFog,strictModelOnly}`，成功返回 201 和新局状态。板子沿用第 2 节，`human` 为 0（全模型）、具体席号或 `"random"`。随机入席从全部座号中等概率抽选，与底牌、模型、性别相互独立。响应的 `human` 始终为数字，`blindStart` 仅用于未选真人时的盲猜开局。默认 `pace="manual"`、`speed=1`、`voice=true`、`memory=true`、`postgame=true`。关闭记忆会同时跳过读写，仍可在本局展示赛后心得。关闭复盘只发布原终局。前局运行中会先停局归档。 |
 | POST `/api/director/control` | 提交 `{action}`。支持 `step/manual/auto/pause/resume/retry/stop`。调速用 `{action:"speed",speed:0.5}`，可选 0.5、1、2。成功返回更新后的状态。 |
 | POST `/api/takeover` | 提交 `{seat:席号}`。只在未透视、无真人且已结清的可接管边界允许接管在场席。成功返回更新状态、`seat` 和 `links.seat`，原导演凭证立即失效。不可接管返回 409。 |
-| GET `/api/replays` | 返回按开局时间倒序的录像元数据数组，含 `game/createdAt/config/status/hasHuman/frames/audioCount/postgameCount/memory/effectiveEffort/persistentSession` 及已有的 `result`。运行中隐藏导演轨计数。 |
+| GET `/api/replays` | 返回按开局时间倒序的录像元数据数组，含 `game/createdAt/config/status/hasHuman/frames/audioCount/postgameCount/memory/effectiveEffort/persistentSession/classification` 及已有的 `result`。运行中隐藏导演轨计数。 |
 | GET `/api/series` | 返回按合集创建时间倒序排列的可用系列赛摘要。目录不存在或没有完整合集时返回 `[]`。 |
 | GET `/api/series/:id` | 返回 `{meta,overview,leaderboard,records,matches}`。合集不存在、清单无效、缺局或尚未归档时返回 404。 |
 | GET `/api/replays/:id?view=public` | 返回单轨 `{meta,frames}`。默认公开轨。终局或停止后可取 `view=director`，运行中请求全知轨返回 403。两轨均不含私屏对象。 |
@@ -555,9 +563,9 @@ data: {"speed":1,"paused":false}
 
 共屏地址由 `origin + '/?stream=' + encodeURIComponent(links.public)` 生成。私屏用 `links.seat`，仅交给本人在独立设备打开。换局后旧凭证失效，应分发新链接。只有监听 `0.0.0.0` 时，状态和体检接口才提供非内部 IPv4 的 `lanOrigins` 候选列表，回环监听时为空。选择可达的局域网地址替换分享链接的 `origin`，导演继续访问回环地址。
 
-真实录像保存在 `replays/<局号>/`。双轨增量日志使用 NDJSON，结束写入完整 JSON。新局判决后另存仅含座号、轮次、环节和最终选择的 `decisions.json`，只供服务端按席复盘，不随录像接口发送。旧录像仅从双轨已记录的内容恢复个人决定。启动时将遗留运行局标记为 interrupted，已写入判决和结束时间的保留为 ended。播放器只加载所选轨道，时间轴将同局连续两次终局公告合为最后一幕，继续使用第 3～4 节的投影规则。已发布的席位 WAV 通过 `/voice/<局号>/<文件名>.wav` 读取，支持 Range。导演专属 `d-<序号>-0.wav` 在直播时须附 `?s=<本局导演流凭证>`，结束后须携带全知回放接口返回的 `X-Replay-Session` 响应头作为请求头。公开与私屏链接均无权读取。[ReplayDirector](../web/js/replay-director.js) 按路径去重预载该轨的公开原声（含赛后复盘）、获授权的导演夜间录音与所需的静态法官片段。预载可取消，缺失按路径计数。命中缓存可断网回放。缓存为空时只按需补取当前获准的录音，按同一路径缓存，失败时保留原文。公开请求不附带导演凭证，私密请求校验局号、幕次和视角，禁止重定向。
+真实录像保存在 `replays/<局号>/`。双轨增量日志使用 NDJSON，结束写入完整 JSON。新局判决后另存含座号、轮次、环节、最终选择、兜底标记与脱敏执行记录的 `decisions.json`，仅供服务端复盘和审计，不随录像接口发送。旧录像仅从双轨已记录的内容恢复个人决定。启动时将遗留运行局标记为 interrupted，已写入判决和结束时间的保留为 ended。播放器只加载所选轨道，时间轴将同局连续两次终局公告合为最后一幕，继续使用第 3～4 节的投影规则。已发布的席位 WAV 通过 `/voice/<局号>/<文件名>.wav` 读取，支持 Range。导演专属 `d-<序号>-0.wav` 在直播时须附 `?s=<本局导演流凭证>`，结束后须携带全知回放接口返回的 `X-Replay-Session` 响应头作为请求头。公开与私屏链接均无权读取。[ReplayDirector](../web/js/replay-director.js) 按路径去重预载该轨的公开原声（含赛后复盘）、获授权的导演夜间录音与所需的静态法官片段。`preload(signal)` 优先加载当前幕及随后六幕，其他原声按幕序四路并发补齐。预载可取消，缺失按路径计数。`preloadWindow(centerIndex, radius, signal)` 可单独加载中心幕前后指定半径内的原声，复用同一授权与缓存。命中缓存可断网回放。缓存为空时只按需补取当前获准的录音，按同一路径缓存，失败时保留原文。公开请求不附带导演凭证，私密请求校验局号、幕次和视角，禁止重定向。
 
-舞台全程支持触屏点按与拖动，无自定义快捷键。底部控制条默认展开，点按「收起」或「展开操控」切换。[录像时间轴](../web/js/replay-transport.js) 按当前视角和过滤条件生成，按住滑块预览，松手或取消即淡出。当前幕仍可访问时，过滤只更新步数与时间条。阅读、倒影、心声和白板偏好不重载人声。同一授权会话切换视角时仅保留两边共有的公开原声，私密文字、媒体、倒影和时间条标记同步撤除。换局或授权失效时清空媒体及待显示快照。
+WebGL2 上下文丢失时暂停绘制，继续接收授权快照。上下文恢复后复用已解码原画重建着色器、纹理和顶点数组，从最新快照恢复。舞台全程支持触屏点按与拖动，无自定义快捷键。底部控制条默认展开，点按「收起」或「展开操控」切换。[录像时间轴](../web/js/replay-transport.js) 按当前视角和过滤条件生成，按住滑块预览，松手或取消即淡出。当前幕仍可访问时，过滤只更新步数与时间条。阅读、倒影、心声和白板偏好不重载人声。同一授权会话切换视角时仅保留两边共有的公开原声，私密文字、媒体、倒影和时间条标记同步撤除。换局或授权失效时清空媒体及待显示快照。
 
 ### 7.4 启动与退出
 
@@ -583,10 +591,18 @@ data: {"speed":1,"paused":false}
 
 - `id` 与文件名一致，合集和录像编号只允许 1～100 位英文字母、数字、下划线和连字符。`title` 非空，`createdAt` 为带时区的日期时间。`gameIds` 至少一项，按赛程排列，局号不得重复。`subtitle`、`summary` 和 `highlights` 可省略。清单保存引用、文字及按局号记录的实际档位 `effectiveEffort`，移机时需一并迁移对应的单局录像目录。
 - 只纳入 `status=ended` 且局号匹配的终局。逐局调用 `loadReplay(gameId, 'director')` 还原完整 `history`，再取 `frames.at(-1)`。增量日志末行可能只包含空历史。缺局时整套合集从摘要列表撤下，剩余录像恢复单独展示。多个合集可引用同一局，录像馆折叠区按局号去重。
-- 摘要含 `id/title/subtitle/createdAt/gameIds/gameCount/goodWins/wolfWins/draws/totalAudio`、`champion {model,powerScore,rawAvgScore,avgScore,grade}` 和 `mvpLeader {model,mvp}`。并列 MVP 次数最多时，封面摘要取综合排名靠前者，详情保留并列名单。
+- 摘要含 `id/title/subtitle/createdAt/gameIds/gameCount/goodWins/wolfWins/draws/totalAudio/totalDirectorAudio`、`champion {model,powerScore,rawAvgScore,avgScore,grade}` 和 `mvpLeader {model,mvp}`。并列 MVP 次数最多时，封面摘要取综合排名靠前者，详情保留并列名单。
 - 详情的 `meta` 含清单中除 `gameIds` 外的字段。其余数据由[共享聚合函数](../web/js/series.js) 计算，按 `ratingVersion` 展示每局实际计分版本，混合合集分别说明。比例均以 0～1 返回，分母为零时返回 `null`，画面显示「—」。均分与平均轮数保留一位小数。
 
 **执行归属。** 路由按主通道型号核对实际型号，异名同款由 `backup.canonicalModel` 显式绑定。录像决定的 `executions[]`、双轨终局的 `finale.executions[座号][]` 记录 `actualProvider`、`actualModel`、`effectiveEffort`、`fallbackUsed` 和 `crossModelSubstituted`。终局另附 `day/kind`，润色附 `polish`。复盘由 `postgame[].execution` 标记实际执行者。禁止公开凭据、槽位、线程号及目录。终局前不发布归属流水。跨模型代打保留单局事实，`matches[].substitutes` 列明席号、原模型与实际型号，该席不计系列赛和跨局记忆。仅复盘代打时排除该份心得。同型号换通道照常计入。若某一阵营全部席次被剔除，缺失的平滑均值取合集剩余有效席次均分。无有效 MVP 时 `mvpLeader` 为 `null`。
+
+**本机决策账本与准入。** `decisions.json` 每条最终决定新增布尔 `gateFallback`，仅第三次非法取默认动作时为真。每份已交答卷含润色在 `executions[]` 追加从 1 起的 `attempt`、`durationMs`、`validationCode`、`requestedEffort/reportedEffort`、`requestedModel/reportedModel`。未回报值记 `null`。可选 `usage` 只收 `inputTokens/cachedTokens/outputTokens`。错误只存 `EMPTY_PAYLOAD/INVALID_SCHEMA/INVALID_CHOICE/EMPTY_SPEECH/GATE_FALLBACK` 等代码，合法为 `OK`。不保存原始输出、工作目录、槽位或线程号。上述审计字段均不进入双轨帧。
+
+`sessionMode` 取 `created/resumed/rebuilt/stateless`。另用 `resumeRequested` 和 `resumeConfirmed` 分开记录请求与确认。仅供应商返回相同会话标识才确认续话。未返回标识，或只发送增量却收到陌生标识时，按无状态处理。判决次数按决定条数统计，模型执行次数按各条 `executions` 长度累加，独立赛后复盘另计。
+
+`auditMatch(replayStore, gameId)` 只读核对公开轨与去除夜行私幕的导演轨、十二席身份和路由、终局执行投影、跨模型代打、兜底、空语义、双轨音频文件及复盘完整率，返回 `{ok,status,checks,issues}`。旧决定缺少兜底字段时用 `gateFallbackUnknown` 单列。新十二席全 AI 正式局在完赛、断点恢复或补跑后自动验收，`meta.audit.status` 为 `accepted` 才进入合集、云目录和后续经验。缺音频或复盘不完整的对局保留在本机，标为 `needs_review`。历史局不回填验收结果。分类 `classification` 缺省视为 `official`，`archived` 与 `interrupted` 不进入合集及云目录。
+
+`memoryBudget(memory)` 对传入快照做只读统计，`models` 和 `total` 分别给出紧凑 JSON 字符数、UTF-8 字节数和参赛局次，`total.distinctGames` 是可按局号去重的局数。
 
 **综合实力分。** 全局好人、狼人均分按本合集各阵营的全部有效席次分别计算。每个模型的 `goodAvg`、`wolfAvg` 为该模型分阵营的实际均分，零场为 `null`。`rawAvgScore` 为该模型全部实际出场的原始均分。
 
@@ -596,7 +612,7 @@ data: {"speed":1,"paused":false}
 
 | 详情字段 | 统计口径 |
 | --- | --- |
-| `overview` | `games/goodWins/wolfWins/draws/avgDays` 来自判决和终局轮次。`totalAudio` 合计各局已发布的 `audioCount`，包含赛后原声。`totalPostgame` 为已发布复盘席次。起止时间齐全时，`totalDurationMin` 为各局 `endedAt - createdAt` 的分钟数之和，不含局间空档。 |
+| `overview` | `games/goodWins/wolfWins/draws/avgDays` 来自判决和终局轮次。`totalAudio` 合计各局已发布的 `audioCount`，包含赛后原声。`totalDirectorAudio` 单列导演夜间原声，按 `directorAudioCount` 累计，旧局从导演轨去重计数。总览提示两项与合计。`totalPostgame` 为已发布复盘席次。起止时间齐全时，`totalDurationMin` 为各局 `endedAt - createdAt` 的分钟数之和，不含局间空档。 |
 | `overview.skills` | `saveUses` 为用解药次数，`witchSaves` 为有效救下好人的次数，其中 `firstNightSaves` 仅计首夜。`witchPoisonWolf/witchPoisonGood` 按毒死身份计数，`hunterShotWolf/hunterShotGood` 按枪决目标计数，`seerKills/seerGood` 按查杀与金水次数计数。`focusPairs` 按出现互邀对质的轮次计场，双方发言只计一次。 |
 | `overview.evolution` | `first` 取前 `Math.floor(games/2)` 局，`second` 取剩余局。两段和全程均有局数、胜和负、平均轮数、毒中狼人次数 `poisonHits`、总毒杀次数 `poisonUses` 与命中率 `poisonRate`。对比描述实测变化，不能单独证明记忆的因果作用。 |
 | `leaderboard[]` | 按模型名跨座聚合。含 `rank/model/effort/matchesPlayed/games/wins/winRate`。`matchesPlayed` 为去重局数，`games` 为有效席次，胜率和荣誉分按席次计算、`goodGames/goodWins/goodRate` 和 `wolfGames/wolfWins/wolfRate`。各胜率以对应出场数为分母，和局计出场。`scores` 按局次保存参赛分数，另有 `powerScore/balancedScore/rawAvgScore/goodAvg/wolfAvg/honorBonus/avgScore/grade/minScore/maxScore/mvp/svp/topTags/lesson`。`grade` 用综合实力分套用第 2 节阈值。依次按 `powerScore`、MVP 次数、总胜率、最高分降序，再按模型名升序。标签按出现次数取前三，同频按首次出现顺序。档位依次取录像元数据、清单按局档位、清单 `efforts` 模型映射、历史路由默认值。跨局不同时列出各档位，心得优先取该模型当前最新一条经验，缺失时取本系列赛中该模型最近一次公开复盘的最后一条心得。公开云端榜单仍隐藏心得。 |
@@ -622,7 +638,7 @@ data: {"speed":1,"paused":false}
 | `ALLOWED_ORIGINS` | 逗号分隔的白板来源，可含局域网主机和端口。默认已允许 `http://127.0.0.1:*` 和 `http://localhost:*` |
 | `ARENA_DEPLOY_ID`、`GATEWAY_URL` | 部署器记录的归属标识和公网入口。更新前同时核验函数描述及桶内 `arena/deployment.json`，不认领已有同名资源 |
 | `PORT`、`CLOUD_BRIDGE`、`CLOUD_OPEN_BROWSER` | 主机端口默认 3900，仅监听回环。后两项设为 0 可分别关闭中继和自动打开本机导演页 |
-| `WEREWOLF_REPLAY_ROOT`、`WEREWOLF_TTS_DISABLED`、`WEREWOLF_TTS_TEMPO` | 录像根目录、禁用配音开关和本机语音速度。推流主机默认启用本机 MLX，语速 0.90 |
+| `WEREWOLF_REPLAY_ROOT`、`WEREWOLF_TTS_DISABLED`、`WEREWOLF_TTS_TEMPO` | 录像根目录、禁用配音开关和本机语音速度。推流主机默认启用本机 MLX。未设置、`auto` 或无效值时按玩家与法官的语速上限自适应。显式指定 0.65～1.00 才固定系数，短词仍直出 |
 
 - `cloud/totp.js` 的 `generateTotpSecret()` 用 20 个随机字节生成 32 字符密钥。在主机配置后，运行 `node scripts/totp-code.mjs --uri` 获取含密钥的绑定链接，仅在老师自己的终端使用。默认运行 `npm run totp` 只显示本组动态码与剩余有效秒数。手机、主机与网关应保持时钟同步。
 - `node scripts/deploy-cloud.mjs --dry-run` 校验白名单并在本机打包，不发请求。只有去掉预演参数才部署。目标固定为 `default` 下的 `werewolf-arena-relay`，Nodejs20.19 HTTP 函数，128 MB、30 秒，不设置预置并发。启动文件在压缩包根目录，使用 LF 和 0755 权限。
@@ -665,16 +681,16 @@ data: {"speed":1,"paused":false}
 | GET `/public/series`、`/public/series/:id`、`/public/replays` | 公开合集列表、排行榜和单局列表，结构沿用第 7 节。公开榜单 `lesson` 留空，单局终局仍展示已公开的复盘与心得 |
 | GET `/public/replays/:game`、`/teacher/replays/:game?view=director` | 返回 `{meta,trackUrl,audioUrls}`。直链默认有效 600 秒。逻辑 WAV 路径映射到 M4A。优先读离线文件，原声按路径缓存在本页 |
 | GET `/public/live/poll?game=<id>&after=<seq>`、`/teacher/live/poll?game=<id>&after=<seq>&view=director` | 返回 `{state,frames,audioUrls}`，从 after 后一帧开始，单次最多连续 12 帧，局号不符返回空帧。白板每 1.5 秒轮询，隐藏时改为 10 秒。老师两类取轨接口也接受 `view=public` |
-| POST `/teacher/command` | 校验后返回 202 和 `{cmdId,status:"queued"}`。桥接器按时间顺序读取，先删再执行，避免重复开局 |
+| POST `/teacher/command` | 校验后返回 202 和 `{cmdId,status:"queued"}`。桥接器先标记在途，执行并写入回执后才删除命令。已有回执直接清理，本进程写回失败时只补回执 |
 | GET `/teacher/command/:cmdId` | `status` 为 `pending`、`ok` 或 `error`，可附同步统计或错误说明。执行后重新读取状态 |
 
 动态码采用 [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238.html) 的 HMAC-SHA1，步长 30 秒。本项目从当前步向过去逐步检查，接受区间为 `[counter × 30000, counter × 30000 + 100000)` 毫秒，拒绝未来步。每步仅可消费一次。格式错误、无效、过期或重复均返回 403，重复时提示「该组动态码已使用，请等待下一组」。单实例内同一来源连续失败 5 次后冷却 30 秒，期间返回 429 和 `Retry-After: 30`。
 
 白板把 `frame.audio`、授权轨的 `frame.observer.audio` 和 `frame.postgame[].audio` 视为逻辑键。直播、重听与赛后连播都按原帧的 `audioUrls` 取签名 M4A，直链过期时从原局原轨重取本幕映射。录像优先用 `offlineUrls`，缺失时可取云端映射。映射不可用时保留字幕，白板不向本地请求 `/voice/`。静态法官 WAV 仍取自 `assets/audio/`。
 
-仅允许四种指令。开局与控制可附 `expectedGame`，本机串行核对局号，防止迟到指令误操作新局。单主机按 1.5 秒间隔检查指令，连续空闲 5 分钟后改为 5 秒。超过两分钟仍未取走的旧指令返回失败。体检和同步独立回执，期间允许处理节奏指令。
+若主机在产生副作用后、回执持久化前崩溃，重启可能再次收到该命令。开局与控制可附 `expectedGame`，本机串行核对局号，防止迟到指令误操作新局。单主机按 1.5 秒间隔检查指令，连续空闲 5 分钟后改为 5 秒。超过两分钟仍未取走的旧指令返回失败。体检和同步独立回执，期间允许处理节奏指令。
 
-- `start` 沿用 `config,pace,speed,voice,memory,postgame,blindStart,effort,persistentSession`，强制 `human:0`。不接受种子、模型地址或自由命令。
+- `start` 沿用 `config,pace,speed,voice,memory,postgame,blindStart,effort,persistentSession,strictFog,strictModelOnly`，强制 `human:0`。不接受种子、模型地址或自由命令。
 - `control` 的 `action` 仅允许 `pause,resume,step,auto,manual,speed,retry,stop`。倍速为 0.5、1、2。
 - `probe` 由家里主机调用已配置的模型和语音体检，仅回传状态摘要。
 - `sync` 由家里主机增量同步录像和合集。

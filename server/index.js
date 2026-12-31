@@ -171,7 +171,8 @@ export function createApp(options = {}) {
       links, entry: '/?stream=' + encodeURIComponent((blindStart || hub.human ? links.public : links.director) || ''),
       ...(fault && { fault: hub.directorPeeked ? fault : { message: '模型通道故障，等待重试', retryable: true } }),
       ...(failure && { fault: { message: failure, retryable: false } }),
-      recordingError: recorder.failure ? '录像写入失败' : engine.archiveError || engine.memoryError }
+      recordingError: recorder.failure ? '录像写入失败' : engine.archiveError || engine.memoryError ||
+        (recorder.meta.audit?.ok === false ? '本局未通过完赛验收，请在本机核对录像审计结果' : undefined) }
   }
 
   async function stop() {
@@ -189,7 +190,7 @@ export function createApp(options = {}) {
     await ready
     if (closed) error(409, '服务正在关闭')
     if ('seed' in data || 'preview' in data) error(400, '正式对局不接受演练选项')
-    for (const key of ['voice', 'blindStart', 'memory', 'postgame', 'persistentSession']) {
+    for (const key of ['voice', 'blindStart', 'memory', 'postgame', 'persistentSession', 'strictFog', 'strictModelOnly']) {
       if (data[key] !== undefined && typeof data[key] !== 'boolean') error(400, '开局选项须为布尔值')
     }
     if (data.config !== undefined && (!data.config || typeof data.config !== 'object' || Array.isArray(data.config))) {
@@ -201,13 +202,15 @@ export function createApp(options = {}) {
     const engine = createEngine({ config: data.config, human: data.human, directorExpected: !data.blindStart,
       voice: data.voice, pace, ttsClient: tts, invoke: options.invoke,
       memory: data.memory, postgame: data.postgame, modelMemory, effort: data.effort, persistentSession: data.persistentSession,
+      strictFog: data.strictFog, strictModelOnly: data.strictModelOnly, deferMemory: true,
       archiveDecisions: decisions => recorder.archiveDecisions(decisions),
       audioPath: store.resolveAudioPath, onFrame: (view, frame) => {
         recorder.record(view, frame)
         for (const listener of listeners) listener.frame(view, frame)
       } })
     recorder = await store.start({ game: engine.game, config: engine.config, human: engine.hub.human, memory: engine.useMemory,
-      effectiveEffort: engine.effort, persistentSession: engine.persistentSession })
+      effectiveEffort: engine.effort, persistentSession: engine.persistentSession,
+      strictFog: engine.strictFog, strictModelOnly: engine.strictModelOnly })
     try { await stop() } catch (error) {
       await recorder.finish('failed')
       throw error
@@ -218,6 +221,7 @@ export function createApp(options = {}) {
       if (!frame) return
       if (frame.phase !== 'end') throw new Error('对局未完成')
       await recorder.finish('ended')
+      if (!recorder.meta.auditVersion || recorder.meta.audit?.ok) engine.saveMemory(frame)
       session.status = 'ended'
       for (const listener of listeners) listener.ended(engine.game)
     }).catch(async () => {
@@ -275,6 +279,10 @@ export function createApp(options = {}) {
     try {
       const postgame = await job.task
       if (active?.engine.game === id) {
+        if (active.recorder.meta.auditVersion) {
+          const { meta } = await store.loadReplay(id)
+          active.recorder.meta.audit = meta.audit
+        }
         for (const item of postgame) if (item.audio) active.recorder.audio.add(item.audio)
         active.recorder.meta.audioCount = active.recorder.audio.size
         active.recorder.meta.postgameCount = postgame.length

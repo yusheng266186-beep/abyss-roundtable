@@ -7,10 +7,10 @@ import { ACTIONS, EFFORTS, COATS_BY_GENDER, GODS, JUDGE_VOICE, normalizeConfig, 
   describeBallot, describeKnives, hasLastWords, ids, knifeResult, knifeVotes, label, mutual, numbers, plotRounds, project,
   stripVoiceTags, tally, totals, validate, verdict } from '../web/js/protocol.js'
 import { rateMatch } from '../web/js/scoring.js'
-import { executionOf, invoke, runBatch } from './cli/router.js'
+import { auditExecution, executionOf, invoke, runBatch, seatRoutes } from './cli/router.js'
 import { buildSeatContext, buildSeatTurn } from './memory-barrier.js'
 import { compilePrompts, compileSessionPrompts, sessionCursor } from './prompts.js'
-import { decide } from './quality-gate.js'
+import { decide, qualityGate } from './quality-gate.js'
 import * as ttsClient from './tts-client.js'
 import { DirectorPace } from './director-pace.js'
 import { SessionHub } from './session-hub.js'
@@ -162,12 +162,16 @@ export class GameEngine {
     this.postgame = options.postgame ?? options.config?.postgame ?? true
     this.useMemory = options.useMemory ?? options.memory ?? options.config?.memory ?? true
     this.persistentSession = options.persistentSession ?? options.config?.persistentSession ?? true
+    this.strictFog = options.strictFog ?? options.config?.strictFog ?? false
+    this.strictModelOnly = options.strictModelOnly ?? options.config?.strictModelOnly ?? false
+    if (typeof this.strictFog !== 'boolean' || typeof this.strictModelOnly !== 'boolean') throw new RangeError('严格模式开关须为布尔值')
     this.effort = options.effort ?? options.config?.effort ?? 'high'
     if (!EFFORTS.includes(this.effort) || typeof this.persistentSession !== 'boolean') throw new RangeError('思考档位或会话开关无效')
     if (typeof this.postgame !== 'boolean' || typeof this.useMemory !== 'boolean') throw new RangeError('复盘和记忆开关须为布尔值')
     this.seatSessions = new Map()
     this.sessionRoot = null
     this.modelMemory = options.modelMemory || createModelMemory(options)
+    this.deferMemory = options.deferMemory
     this.archiveDecisions = options.archiveDecisions
     this.invoke = options.invoke || invoke
     this.tts = options.ttsClient || ttsClient
@@ -241,22 +245,31 @@ export class GameEngine {
   buildSeatPrompt(id, context, feedback) {
     if (!this.persistentSession) return compilePrompts(context, feedback)
     const entry = this.seatSessions.get(id)
-    const prompt = compileSessionPrompts(context, entry?.cursor, feedback)
-    return entry ? { ...prompt, session: { ...entry } } : prompt
+    const day = context.public.day
+    if (this.strictFog && day >= 3 && entry?.sessionId && entry.cursor?.day !== day) {
+      this.commitSeatSession(id, context, null)
+    }
+    const prompt = compileSessionPrompts(context, entry?.cursor, feedback, { strictFog: this.strictFog })
+    return entry ? { ...prompt, attempts: feedback?.attempts ?? 0, session: { ...entry } } : prompt
   }
   commitSeatSession(id, context, reply) {
     if (!this.persistentSession) return
     const entry = this.seatSessions.get(id)
     if (!entry) return
     if (!reply?.sessionId) {
-      Object.assign(entry, { provider: null, model: null, sessionId: null, slotLabel: null, cursor: null })
+      Object.assign(entry, { provider: null, model: null, sessionId: null, slotLabel: null, cursor: null, rebuild: true })
       return
     }
     entry.provider = reply.provider ?? entry.provider
     entry.model = reply.model ?? entry.model
     entry.sessionId = reply.sessionId
+    entry.rebuild = false
     entry.slotLabel = reply.slotLabel ?? null
     entry.cursor = sessionCursor(context)
+  }
+  settleSeatSession(id, context, reply, result) {
+    if (reply.data === null || result.fallback || result.attempts >= 2) this.commitSeatSession(id, context, null)
+    else if (!result.error && !result.pending) this.commitSeatSession(id, context, reply)
   }
   checkActive() {
     if (this.stopped) throw stopped
@@ -269,31 +282,38 @@ export class GameEngine {
     const session = request.session || (this.persistentSession && request.persistSession && this.seatSessions.has(id)
       ? { ...this.seatSessions.get(id) } : undefined)
     const effort = request.effort ?? this.effort
-    return this.invoke(id, { ...request, ...(effort ? { effort } : null), ...(session ? { session } : null),
-      seatRoute: this.config.seats[id - 1].model, signal })
+    return this.invoke(id, { ...request, effort, ...(session ? { session } : null),
+      strictModelOnly: this.strictModelOnly, seatRoute: this.config.seats[id - 1].model, signal })
+  }
+
+  async invokeSeat(id, request) {
+    const start = performance.now()
+    const reply = await this.call(id, request)
+    if (this.strictModelOnly && reply?.crossModelSubstituted) throw Error('严格模式拒绝跨型号代打')
+    if (reply?.data === undefined) throw new Error('模型尚未交卷')
+    if (!reply.actualProvider) return reply
+    return { durationMs: Math.round(performance.now() - start), effectiveEffort: this.effort, ...reply }
   }
 
   // 在单次请求处挂起，保留本席原提示、纠错次数和已经锁定的同组答卷。
   async requestAI(id, request, context) {
     while (!this.stopped) {
       try {
-        const reply = await this.call(id, request)
-        if (reply?.data !== undefined) {
-          if (context) {
-            // 若解析不到合法结构化对象（如 CLI 工具拒调或 error_max_turns 返回 null），
-            // 立刻清空该席当前持久会话 ID，避免坏文本惯性锁死整局，下一次纠错/回合重建干净会话。
-            if (reply.data === null) this.commitSeatSession(id, context, null)
-            else this.commitSeatSession(id, context, reply)
-          }
-          return reply
+        const reply = await this.invokeSeat(id, request)
+        this.routed ??= !!(reply.actualProvider || reply.provider)
+        // 单独调用时在这里验卷。批量决策由 decide 连同重答次数、润色目标一起核验。
+        if (context?.turn) {
+          const result = qualityGate(context.turn, reply.data, { role: context.private.role, attempts: request.attempts,
+            schema: reply.actualProvider && request.jsonSchema })
+          this.settleSeatSession(id, context, reply, result)
         }
-        throw new Error('模型尚未交卷')
+        return reply
       } catch (error) {
         this.checkActive()
         // 手动重试也从完整上下文重建，不再引用本次请求捕获的过期线程。
         if (request.session?.sessionId) {
           this.commitSeatSession(id, context, null)
-          request = { ...request, session: { cwd: request.session.cwd } }
+          request = { ...request, session: { cwd: request.session.cwd, rebuild: true } }
         }
         const wait = Promise.withResolvers()
         const cause = error.errors?.at(-1)?.code || error.code
@@ -307,11 +327,11 @@ export class GameEngine {
 
   remember(id, text) { this.records[id].push('第 ' + this.s.day + ' 轮 · ' + text) }
 
-  record(id, kind, choice, note) {
+  record(id, kind, choice, note, fallback = false) {
     const s = this.s
     const cleanChoice = choice.action === '发言' ? { ...choice, text: stripVoiceTags(choice.text) || choice.text.trim() } : choice
     const cleanNote = stripVoiceTags(note)
-    const decision = { id, day: s.day, kind, choice: cleanChoice }
+    const decision = { id, day: s.day, kind, choice: cleanChoice, gateFallback: fallback }
     s.decisions.push(decision)
     this.remember(id, ACTIONS[kind][0] + ' · ' + label(cleanChoice))
     if (cleanNote) {
@@ -453,29 +473,26 @@ export class GameEngine {
     if (actors.includes(human)) {
       const turn = buildSeatTurn(s, human, { id: randomUUID(), kind })
       const base = this.night ? this.nightFrame() : this.frame('turn', this.title(kind), '请' + human + '号定案。')
-      pending = this.hub.request(turn, base, (choice, note) => this.record(human, kind, choice, note))
+      pending = this.hub.request(turn, base, (choice, note, fallback) => this.record(human, kind, choice, note, fallback))
     }
-    const tasks = ai.map(id => async () => {
+    const act = async id => {
       const index = this.records[id].length
       if (this.persistentSession) await this.ensureSeatSession(id)
       const ctx = contexts.get(id)
       let decision
       const executions = []
-      const track = (reply, polish = false) => {
-        const execution = executionOf(reply)
-        if (execution) executions.push({ ...execution, ...(polish && { polish }) })
-        return reply
-      }
-      results[id] = await decide(ctx, async (seat, request) => track(await this.requestAI(seat, request, ctx)), {
+      results[id] = await decide(ctx, (seat, request) => this.requestAI(seat, request), {
         buildPrompt: (context, feedback) => this.buildSeatPrompt(id, context, feedback),
-        polish: async (seat, request) => {
-          const reply = await this.call(seat, request)
-          if (reply?.data !== undefined) this.commitSeatSession(seat, ctx, reply)
-          return track(reply, true)
+        polish: (seat, request) => this.invokeSeat(seat, request),
+        onValidated: (reply, result, prompt, polish) => {
+          this.settleSeatSession(id, ctx, reply, result)
+          const code = result.fallback ? 'GATE_FALLBACK' : result.validationCode ?? 'OK'
+          const execution = auditExecution(reply, prompt, executions.length + 1, code, polish)
+          if (execution) executions.push(execution)
         },
-        lock: ({ choice, monologue }) => {
+        lock: ({ choice, monologue, fallback }) => {
           this.checkActive()
-          decision = this.record(id, kind, choice, monologue)
+          decision = this.record(id, kind, choice, monologue, fallback)
           if (executions.length) decision.executions = executions
         }
       })
@@ -485,8 +502,19 @@ export class GameEngine {
         decision.choice.text = cleanText
         this.records[id][index] = '第 ' + s.day + ' 轮 · ' + ACTIONS[kind][0] + ' · ' + cleanText
       }
+    }
+    // 同厂商按原顺序执行。所有席共用批前快照，等整组与真人全部定案才揭晓。
+    const queues = Map.groupBy(ai, id => seatRoutes(this.config.seats[id - 1].model).primary.provider)
+    const tasks = Array.from(queues.values(), group => async () => {
+      for (const id of group) {
+        this.checkActive()
+        await act(id)
+      }
     })
-    const [, input] = await Promise.all([runBatch(tasks, 4, this.signal), pending])
+    // 兼容旧的无厂商接口，沿用四路独立请求。正式 CLI 始终回报实际厂商。
+    const batch = this.routed === false ? runBatch(ai.map(id => () => act(id)), 4, this.signal)
+      : runBatch(tasks, tasks.length || 1, this.signal)
+    const [, input] = await Promise.all([batch, pending])
     this.checkActive()
     if (input) results[human] = input
     const answers = Object.fromEntries(actors.map(id => [id, results[id].choice]))
@@ -628,7 +656,7 @@ export class GameEngine {
     // 只在翻牌后发布按席、按行动排列的执行通道，避免暗投和夜间泄题。
     const executions = {}
     for (const { id, day, kind, executions: calls } of s.decisions) {
-      if (calls) (executions[id] ??= []).push(...calls.map(call => ({ day, kind, ...call })))
+      if (calls) (executions[id] ??= []).push(...calls.map(call => ({ day, kind, ...executionOf(call) })))
     }
     if (Object.keys(executions).length) finale.executions = executions
     const end = this.frame('end', '终局 · ' + this.goal, result + '。',
@@ -810,6 +838,12 @@ export class GameEngine {
     throw new Error('已超过规则允许的最大轮数')
   }
 
+  saveMemory(frame) {
+    if (!this.useMemory || !frame.postgame?.length) return
+    try { rememberPostgame(this.modelMemory, frame, frame.postgame) }
+    catch { this.memoryError = '赛后经验写入失败' }
+  }
+
   run() {
     return this.done ??= this.play().then(async () => {
       const frame = this.hub.channels.public.latest
@@ -822,10 +856,7 @@ export class GameEngine {
           const entries = await collectPostgame(frame, this.s.decisions, this)
           if (entries.length) {
             this.hub.publishPostgame(entries)
-            if (this.useMemory) {
-              try { rememberPostgame(this.modelMemory, frame, entries) }
-              catch { this.memoryError = '赛后经验写入失败' }
-            }
+            if (!this.deferMemory) this.saveMemory(this.hub.channels.public.latest)
           }
         } catch {
           if (!this.stopped) this.archiveError = '赛后复盘未完成'

@@ -169,7 +169,7 @@ export class SessionHub {
     }
     this.pending = null
     this.locked.add(body.turn)
-    p.record(result.choice, typeof body.note === 'string' ? body.note : '')
+    p.record(result.choice, typeof body.note === 'string' ? body.note : '', result.fallback)
     // 不回滚到上一位的发言或播报。共同选择继续展示完整资格名单。
     const latest = this.channels.public.latest
     const receipt = p.fields.phase === 'night' ? p.fields :

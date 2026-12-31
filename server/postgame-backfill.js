@@ -54,11 +54,12 @@ async function requestReview(id, request, invoke, signal) {
       const payload = useSession
         ? { ...request, systemPrompt: request.systemPrompt + reminder, signal }
         : { systemPrompt: request.systemPrompt + reminder, userPrompt: request.userPrompt,
-          jsonSchema: request.jsonSchema, seatRoute: request.seatRoute, effort: request.effort ?? 'high', signal }
+          jsonSchema: request.jsonSchema, seatRoute: request.seatRoute, strictModelOnly: request.strictModelOnly,
+          effort: request.effort ?? 'high', signal }
       const reply = await invoke(id, payload)
       signal?.throwIfAborted()
       const review = readReview(reply?.data)
-      if (review) return { ...review, execution: executionOf(reply) }
+      if (review && !(request.strictModelOnly && reply.crossModelSubstituted)) return { ...review, execution: executionOf(reply) }
     } catch {
       signal?.throwIfAborted()
       // 赛后单席重试不占用活局的故障重试门闩。
@@ -77,7 +78,7 @@ export async function collectPostgame(frame, decisions, options, seats = aiSeats
     const prompt = session?.sessionId
       ? { ...postgameSessionPrompts(frame, id, own, session.cursor), session: { ...session } }
       : postgamePrompts(frame, id, own)
-    const request = { ...prompt, effort: effort ?? 'high', seatRoute: model }
+    const request = { ...prompt, effort: effort ?? 'high', seatRoute: model, strictModelOnly: options.strictModelOnly }
     const review = await requestReview(id, request, invoke, signal)
     if (!review) return
     const { speech, reflection, lessons, text, emotion } = review
@@ -166,11 +167,13 @@ export async function runPostgameForReplay(gameId, options = {}) {
     const decisions = await store.loadDecisions(gameId) ?? recoveredDecisions(director)
     const tts = options.ttsClient || (client = createTTSClient(store.root))
     const resolved = replayEnd(frame, meta)
-    const added = await collectPostgame(resolved, decisions, { ...options, effort: options.effort ?? meta.effectiveEffort ?? 'high', tts, audioPath: store.resolveAudioPath }, missing)
+    const added = await collectPostgame(resolved, decisions, { ...options, strictModelOnly: meta.strictModelOnly || options.strictModelOnly,
+      effort: options.effort ?? meta.effectiveEffort ?? 'high', tts, audioPath: store.resolveAudioPath }, missing)
     if (!added.length) throw Object.assign(new Error('本次没有收到有效复盘，请检查模型通道后重试'), { status: 502 })
     const postgame = [...existing, ...added].sort((a, b) => a.id - b.id)
-    await store.savePostgame(gameId, { public: frames, director }, postgame)
-    if (meta.memory !== false && options.memory !== false && options.useMemory !== false) {
+    const updated = await store.savePostgame(gameId, { public: frames, director }, postgame)
+    if ((!meta.auditVersion || updated?.audit?.ok) && meta.classification !== 'archived' &&
+        meta.memory !== false && options.memory !== false && options.useMemory !== false) {
       try { rememberPostgame(options.modelMemory || createModelMemory(options), resolved, postgame, meta.endedAt, meta) }
       catch {
         const warn = options.onMemoryError || console.warn

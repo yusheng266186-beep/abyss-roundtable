@@ -5,7 +5,7 @@ import { createCloudBridge } from '../server/cloud-bridge.js'
 import { createServer } from '../server/index.js'
 
 const env = await cloudEnv()
-process.env.WEREWOLF_TTS_TEMPO = env.WEREWOLF_TTS_TEMPO || '0.90'
+process.env.WEREWOLF_TTS_TEMPO = env.WEREWOLF_TTS_TEMPO || 'auto'
 process.env.WEREWOLF_TTS_DISABLED = env.WEREWOLF_TTS_DISABLED || '0'
 // 推流主机固定使用本机语音守护进程。
 delete process.env.WEREWOLF_TTS_URL

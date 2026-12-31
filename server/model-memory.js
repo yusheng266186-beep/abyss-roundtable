@@ -17,6 +17,24 @@ function memoryText(value, limit) {
 
 const list = value => Array.isArray(value) ? value : []
 
+// 对传入的快照做紧凑序列化。全员局次按各模型累计，另列可去重的历史局数。
+export function memoryBudget(memory) {
+  function size(data) {
+    const json = JSON.stringify(data)
+    return { chars: [...json].length, bytes: Buffer.byteLength(json) }
+  }
+  const games = new Set()
+  const models = Object.fromEntries(Object.entries(memory).map(([model, row]) => {
+    const known = new Set([row.lastSummary?.game, ...list(row.lastSummary?.archivedGames),
+      ...list(row.lessonSources).map(r => r.game), ...list(row.rounds).map(r => r.game)].filter(Boolean))
+    for (const id of known) games.add(id)
+    return [model, { ...size(row), games: row.games ?? known.size }]
+  }))
+  const total = { ...size(memory), games: Object.values(models).reduce((sum, row) => sum + row.games, 0),
+    distinctGames: games.size }
+  return { models, total }
+}
+
 // 只有通用心得可脱离原局单独引用。
 export function generalLessons(lines) {
   const clean = list(lines).filter(line => typeof line === 'string' && !/[\r\n]/.test(line))

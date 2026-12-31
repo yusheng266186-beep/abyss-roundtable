@@ -4,6 +4,7 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { delimiter, join, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { failure, finalPayload, historyEvent, transportError } from '../json.js'
+import { EFFORTS } from '../../web/js/protocol.js'
 
 export const binaries = {
   codex: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
@@ -183,15 +184,26 @@ export function execute(bin, args, { cwd, provider, env, input = '', timeoutMs =
   })
 }
 
+// 只解析供应商事件外壳。请求值不能冒充供应商对型号、档位或续话的确认。
+export function reportedSettings(row) {
+  const model = row?.model ?? row?.model_id ?? row?.model_name
+  const effort = row?.effort ?? row?.reasoning_effort ?? row?.model_reasoning_effort ?? row?.reasoning?.effort
+  return {
+    ...(typeof model === 'string' && model && { reportedModel: model }),
+    ...(EFFORTS.includes(effort) && { reportedEffort: effort })
+  }
+}
+
 export function extractCodeBuddyMeta(raw) {
   try {
     let rows
     try { rows = [JSON.parse(raw.trim())].flat() }
     catch { rows = raw.trim().split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line)) }
-    rows = rows.filter(row => !historyEvent(row))
+    rows = rows.filter(row => !historyEvent(row) && !row?.choice)
     const res = rows.findLast(r => r?.type === 'result') || rows.at(-1)
     const sessionId = res?.session_id || rows.find(r => r?.session_id)?.session_id
     return {
+      ...Object.assign({}, ...rows.map(reportedSettings)),
       sessionId: typeof sessionId === 'string' && sessionId ? sessionId : undefined,
       usage: res?.usage ?? rows.findLast(r => r?.usage)?.usage
     }
@@ -232,11 +244,14 @@ export async function invokeCLI(provider, request, run) {
       sessionId, persistSession: !!(persistSession || sessionId), timeoutMs,
       exec: (args, input, env) => execute(binary(provider), args, { cwd: cwd || folder, timeoutMs, input, env, provider, signal })
     })
-    const { raw, sessionId: returnedSessionId, slotLabel, usage } = typeof outcome === 'string'
+    const { raw, sessionId: returnedSessionId, slotLabel, usage, reportedModel, reportedEffort } = typeof outcome === 'string'
       ? { raw: outcome } : outcome
     const data = finalPayload(raw, provider)
-    const result = { raw, data, durationMs: Math.round(performance.now() - start), provider, model }
-    if (returnedSessionId || sessionId) result.sessionId = returnedSessionId || sessionId
+    const result = { raw, data, durationMs: Math.round(performance.now() - start), provider, model,
+      requestedModel: model, requestedEffort: effort, reportedModel: reportedModel ?? null,
+      reportedEffort: reportedEffort ?? null, resumeRequested: !!sessionId,
+      resumeConfirmed: !!sessionId && returnedSessionId === sessionId }
+    if (returnedSessionId) result.sessionId = returnedSessionId
     if (slotLabel) result.slotLabel = slotLabel
     if (usage) result.usage = usage
     return result

@@ -989,7 +989,8 @@ export async function mountLake(canvas,mist,level) {
   const gl=canvas.getContext('webgl2',{alpha:false,antialias:false,depth:false,powerPreference:'high-performance'})
   const info=gl?.getExtension('WEBGL_debug_renderer_info')
   const software=info && /SwiftShader|llvmpipe|Software Rasterizer/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))
-  const draw=gl?renderer(gl,art):flatRenderer(canvas.getContext('2d'),art)
+  let draw=gl?renderer(gl,art):flatRenderer(canvas.getContext('2d'),art)
+  let lost=false,animation
   const fog=mist.getContext('2d')
   canvas.dataset.renderer=gl?'webgl2':'canvas'
   const v={time:0,night:0,pk:0,layers:[],shot:9,gun:[0,0],zoom:1,pan:0}
@@ -1043,6 +1044,22 @@ export async function mountLake(canvas,mist,level) {
   }
   resize()
   addEventListener('resize',resize)
+  if (gl) {
+    canvas.addEventListener('webglcontextlost',event=>{
+      event.preventDefault()
+      lost=true
+      cancelAnimationFrame(animation)
+    })
+    canvas.addEventListener('webglcontextrestored',()=>{
+      if (!lost) return
+      // 复用已解码原画，重新创建程序、纹理、帧缓冲与实例 VAO。失联期间仍接收最新快照。
+      draw=renderer(gl,art)
+      lost=false
+      last=performance.now()
+      resize()
+      if (prev) animation=requestAnimationFrame(tick)
+    })
+  }
 
   // 画布始终保持原生像素。连续两窗掉帧才降低湖面合成采样，稳定后逐档恢复。
   function adapt(ms) {
@@ -1106,20 +1123,22 @@ export async function mountLake(canvas,mist,level) {
     })
     prev=f
     paint(start,0)
-    if (instant) {
+    if (instant && !lost) {
       last=start
-      requestAnimationFrame(tick)
+      animation=requestAnimationFrame(tick)
     }
   }
   function tick(now) {
+    if (lost) return
     if (dpr!==devicePixelRatio) resize()
     adapt(now-last)
     const dt=Math.min(Math.max(now-last,0)/1000,.1)
     last=now
     paint(now,dt)
-    requestAnimationFrame(tick)
+    animation=requestAnimationFrame(tick)
   }
   function paint(now,dt) {
+    if (lost) return
     if (frozen) dt=0
     v.time+=dt
     v.age=ageAt(now)

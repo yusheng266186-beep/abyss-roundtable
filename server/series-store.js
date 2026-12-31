@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { EFFORTS } from '../web/js/protocol.js'
 import { summarizeSeries } from '../web/js/series.js'
-import { atomic, rejectLink, validId } from './recorder.js'
+import { atomic, publishable, rejectLink, validId } from './recorder.js'
 
 function manifest(data, id) {
   const { title, subtitle = '', createdAt, summary = '', highlights = [], gameIds, efforts, effectiveEffort, ratingVersion } = data || {}
@@ -61,9 +61,11 @@ export function createSeriesStore(replayStore, { modelMemory, roster = {} } = {}
       for (const gameId of gameIds) {
         const { meta, frames } = await replayStore.loadReplay(gameId, 'director')
         const endFrame = frames.at(-1)
-        if (meta.status !== 'ended' || meta.game !== gameId || endFrame?.phase !== 'end' ||
+        if (!publishable(meta) || meta.game !== gameId || endFrame?.phase !== 'end' ||
             endFrame.game !== gameId || !endFrame.roles || !Array.isArray(endFrame.history)) return null
-        records.push({ matchNo: records.length + 1, gameId, meta, endFrame })
+        // 历史元数据没有导演原声计数，直接从这次已读取的导演帧去重，不回写录像。
+        const directorAudioCount = meta.directorAudioCount ?? new Set(frames.map(f => f.observer?.audio).filter(Boolean)).size
+        records.push({ matchNo: records.length + 1, gameId, meta: { ...meta, directorAudioCount }, endFrame })
       }
       return summarizeSeries(meta, records, { memory: modelMemory?.listAllMemory(),
         efforts: manifestEfforts ? { ...efforts, ...manifestEfforts } : efforts })
@@ -92,12 +94,12 @@ export function createSeriesStore(replayStore, { modelMemory, roster = {} } = {}
       const detail = await loadSeries(id)
       if (!detail) continue
       const { meta, overview, matches, leaderboard, records } = detail
-      const { games: gameCount, goodWins, wolfWins, draws, totalAudio } = overview
+      const { games: gameCount, goodWins, wolfWins, draws, totalAudio, totalDirectorAudio } = overview
       if (!leaderboard.length) continue
       const { model, powerScore, rawAvgScore, avgScore, grade } = leaderboard[0]
       const leader = records.find(r => r.kind === 'mvp')
       list.push({ id, title: meta.title, subtitle: meta.subtitle, createdAt: meta.createdAt,
-        gameIds: matches.map(m => m.gameId), gameCount, goodWins, wolfWins, draws, totalAudio,
+        gameIds: matches.map(m => m.gameId), gameCount, goodWins, wolfWins, draws, totalAudio, totalDirectorAudio,
         champion: { model, powerScore, rawAvgScore, avgScore, grade }, mvpLeader: leader ? { model: leader.holders[0].model, mvp: leader.value } : null })
     }
     return list.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))

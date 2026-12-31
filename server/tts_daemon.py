@@ -206,9 +206,11 @@ def stretch_tempo(samples, tempo, rate=RATE):
 
 def adaptive_tempo(samples, count, voice, rate=RATE):
     """自适应上限稳速：语速已从容则原生直出，仅当偏快超过上限时保音高平缓回调。"""
-    override = os.environ.get("WEREWOLF_TTS_TEMPO")
-    if override is not None:
-        return float(override)
+    override = os.environ.get("WEREWOLF_TTS_TEMPO", "auto").strip()
+    if re.fullmatch(r"(?:\d+(?:\.\d*)?|\.\d+)", override):
+        tempo = float(override)
+        if .65 <= tempo <= 1:
+            return tempo
     if count < 6 or len(samples) < round(rate * .45):
         return 1.0
     cps = count * rate / len(samples)

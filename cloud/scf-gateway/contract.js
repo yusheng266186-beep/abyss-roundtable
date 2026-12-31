@@ -36,8 +36,10 @@ function board(config) {
 }
 
 export function publicMeta(meta) {
-  const row = pick(meta, ['game','status','result','createdAt','updatedAt','endedAt','audioCount','postgameCount','human','hasHuman','memory','effectiveEffort','persistentSession'])
+  const row = pick(meta, ['game','status','classification','result','createdAt','updatedAt','endedAt','audioCount',
+    'directorAudioCount','postgameCount','human','hasHuman','memory','effectiveEffort','persistentSession','strictModelOnly','strictFog'])
   if (meta.status !== 'ended') delete row.result
+  if (meta.status === 'running') delete row.directorAudioCount
   row.frames = pick(meta.frames, ['public'])
   row.config = board(meta.config)
   return row
@@ -77,7 +79,7 @@ export function commandData(data) {
   if (expectedGame != null && !validId(expectedGame)) throw RangeError('局号无效')
   if (speed !== undefined && ![0.5, 1, 2].includes(speed)) throw RangeError('倍速无效')
   if (type === 'start') {
-    const flags = ['voice','memory','blindStart','postgame','persistentSession']
+    const flags = ['voice','memory','blindStart','postgame','persistentSession','strictModelOnly','strictFog']
     requireFields(data, [...common,'config','human','pace','speed','effort', ...flags])
     if (data.effort !== undefined && !EFFORTS.includes(data.effort)) throw RangeError('思考档位无效')
     if (flags.some(key => data[key] !== undefined && typeof data[key] !== 'boolean') ||
