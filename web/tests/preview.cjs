@@ -86,6 +86,27 @@ withPage(async page=>{
   const emit=frame=>page.evaluate(f=>window.sources.at(-1).onmessage({data:JSON.stringify(f)}),frame)
   const pace=(speed,paused)=>page.evaluate(data=>window.sources.at(-1).dispatchEvent(new MessageEvent('pace',{data:JSON.stringify(data)})),{speed,paused})
   const ready=()=>el('#lake[data-renderer]').waitFor()
+  const checkTitles=async selector=>{
+    for (const [width,height] of [[1280,720],[1920,1080]]) {
+      await page.setViewportSize({width,height})
+      const sizes=await el(selector).evaluateAll(nodes=>nodes.filter(n=>n.getClientRects().length).map(n=>{
+        const s=getComputedStyle(n)
+        const range=document.createRange()
+        const text=[...n.childNodes].filter(node=>node.nodeType===3 && node.textContent.trim())
+        const wrapped=text.some(node=>{
+          range.selectNodeContents(node)
+          return range.getClientRects().length>1
+        })
+        return [n.textContent,s.fontFamily,s.fontWeight,wrapped,n.scrollWidth-n.clientWidth]
+      }))
+      assert.ok(sizes.length,selector)
+      for (const [title,family,weight,wrapped,excess] of sizes) {
+        assert.match(family,/Songti SC/,title)
+        assert.equal(weight,'400',title)
+        assert.ok(!wrapped && excess<=1,width+' 像素下标题换行或横溢：'+title)
+      }
+    }
+  }
   const empty=async()=>{
     assert.equal(await el('#stage.idle').count(),1)
     for (const id of ['surface','below','sheet','report','human','chapter','curtain']) assert.equal(await el('#'+id).textContent(),'',id)
@@ -128,6 +149,12 @@ withPage(async page=>{
   assert.equal(await el('#seats button').count(),7)
   await page.setViewportSize({width:1920,height:1080})
   await click('#idle [data-do=setup]')
+  await click('.rule-preview summary')
+  await checkTitles('.sheet-title h2,.tabs button,.rule-preview summary,.museum header,.ruleset .row strong,#balance strong,.cast-title strong')
+  await click('.rule-preview summary')
+  await click('#tab-live')
+  await checkTitles('#sheet h3,.memory-library summary')
+  await click('#tab-setup')
   const random='[data-value=random]'
   await click(random)
   assert.equal(await el(random).getAttribute('aria-pressed'),'true')
@@ -139,6 +166,7 @@ withPage(async page=>{
   assert.equal(posts.at(-1).human,0)
   await click('#bar [data-do=settings]')
   await el('#popover').waitFor()
+  await checkTitles('#popover h3,#bar button')
   await click('#bar [data-do=settings]')
   await page.evaluate(()=>window.sources[0].onopen())
   await click('#bar [data-do=setup]')

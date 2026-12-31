@@ -26,6 +26,7 @@ import { entryMode, liveAddress, shareAddress, locks, clearAdmin, settings } fro
 import { hall, setupPanel, healthLamps, sessionPanel, replayCards, profile, report, logPanel, livePanel, memoryPanel,
   seriesCards, seriesPanel } from '../../web/js/panels.js'
 import { modelFull } from '../../web/js/charts.js'
+import { enhanceFonts } from '../../web/js/assets.js'
 
 const origin = 'http://127.0.0.1:3900'
 const config = preset(5)
@@ -864,24 +865,104 @@ test('直播同局快照在原声收尾后展示，不向裁判补发步进',asy
   assert.equal(app.current(),next)
 })
 
+test('三字体跨平台顺序固定，宋体和楷体均有系统保底',async()=>{
+  const css=await readFile(new URL('../../web/salt-lake.css',import.meta.url),'utf8')
+  const fonts={
+    sans:'-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI","Microsoft YaHei","Helvetica Neue","Noto Sans CJK SC",sans-serif',
+    display:'-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Segoe UI","Microsoft YaHei","Helvetica Neue","Noto Sans CJK SC",sans-serif',
+    song:'"Songti SC","STSong","Noto Serif SC","Source Han Serif SC","Noto Serif CJK SC","STZhongsong","FangSong","SimSun","NSimSun",serif',
+    kai:'"Kaiti SC","STKaiti","LXGW WenKai","KaiTi","BiauKai","SimKai","FangSong",serif'
+  }
+  for (const [name,stack] of Object.entries(fonts)) {
+    const matches=[...css.matchAll(new RegExp('--'+name+':\\s*([^;}]+)','g'))]
+    assert.deepEqual(matches.map(m=>m[1].trim().replace(/\s*,\s*/g,',')),[stack],name)
+  }
+  assert.doesNotMatch(css.replace(/--song:[^;]+;/,''),/SimSun/i)
+  assert.doesNotMatch(css,/@import|@font-face|https?:\/\//i)
+})
+
+test('字体增强不阻塞首屏，离线、单文件未取得素材表、已有宋体和苹果电脑不发外部请求',async t=>{
+  browser(t)
+  const installed=[],callbacks=[],requests=[]
+  const nav={platform:'Win32',onLine:false}
+  let song=false
+  class Face {
+    constructor(family,source,options) { Object.assign(this,{family,source,options}) }
+    load() { return song && this.source.includes('Songti SC')?Promise.resolve(this):Promise.reject() }
+  }
+  const env={navigator:nav,FontFace:Face,document:{fonts:{add:face=>installed.push(face)}},
+    requestIdleCallback:fn=>callbacks.push(fn)}
+  for (const [name,value] of Object.entries(env)) {
+    const old=Object.getOwnPropertyDescriptor(globalThis,name)
+    Object.defineProperty(globalThis,name,{configurable:true,value})
+    t.after(()=>old?Object.defineProperty(globalThis,name,old):delete globalThis[name])
+  }
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    requests.push({url,options})
+    return new Response('@font-face{src:url("./files/abc-1.woff2");unicode-range:U+4E00-9FFF;}'+
+      '@font-face{src:url(https://other.invalid/bad.woff2);unicode-range:U+0041;}')
+  })
+  enhanceFonts()
+  nav.onLine=true
+  enhanceFonts({gateway:''})
+  globalThis.location=new URL('file:///board.html')
+  enhanceFonts()
+  globalThis.location=new URL(origin)
+  nav.platform='MacIntel'
+  enhanceFonts()
+  assert.equal(callbacks.length,0)
+  nav.platform='Win32'
+  song=true
+  enhanceFonts()
+  await callbacks.shift()()
+  song=false
+  enhanceFonts()
+  assert.equal(requests.length,0)
+  await callbacks.shift()()
+  assert.equal(requests.length,2)
+  for (const {url,options} of requests) {
+    assert.equal(new URL(url).origin,'https://cdn.jsdelivr.net')
+    assert.equal(options.credentials,'omit')
+    assert.equal(options.referrerPolicy,'no-referrer')
+    assert.equal(options.redirect,'error')
+  }
+  assert.deepEqual(installed.map(f=>f.family).sort(),['LXGW WenKai','Noto Serif SC'])
+  for (const face of installed) {
+    assert.match(face.source,/\/files\/abc-1\.woff2/)
+    assert.deepEqual(face.options,{display:'swap',unicodeRange:'U+4E00-9FFF'})
+  }
+  nav.onLine=true
+  enhanceFonts()
+  nav.onLine=false
+  await callbacks.shift()()
+  assert.equal(requests.length,2)
+  nav.onLine=true
+  globalThis.fetch.mock.mockImplementation(async ()=>{throw new TypeError('无法访问字体源')})
+  enhanceFonts()
+  await callbacks.shift()()
+  assert.equal(installed.length,2)
+})
+
 test('三字体视觉均衡契约：主标题与操作按钮用宋体，发言正文与数字用无衬线，心声与密谋用楷体，禁用粗描边、重字重与套框',async()=>{
   const css=await readFile(new URL('../../web/salt-lake.css',import.meta.url),'utf8')
-  for (const font of ['sans','display']) assert.match(css,new RegExp('--'+font+':[^;]*sans-serif;'))
-  assert.match(css,/--song:[^;]*Songti SC[^;]*serif;/)
-  assert.match(css,/--kai:[^;]*Kaiti SC[^;]*"KaiTi"[^;]*serif;/)
-  assert.doesNotMatch(css,/SimSun|Georgia|Times New Roman|text-stroke/i)
+  assert.doesNotMatch(css,/Georgia|Times New Roman|text-stroke/i)
   assert.doesNotMatch(css,/font(?:-weight)?\s*:\s*(?:[\w-]+\s+)*(?:[7-9]\d\d|1000|bold(?:er)?)\b|box-shadow\s*:[^;}]*\binset\b/i)
   for (const [,shadow] of css.matchAll(/text-shadow:\s*([^;}]+)/g))
     assert.doesNotMatch(shadow.replace(/rgba?\([^)]+\)/g,''),/,/,'文字只保留一层微影')
   assert.match(css,/\.corners\s*\{\s*display:\s*none/)
   const rule=selector=>css.split('\n'+selector+' {')[1]?.split('}')[0]
   for (const selector of ['h1','#surface h2','.sheet-title h2,.scroll-title h2,#human h2','.declaration h2',
+    '.chapter','#sheet h3,.recap h3','.museum header','#popover h3','.row strong,#balance strong,.cast-title strong',
+    '.rule-preview summary','.memory-library summary','summary','#model-memory summary','.star-map header',
+    '#script','#trail','#dock','#parts.meter button','.altars b','.medal strong','.invitation b',
+    '#sheet.series h3','.series-podium header span','.honor-mark',
     '#bar','#bar [data-do=fold],#unfold','#surface header button,#below.fold button','#report button','.quick-nav',
     '.close','.tabs button','[data-round]','#rounds button','.legend','.tools button','.segments button','.row .submit',
     '.secondary,.targets button,.invitation button,.recording button','#idle button','#postgame button'])
     assert.match(rule(selector),/font:\s*400 [^;]*var\(--song\)/,selector)
   assert.match(rule('h1'),/\.78rem\/1\.09 var\(--song\);letter-spacing:\.07em/)
-  for (const selector of ['#idle header strong','button','#unlock']) {
+  assert.doesNotMatch(rule('#script.fault'),/font(?:-weight|-family)?:/)
+  for (const selector of ['#idle header strong','button','#unlock','.night-card header>strong,.turn header']) {
     assert.match(rule(selector),/font-family:\s*var\(--song\)/,selector)
     assert.match(rule(selector),/font-weight:\s*400\b/,selector)
   }
@@ -893,9 +974,11 @@ test('三字体视觉均衡契约：主标题与操作按钮用宋体，发言�
     assert.doesNotMatch(rule(selector)??'',/font(?:-family)?:/,selector+' 应继承无衬线体')
   assert.match(rule('.entry p,.secret p'),/font-size:\.265rem/)
   assert.match(rule('#surface p'),/transform:\s*scaleX\(var\(--fit\)\)/)
-  for (const selector of ['#below.fold .mind','.wolf-lines','.private-note','#below small','.declaration small'])
+  for (const selector of ['#below.fold .mind','.wolf-lines','.wolf-plots p','.private-note','#below small','.declaration small',
+    '.decision-item p','.secret[data-thought-group] p','#sheet .series-podium p'])
     assert.match(rule(selector),/font:\s*400 [^;]*var\(--kai\)/,selector)
-  for (const selector of ['#chapter','.seat','.seat .plate','#cast-list button','.speech-roll .speaker','.seat .vote-tally','#parts.meter','.metrics strong'])
+  for (const selector of ['#chapter','.seat','.seat .plate','#cast-list button','.speech-roll .speaker','.seat .vote-tally','#parts.meter','.metrics strong',
+    '.seat .plate .vendor','.review-grid .row strong,#model-memory .row strong,.recording .row strong','.rating-score','.transport'])
     assert.match(rule(selector),/font:\s*[45]00 [^;]*var\(--(?:sans|display)\)/,selector)
   assert.match(rule('.seat-ref'),/font:\s*500 \.96em var\(--sans\)/)
   const tabular=new Set([...css.matchAll(/([^{}]+)\{[^{}]*font-variant-numeric:\s*tabular-nums/g)]

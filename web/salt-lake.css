@@ -3,10 +3,10 @@
   --u:min(calc(100vw / 1920),calc(100vh / 1080));
   font-size:calc(100 * var(--u));
   --ink:#172b31; --paper:#f5f8f6; --red:#b3392b; --gold:#efd6a8;
-  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue","Noto Sans CJK SC",sans-serif;
-  --display:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Helvetica Neue","Noto Sans CJK SC",sans-serif;
-  --song:"Songti SC","STSong","Noto Serif CJK SC",serif;
-  --kai:"Kaiti SC","STKaiti","KaiTi","BiauKai","LXGW WenKai",serif;
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI","Microsoft YaHei","Helvetica Neue","Noto Sans CJK SC",sans-serif;
+  --display:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Segoe UI","Microsoft YaHei","Helvetica Neue","Noto Sans CJK SC",sans-serif;
+  --song:"Songti SC","STSong","Noto Serif SC","Source Han Serif SC","Noto Serif CJK SC","STZhongsong","FangSong","SimSun","NSimSun",serif;
+  --kai:"Kaiti SC","STKaiti","LXGW WenKai","KaiTi","BiauKai","SimKai","FangSong",serif;
   --shade:0 1px .08rem rgba(2,16,26,.36);
   --line:rgba(255,255,255,.08);
   --layer:rgba(255,255,255,.045);
@@ -48,9 +48,9 @@ canvas {position:absolute;inset:0;pointer-events:none;width:100%;height:100%}
 #summary,#surface,#below {position:absolute;isolation:isolate;width:max-content;max-width:9rem}
 #summary {left:3.2%;top:.22rem;line-height:1.09}
 .context {display:flex;align-items:center;gap:.13rem}
-#script {white-space:nowrap;flex:none;font:400 .21rem var(--sans);color:#5a5950;padding:.075rem .09rem}
+#script {white-space:nowrap;flex:none;font:400 .215rem/1.3 var(--song);letter-spacing:.025em;color:#5a5950;padding:.075rem .09rem}
 #trail {display:block;min-height:.36rem;max-width:8.6rem;margin-top:.04rem;padding:.02rem 0;overflow:hidden;white-space:nowrap;
-  text-overflow:ellipsis;font:400 .21rem/1.4 var(--sans);color:#415456}
+  text-overflow:ellipsis;font:400 .21rem/1.4 var(--song);color:#415456}
 #trail .etch {opacity:.72;margin-right:.36em}
 #script:hover,#trail:hover {color:var(--red)}
 .night #script,.night #trail {color:#d6e4e6}
@@ -205,7 +205,7 @@ h1 .etch {width:.62em;height:.62em;color:#936549;stroke-width:1.12}
 .speech-roll #parts {flex:none;justify-content:center;max-width:none;margin:0;position:relative}
 #parts.meter {align-items:center;gap:.06rem;overflow:visible;color:var(--secondary,#486168);font:400 .21rem/1 var(--sans);letter-spacing:0}
 #parts.meter output {white-space:nowrap;text-align:center;min-width:1.02rem}
-#parts.meter button {font:400 .39rem/.42rem var(--display)}
+#parts.meter button {font:400 .39rem/.42rem var(--song)}
 #parts.meter button:before {display:none}
 #parts.meter button:hover {color:var(--accent)}
 #parts.meter input {margin:0;flex:1;min-width:.64rem;height:.46rem;cursor:pointer;touch-action:none;
@@ -355,7 +355,7 @@ h1 .etch {width:.62em;height:.62em;color:#936549;stroke-width:1.12}
 #stage[data-fx=reveal] #scores p {animation-delay:.72s}
 #curtain {position:absolute;inset:0;pointer-events:none}
 .chapter,.declaration {position:absolute;inset:0 0 auto;height:2.45rem;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center}
-.chapter {color:var(--paper);font:500 .82rem var(--display);letter-spacing:.16rem;animation:title 3.1s both}
+.chapter {color:var(--paper);font:400 .84rem/1.2 var(--song);letter-spacing:.14rem;animation:title 3.1s both}
 @keyframes title {0%,100%{opacity:0;filter:blur(.09rem)}27%,68%{opacity:1;filter:blur(0)}to{letter-spacing:.32rem}}
 [data-fx=night] #surface,[data-fx=night] #summary {animation:float-in .74s 2.85s both}
 .ending #summary,.ending #surface {visibility:hidden}
@@ -461,7 +461,7 @@ input[type=range]:focus-visible::-moz-range-thumb {box-shadow:0 0 0 .06rem rgba(
 .marks [data-event=奶穿] {--crystal:#c98a9b}
 .marks [data-event=揭票] {--crystal:#e2cb9d}
 .marks button:is(:hover,:focus-visible):before {scale:1.35;opacity:1;box-shadow:0 0 .08rem color-mix(in srgb,var(--crystal) 58%,transparent)}
-#dock {position:absolute;bottom:.79rem;left:.54rem;right:.54rem;z-index:3;padding:.03rem .18rem;color:var(--paper);
+#dock {position:absolute;bottom:.79rem;left:.54rem;right:.54rem;z-index:3;padding:.03rem .18rem;color:var(--paper);font:400 .21rem/1.3 var(--song);
   background:rgba(4,20,30,.62);-webkit-backdrop-filter:blur(.16rem);backdrop-filter:blur(.16rem);
   border:1px solid var(--line);border-radius:.17rem;animation:float-in .36s both}
 #dock .transport {min-height:.58rem;font-size:.2rem}
@@ -507,7 +507,7 @@ input[type=range]:focus-visible::-moz-range-thumb {box-shadow:0 0 0 .06rem rgba(
 :is(#sheet,#human,#report) small {font:400 .21rem/1.45 var(--sans);color:var(--muted)}
 .close {margin-left:auto;color:#dfccab;font:400 .225rem var(--song);letter-spacing:.035em;white-space:nowrap}
 .close .etch {margin:0 0 0 .06rem}
-#sheet h3,.recap h3 {display:flex;align-items:center;margin:.22rem 0 .14rem;font:500 .29rem/1.4 var(--display);letter-spacing:.06em;color:var(--gold)}
+#sheet h3,.recap h3 {display:flex;align-items:center;margin:.22rem 0 .14rem;font:400 .30rem/1.38 var(--song);letter-spacing:.045em;color:var(--gold)}
 #sheet p,#human p,.columns p {white-space:pre-wrap;line-height:1.58}
 #sheet .empty {color:var(--muted);padding:.15rem 0;font-size:.21rem}
 .wave {display:inline-block;width:.96rem;height:.24rem;stroke:currentColor;stroke-width:1.3;stroke-linecap:round;color:var(--gold);opacity:.75}
@@ -587,7 +587,7 @@ input[type=range]:focus-visible::-moz-range-thumb {box-shadow:0 0 0 .06rem rgba(
 #scroll:has(>.atlas) {container-type:size}
 .star-map {position:sticky;top:0;display:grid;height:100cqh;grid-template-rows:auto minmax(0,1fr) auto;
   background:radial-gradient(ellipse closest-side,#12607638,transparent)}
-.star-map header {color:var(--gold);font-weight:500;font-size:.26rem;gap:.06rem;min-height:.5rem}
+.star-map header {color:var(--gold);font:400 .265rem/1.3 var(--song);gap:.06rem;min-height:.5rem}
 #sheet .star-map header small {margin:0 auto 0 .08rem;font-size:.2rem}
 .round-menu {position:relative;z-index:1;white-space:nowrap}
 [data-round] {background:var(--soft);color:var(--gold);border-radius:.3rem;padding:.045rem .14rem;font:400 .23rem var(--song);letter-spacing:.03em}
@@ -647,7 +647,7 @@ input[type=range]:focus-visible::-moz-range-thumb {box-shadow:0 0 0 .06rem rgba(
 .legend [aria-pressed=true] {background:color-mix(in srgb,currentColor 16%,transparent)}
 details {border-radius:.14rem;background:var(--layer);transition:background-color .24s}
 details:has(>summary:hover) {background:var(--soft)}
-summary {display:flex;align-items:center;list-style:none;cursor:pointer;padding:.105rem .14rem;font-size:.23rem;color:var(--gold);gap:.07rem}
+summary {display:flex;align-items:center;list-style:none;cursor:pointer;padding:.105rem .14rem;font:400 .23rem/1.5 var(--song);color:var(--gold);gap:.07rem}
 summary::-webkit-details-marker {display:none}
 summary .etch[data-icon=fold] {margin:0 0 0 auto}
 .etch[data-icon=fold] {transition:rotate .32s cubic-bezier(.2,.8,.3,1)}
@@ -658,8 +658,8 @@ details[open]::details-content {block-size:auto;opacity:1}
 .fold-body {padding:0 .125rem .13rem}
 .ballot {margin:.125rem 0}
 .ballot>summary {flex-wrap:wrap;font-size:.24rem;gap:.06rem .12rem}
-.ballot summary strong {font-weight:500}
-.ballot summary span {margin-left:auto;color:var(--muted);font-size:.22rem}
+.ballot summary strong {font-weight:400}
+.ballot summary span {margin-left:auto;color:var(--muted);font:400 .22rem/1.5 var(--sans)}
 .ballot summary em {font:500 .21rem var(--sans);color:var(--red)}
 .ballot>summary .etch[data-icon=fold] {margin-left:.02rem;flex:none}
 .ballot[open] {background:var(--soft)}
@@ -763,7 +763,7 @@ th {color:var(--gold);font-weight:500}
 #scroll .portrait {padding:.28rem;margin-bottom:.24rem}
 .radar {margin:.09rem 0 .34rem}
 .metrics {gap:.17rem}
-.museum header {font:500 .29rem var(--display);color:var(--gold);margin-bottom:.12rem}
+.museum header {font:400 .30rem/1.3 var(--song);letter-spacing:.035em;color:var(--gold);margin-bottom:.12rem}
 .museum p {margin-top:.05rem}
 
 /* 声画偏好、分段选择和拨动开关 */
@@ -772,7 +772,7 @@ th {color:var(--gold);font-weight:500}
 #stage:has(#popover:not([hidden])) #below {opacity:.08;transition:opacity .28s}
 #popover section {padding:.065rem 0 .075rem}
 #popover section+section {border-top:1px solid var(--line)}
-#popover h3 {margin:.02rem 0 .055rem;color:var(--gold);letter-spacing:.06em;font:500 .24rem var(--display)}
+#popover h3 {margin:.02rem 0 .055rem;color:var(--gold);letter-spacing:.045em;font:400 .25rem/1.3 var(--song)}
 .toggle,.speed {display:flex;align-items:center;gap:.12rem;white-space:nowrap}
 #popover .toggle,.speed {width:100%;padding:.035rem 0;min-height:.48rem}
 #popover .segments button {min-height:.48rem;font-size:.205rem}
@@ -809,7 +809,9 @@ th {color:var(--gold);font-weight:500}
 .hall .close {margin-left:0}
 #hall-body {overflow:auto;overscroll-behavior:contain;padding:.025rem .04rem}
 .row,.cast-title {display:flex;align-items:center;flex-wrap:wrap;gap:.09rem}
-.row strong,#balance strong,.cast-title strong {font:500 .24rem var(--display);color:var(--gold);margin-right:.05rem}
+.row strong,#balance strong,.cast-title strong {font:400 .245rem/1.3 var(--song);letter-spacing:.025em;color:var(--gold);margin-right:.05rem}
+/* 同一行布局中的模型名与录像时间保留无衬线读数。 */
+.review-grid .row strong,#model-memory .row strong,.recording .row strong {font:500 .24rem/1.3 var(--sans);letter-spacing:normal}
 .row strong:not(:first-child),.row .toggle {margin-left:.16rem}
 .row .toggle {padding:.06rem .1rem;font-size:.23rem}
 #sheet .view-hint {font-size:.2rem;color:var(--muted);max-width:4.85rem}
@@ -838,7 +840,7 @@ th {color:var(--gold);font-weight:500}
 .altars .watermark {width:100%;height:74%;object-fit:cover;object-position:72%;opacity:.32;mask-image:linear-gradient(0deg,transparent,black 47%)}
 .altars .selected .watermark {opacity:.87}
 .altars button .etch {margin:0 0 .06rem;width:.43rem;height:.43rem}
-.altars b {font:500 .26rem var(--display)}
+.altars b {font:400 .265rem/1.3 var(--song);letter-spacing:.035em}
 .altars small {margin-top:.025rem}
 #cast-list {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:.09rem .12rem}
 #cast-list>div {display:grid;grid-template-columns:minmax(0,1fr);align-content:start}
@@ -852,7 +854,7 @@ th {color:var(--gold);font-weight:500}
 #cast-list .wave {height:.17rem;width:.72rem;color:var(--muted)}
 #cast-list .selected .coin {color:#ffe6bb;background:var(--selected)}
 .rule-preview {margin-top:.12rem}
-.rule-preview summary {font:500 .238rem var(--display)}
+.rule-preview summary {font:400 .245rem/1.4 var(--song);letter-spacing:.03em}
 .rule-preview .museum {grid-template-columns:repeat(3,1fr);gap:.1rem}
 .rule-preview .museum article {font-size:.205rem;padding:.11rem .135rem;gap:.09rem}
 .rule-preview .museum header {font-size:.238rem;margin-bottom:.05rem}
@@ -975,11 +977,12 @@ th {color:var(--gold);font-weight:500}
 .medal {display:flex;align-items:center;gap:.17rem;padding:.08rem .14rem}
 .medal i {display:grid;place-items:center;flex:none;height:.5rem;width:.5rem;color:var(--gold)}
 .medal i svg {margin:0;font-size:.32rem}
-.medal strong {font:500 .25rem var(--display);color:var(--gold)}
+.medal strong {font:400 .255rem/1.3 var(--song);color:var(--gold)}
 .medal small {display:block}
 .columns {grid-template-columns:1.16fr 1fr;gap:.32rem;border-top:1px solid var(--line)}
 .night-card,.turn {background:var(--layer);border-radius:.14rem;margin-bottom:.14rem;padding:.15rem .19rem}
-.night-card header,.turn header {gap:.12rem;flex-wrap:wrap;color:var(--gold);font-weight:500}
+.night-card header,.turn header {gap:.12rem;flex-wrap:wrap;color:var(--gold)}
+.night-card header>strong,.turn header {font-family:var(--song);font-weight:400}
 .night-card strong {gap:.1rem;margin-right:.12rem}
 .night-card strong .etch {font-size:.36rem;padding:.035rem;margin:0;color:#cae8f8}
 .night-card .loss,.peace {padding:.04rem .14rem;gap:.06rem;font-size:.23rem}
@@ -1078,7 +1081,7 @@ th {color:var(--gold);font-weight:500}
 .broadcast small {margin-left:auto}
 .secondary,.targets button,.invitation button,.recording button {border-radius:.28rem;color:var(--gold);
   background:var(--soft);padding:.06rem .15rem;font:400 .23rem/1.36 var(--song);letter-spacing:.035em}
-#script.fault {color:var(--red);font-weight:500}
+#script.fault {color:var(--red)}
 .night #script.fault {color:#ffb49f}
 #sheet .danger,#sheet .share-seat :is(b,small) {color:var(--red)}
 #sheet.live .diagnosis h3 {margin:.12rem .1rem}
@@ -1103,7 +1106,7 @@ th {color:var(--gold);font-weight:500}
 .targets [aria-pressed=true] {color:var(--gold);background:var(--selected)}
 .invitation {padding:.13rem .03rem;gap:.1rem;border-top:1px solid var(--line);margin-top:.09rem}
 .invitation div {display:grid;gap:.045rem;margin:0 auto 0 0}
-.invitation b {font:500 .25rem var(--display)}
+.invitation b {font:400 .255rem/1.3 var(--song)}
 #sheet.invite {inset:50% auto auto 50%;width:10.5rem;translate:-50% -50%}
 .invite .sheet-title {margin-bottom:.16rem}
 #archive {overflow:auto;overscroll-behavior:contain;max-height:4.72rem;scrollbar-gutter:stable;padding-right:.07rem}
@@ -1178,15 +1181,16 @@ th {color:var(--gold);font-weight:500}
 .review-grid article>.chips {align-items:baseline;gap:.08rem}
 .review-grid article>.chips span {color:var(--jade)}
 .memory-library {margin-top:.2rem}
-.memory-library summary {font:500 .25rem/1.6 var(--display)}
+.memory-library summary {font:400 .255rem/1.55 var(--song);letter-spacing:.03em}
 #model-memory {font:400 .215rem/1.55 var(--sans);padding:.02rem .17rem .12rem;overflow-wrap:anywhere}
 #model-memory article {margin-top:.14rem;padding-top:.12rem;border-top:1px solid var(--line)}
 #model-memory button {margin-left:auto;font-size:.21rem}
 #model-memory ol {margin:.06rem 0;padding-left:.36rem}
 #model-memory li::marker {color:var(--gold)}
 #model-memory details {margin-top:.08rem;background:transparent}
-#model-memory summary {min-height:max(44px,.54rem);font:400 .225rem/1.55 var(--sans);
+#model-memory summary {min-height:max(44px,.54rem);font:400 .225rem/1.55 var(--song);
   font-variant-numeric:tabular-nums;touch-action:manipulation;border-radius:.1rem;gap:.1rem}
+#model-memory :is(.memory-seat,.memory-round)>summary {font-family:var(--sans);letter-spacing:normal}
 #model-memory summary .etch {flex:none}
 #model-memory summary:hover,#model-memory details[open]>summary {background:var(--soft)}
 .memory-round>summary small {display:block;margin-top:.025rem}

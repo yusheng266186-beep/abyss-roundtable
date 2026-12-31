@@ -92,7 +92,7 @@ withPage(async page => {
   await click('#idle [data-do=live]')
   await click('[data-watch=director]')
   await page.locator('#dock .track input').waitFor()
-  for (const [width,height] of [[1440,900],[1024,768],[1920,1080]]) {
+  for (const [width,height] of [[1440,900],[1024,768],[1280,720],[1920,1080]]) {
     await page.setViewportSize({width,height})
     for (const kind of ['knife','run','stay','elect','vote','revote','guard','inspect','save','shot','transfer','speak']) {
       await seek(f => (f.observer.decisionKind || f.observer.fx || f.phase)===kind)
