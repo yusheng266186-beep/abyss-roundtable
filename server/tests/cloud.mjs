@@ -496,7 +496,7 @@ test('真实裁判接收遥控、双轨直播、赛后自动归档十局合集�
   assert.equal((await teacher('state')).data.health.cli.codex.probe,true)
   const games=[]
   for (let i=0;i<10;i++) {
-    await run({type:'start',config:preset(5),human:3,voice:i===9,memory:false,pace:i===9?'manual':'auto'})
+    await run({type:'start',config:preset(5),human:3,voiceMode:i===9?'realtime':'off',memory:false,pace:i===9?'manual':'auto'})
     const {game,human}=app.state()
     assert.equal(human,0)
     games.push(game)

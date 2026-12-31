@@ -151,8 +151,9 @@ export async function runPostgameForReplay(gameId, options = {}) {
   const key = store.root + '/' + gameId
   if (pending.has(key)) throw conflict('这局正在补跑复盘')
   pending.add(key)
-  let client
+  let client, release
   try {
+    release = await store.reserve?.(gameId)
     const { meta, frames } = await store.loadReplay(gameId)
     const frame = frames.at(-1)
     if (meta.status !== 'ended' || meta.game !== gameId || frame?.phase !== 'end' ||
@@ -167,7 +168,8 @@ export async function runPostgameForReplay(gameId, options = {}) {
     const decisions = await store.loadDecisions(gameId) ?? recoveredDecisions(director)
     const tts = options.ttsClient || (client = createTTSClient(store.root))
     const resolved = replayEnd(frame, meta)
-    const added = await collectPostgame(resolved, decisions, { ...options, strictModelOnly: meta.strictModelOnly || options.strictModelOnly,
+    const voice = options.voice ?? (meta.voiceMode === undefined || meta.voiceMode === 'realtime')
+    const added = await collectPostgame(resolved, decisions, { ...options, voice, strictModelOnly: meta.strictModelOnly || options.strictModelOnly,
       effort: options.effort ?? meta.effectiveEffort ?? 'high', tts, audioPath: store.resolveAudioPath }, missing)
     if (!added.length) throw Object.assign(new Error('本次没有收到有效复盘，请检查模型通道后重试'), { status: 502 })
     const postgame = [...existing, ...added].sort((a, b) => a.id - b.id)
@@ -183,6 +185,6 @@ export async function runPostgameForReplay(gameId, options = {}) {
     return postgame
   } finally {
     pending.delete(key)
-    await client?.stop()
+    try { await client?.stop() } finally { await release?.() }
   }
 }

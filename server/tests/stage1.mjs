@@ -682,6 +682,7 @@ from types import SimpleNamespace
 from server.tts_daemon import synthesize, RATE
 voices=[]
 class TestModel:
+    model_type='bailingmm'
     def generate(self, *, voice, text, **kwargs):
         voices.append(voice)
         if '_' in voice: raise ValueError('该组合不可用')
@@ -726,6 +727,73 @@ for file in ('p-0.wav','p-13.wav','p-01.wav','p-1.wav/../1-1.wav','d-p-1.wav'):
 `,path,dir])
 })
 
+test('离线双架构按真实采样率载入锚点，Qwen 清除全部标签，Ming 保留原控制参数', async t => {
+  const dir = await temp(t)
+  await mkdir(join(dir, 'game', 'audio'), { recursive: true })
+  const python = process.env.WEREWOLF_TTS_PYTHON || process.env.TTS_PYTHON || '../tts-voice-test/.venv/bin/python'
+  execFileSync(python, ['-B', '-c', `
+import os, sys, numpy as np, soundfile as sf
+from collections import OrderedDict
+from types import SimpleNamespace
+from unittest.mock import patch
+os.environ.pop('WEREWOLF_TTS_MODEL', None)
+os.environ['WEREWOLF_REPLAY_ROOT']=sys.argv[1]
+from server import tts_daemon as t
+assert t.MODEL=='mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit'
+with patch('huggingface_hub.snapshot_download', return_value=sys.argv[1]) as download:
+    t.offline_snapshot()
+    assert download.call_args.kwargs['local_files_only']
+    assert {'*/*.safetensors','*/*.json'}<=set(download.call_args.kwargs['allow_patterns'])
+voice='灵阅川'
+calls=[]
+class Model:
+    def __init__(self, kind, rate):
+        self.model_type, self.sample_rate = kind, rate
+    def generate(self, **kw):
+        calls.append(kw)
+        rate=self.sample_rate
+        yield SimpleNamespace(sample_rate=rate, audio=np.pad(np.tile([.2,-.2],rate//2),(rate,rate)))
+path=os.path.join(sys.argv[1],'game','audio','1-1.wav')
+cache=OrderedDict()
+tags=''.join(sorted(t.TAGS))
+assert len(t.TAGS)==14
+for kind, rate in [('qwen3_tts',24000),('bailingmm',44100)]:
+    model=Model(kind,rate)
+    anchor=np.tile(np.array([[.2,.1],[-.2,-.1]],dtype=np.float32),(22050,1))
+    with patch('pathlib.Path.is_file',lambda p:p.name=='ref-1.wav'), patch('soundfile.read',return_value=(anchor,44100)):
+        t.load_references(target_rate=rate)
+    ref=t.REFERENCES[voice]
+    assert len(ref['ref_audio'])==rate
+    calls.clear()
+    result=t.synthesize(model, gameId='game',file='1-1.wav',cache=cache,
+        segments=[dict(text=tags+'1号过。',voice=voice),dict(text='[Sigh]好。',voice='灵妙音')])
+    assert result['sampleRate']==rate and len(calls)==2
+    if kind=='qwen3_tts':
+        assert calls[0]==dict(text='一号过。',lang_code='chinese',**ref)
+        assert calls[1]==dict(text='好。',lang_code='chinese')
+    else:
+        assert calls[0]==dict(text=tags+'一号过。',lang_code='zh',raw_text=True,trim_silence=False,**ref)
+        assert calls[1]['text']=='[Sigh]好。' and calls[1]['voice']=='灵妙音'
+    info=sf.info(path)
+    assert info.samplerate==rate and info.channels==1 and info.subtype=='PCM_16'
+    length=rate+2*round(rate*.06)
+    assert info.frames==length*2+round(rate*.22)
+    assert result['cues']==[[0,'1号过。'],[(length+round(rate*.22))/rate,'好。']]
+    assert info.frames/rate==result['duration']
+    assert t.adaptive_tempo(range(rate*2),8,voice,rate)==1
+    assert t.adaptive_tempo(range(rate),8,voice,rate)<1
+    staging='.voice-'+('a' if kind=='qwen3_tts' else 'b')*32
+    os.mkdir(os.path.join(os.path.dirname(path),staging))
+    t.synthesize(model,gameId='game',file='1-1.wav',text='过。',voice=voice,staging=staging)
+    assert sf.info(os.path.join(os.path.dirname(path),staging,'1-1.wav')).samplerate==rate
+    assert sf.info(path).frames==info.frames
+for staging in ('..','../other','.voice-abc'):
+    try: t.synthesize(model,gameId='game',file='1-1.wav',text='过。',staging=staging)
+    except ValueError: pass
+    else: raise AssertionError(staging)
+`, dir])
+})
+
 function mockTTS(t, reply) {
   return t.mock.method(http, 'request', (url, options, respond) => {
     const req = new EventEmitter()
@@ -740,6 +808,22 @@ function mockTTS(t, reply) {
     return req
   })
 }
+
+test('语音时钟只接受 24、44.1 和 48 kHz，逐句校验起点和时长', async t => {
+  env(t, 'WEREWOLF_TTS_DISABLED', '0')
+  env(t, 'WEREWOLF_TTS_TOKEN', 'test')
+  env(t, 'WEREWOLF_TTS_URL', 'http://127.0.0.1:12345')
+  t.mock.method(console, 'warn', () => {})
+  const client = createTTSClient()
+  mockTTS(t, (_, data) => ({ ok:true, duration:1, cues:[[0,'甲'],[.5,'乙']], ...data }))
+  for (const sampleRate of [24000,44100,48000]) {
+    assert.equal((await client.synthesize({sampleRate})).ok, true)
+    for (const invalid of [{duration:0},{duration:.5},{cues:[]},{cues:[[.1,'甲']]},{cues:[[0,'甲'],[0,'乙']]},
+      {cues:[[0,'甲'],[.7,'乙'],[.6,'丙']]},{cues:[[0,' ']]},{sampleRate:22050},{sampleRate:'24000'}]) {
+      assert.equal((await client.synthesize({sampleRate,...invalid})).fallback, true)
+    }
+  }
+})
 
 test('语音合成默认及零时限只听停局信号，显式时限和控制接口仍可中断', async t => {
   env(t, 'WEREWOLF_TTS_DISABLED', '0')
@@ -1182,6 +1266,7 @@ with patch('pathlib.Path.is_file',lambda p:p.name=='ref-1.wav'), patch('soundfil
     assert read.call_count==1
 calls=[]
 class Model:
+    model_type='ming_omni_tts'
     def generate(self, **kw):
         calls.append(kw)
         yield SimpleNamespace(sample_rate=t.RATE,audio=np.tile([.2,-.2],t.RATE))
@@ -1207,7 +1292,7 @@ test('内部长静音平滑缩到换气长度，首尾和正常停顿不改，�
 import numpy as np
 from types import SimpleNamespace
 from server import tts_daemon as t
-for rate in (1000,44100):
+for rate in (1000,24000,44100):
     quiet=lambda seconds: np.zeros(round(seconds*rate),dtype=np.float32)
     tone=np.tile(np.array([.3,-.3],np.float32),rate//5)
     original=np.concatenate([quiet(.6),tone,quiet(.5),tone,quiet(.58),tone,quiet(.7)])
@@ -1222,6 +1307,7 @@ for rate in (1000,44100):
     assert np.array_equal(y[:len(tone)],tone) and np.array_equal(y[-len(tone):],tone)
     assert max(abs(np.diff(y[len(tone):len(tone)+n])))<.0002
 class Model:
+    model_type='bailingmm'
     def __init__(self, durations):
         self.durations=list(durations)
     def generate(self,**kwargs):

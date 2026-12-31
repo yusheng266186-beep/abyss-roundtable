@@ -42,7 +42,7 @@ const publicLive=()=>cloud && !admin && !director
 let lake,sessionEpoch=0,remotePaused=false,seatCount=7,connection=''
 const drafts=new Map()
 const unlockBar=$('#unlock')
-const broadcast={pace:'manual',voice:true,memory:true}
+const broadcast={pace:'manual',voiceMode:'deferred',memory:true}
 let liveStream,state={status:'idle',links:{}},shareOrigin=cloud?'':location.origin
 const pendingLive=[]
 const liveDirectorFrames=[]
@@ -1322,7 +1322,7 @@ sheet.onclick=e=>{
   sound.touch()
   if (key==='perspective') perspective=value
   else if (key==='pace') broadcast.pace=value
-  else if (key==='voice') broadcast.voice=value==='on'
+  else if (key==='voiceMode') broadcast.voiceMode=value
   else if (key==='memory') {
     broadcast.memory=!broadcast.memory
     b.setAttribute('aria-checked',broadcast.memory)
@@ -1817,7 +1817,7 @@ async function launch() {
   seatCount=draft.n
   enterIdle('正在开启真实对局…')
   const next=await changeState('games',{config:draft,human:assigned,blindStart:!assigned && perspective==='blind',
-    pace:broadcast.pace,speed,voice:broadcast.voice,memory:broadcast.memory})
+    pace:broadcast.pace,speed,voiceMode:broadcast.voiceMode,memory:broadcast.memory})
   if (!next) return
   if (liveStream?.game!==next.game) watchLive()
   if (cloud) notice('家里主机已开赛')

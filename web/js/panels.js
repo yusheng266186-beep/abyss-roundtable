@@ -1,4 +1,4 @@
-import {ACTIONS,SELF,GODS,GPT_MODELS,MODELS,JUDGE_VOICE,validate,ids,numbers,isSpeech} from './protocol.js'
+import {ACTIONS,SELF,GODS,GPT_MODELS,MODELS,JUDGE_VOICE,resolveVoiceMode,validate,ids,numbers,isSpeech} from './protocol.js'
 import {icon,bottles,safe,corners,spirit,wave} from './icons.js'
 import {constellationGraph,voteBars,factionRings,directorRoster,directorNights,nightCard,seatRadar,matchRatings,profileRating,finaleMvp,finaleRoster,
   finaleNights,finaleTurns,finaleTimeline,finaleAwards,face,mentions,mindBadges,
@@ -221,6 +221,7 @@ function stepper(key,label,n,max) {
 }
 export function setupPanel(d,assigned,perspective='god',online) {
   const remote=online?.remote
+  const voiceMode=resolveVoiceMode(online || {})
   const locked='真人对局默认共屏，身份倒影已为公平锁定'
   const opt=(key,v,selected,text=v)=>`<button class="${selected?'selected':''}" data-key="${key}" data-value="${v}" aria-pressed="${selected}"
     ${remote && key==='seat'?'disabled':''}
@@ -230,7 +231,7 @@ export function setupPanel(d,assigned,perspective='god',online) {
   const disabled=validate(d).errors.length?'disabled':''
   const options=online?`<div class="row broadcast">
     <strong>${icon('live')}节奏模式</strong><div class="segments">${opt('pace','manual',online.pace==='manual','手动步进')}${opt('pace','auto',online.pace==='auto','自动演播')}</div>
-    <strong>${icon('voice')}本地配音</strong><div class="segments">${opt('voice','on',online.voice,'Ming-3.0 语音')}${opt('voice','off',!online.voice,'纯字幕')}</div>
+    <strong>${icon('voice')}本地配音</strong><div class="segments">${opt('voiceMode','deferred',voiceMode==='deferred','赛后配音')}${opt('voiceMode','realtime',voiceMode==='realtime','实时配音')}${opt('voiceMode','off',voiceMode==='off','纯字幕')}</div>
     ${toggle('memory','跨局经验记忆',online.memory!==false,true)}</div>`:''
   return `<div class="setup-body"><div class="ruleset">
       <div class="row"><strong>人数</strong><div class="segments">${ids(8).map(i=>opt('n',i+4,d.n===i+4)).join('')}</div>
@@ -329,7 +330,8 @@ export function healthLamps({cli,tts},probes={}) {
     return lamp(name,executable && (probe??ready),status,detail)
   })
   const ready=tts.ok && tts.ready
-  models.push(lamp('Ming-3.0',ready,ready?'就绪':'字幕降级',(tts.device || '设备未连接')+' · 队列 '+(tts.queueLength??'—')))
+  const engine=tts.model?.includes('Ming')?'Ming-3.0':'Qwen3-TTS'
+  models.push(lamp(engine,ready,ready?'就绪':tts.standby?'按需加载':'字幕降级',(tts.device || engine)+' · 队列 '+(tts.queueLength??'—')))
   return models.join('')
 }
 
@@ -454,8 +456,12 @@ function watchButtons(game,publicOnly,cloud) {
 
 function recordings(rows,cloud) {
   const manage=!cloud || cloud.unlocked
-  return rows.map(({game,createdAt,config:c,result,status,frames,audioCount,human,hasHuman=!!human,postgameCount=0})=>{
+  return rows.map(({game,createdAt,config:c,result,status,frames,audioCount,human,hasHuman=!!human,postgameCount=0,
+    voiceStatus,voiceProgress})=>{
     const id=safe(game),running=status==='running'
+    const busy=voiceStatus==='pending' || voiceStatus==='running'
+    const progress=voiceProgress?.total?' '+voiceProgress.completed+'/'+voiceProgress.total:''
+    const voiceLabel=({pending:'等待配音',running:'配音中'+progress,partial:'配音中断'+progress,failed:'配音失败'})[voiceStatus]
     const aiCount=c.n-(hasHuman?1:0)
     const backfill=postgameCount?'补齐缺失复盘 ('+postgameCount+'/'+aiCount+')':'补跑赛后复盘'
     const time=new Date(createdAt).toLocaleString('zh-CN',{hour12:false})
@@ -463,10 +469,10 @@ function recordings(rows,cloud) {
       <div class="row"><strong>${time}</strong><small title="${id}">局号 ${id.slice(0,8)}</small>
         <b class="outcome ${result==='狼人胜'?'danger':''}">${safe(result || gameStatus[status])}</b></div>
       <p>${c.n} 人 · ${c.wolves} 狼 · ${safe(c.gods.join('、') || '无神职')} · ${c.villagers} 民${c.sheriff?' · 警长':''}${c.focus?' · 对质':''}${hasHuman?' · 含真人':''}</p>
-      <div class="row"><small>${frames.director??frames.public} 幕 · ${audioCount} 段原声${postgameCount?' · '+postgameCount+' 席复盘':''}</small>
+      <div class="row"><small>${frames.director??frames.public} 幕 · ${voiceLabel?safe(voiceLabel):audioCount+' 段原声'}${postgameCount?' · '+postgameCount+' 席复盘':''}</small>
         ${watchButtons(game,running || hasHuman,cloud)}
-        ${manage && status==='ended' && postgameCount<aiCount?`<button data-backfill="${id}">${icon('voice')}${backfill}</button>`:''}
-        ${manage?`<button data-remove="${id}" class="danger" ${running?'disabled':''}>删除</button>`:''}</div></article>`
+        ${manage && !busy && status==='ended' && postgameCount<aiCount?`<button data-backfill="${id}">${icon('voice')}${backfill}</button>`:''}
+        ${manage?`<button data-remove="${id}" class="danger" ${running || busy?'disabled':''}>删除</button>`:''}</div></article>`
   }).join('')
 }
 

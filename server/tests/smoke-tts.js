@@ -18,18 +18,19 @@ try {
   const status = await health()
   console.log(status)
   assert.equal(status.ready, true, '本机语音服务未就绪')
-  assert.equal(status.model, 'mlx-community/Ming-3.0-tts-0.5B-bf16')
+  assert.equal(status.model, 'mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit')
+  assert.equal(status.sampleRate, 24000)
   const result = await synthesize({ text, gameId, file, voice: '灵阅川', emotion: '生气' })
   console.log(result)
   assert.equal(result.ok, true)
-  assert.equal(result.sampleRate, 44100)
+  assert.equal(result.sampleRate, 24000)
   const { cues, duration } = result
   assert.equal(cues[0][0], 0)
   assert.ok(cues.length >= 2 && cues.length <= 3)
   assert.equal(cues.map(c => c[1]).join(''), text.replace(/\[[\w-]+\]/g, ''))
   for (const [i, [start, caption]] of cues.entries()) {
     assert.ok(start < duration && (!i || start > cues[i - 1][0]) && caption.length)
-    assert.ok(Math.abs(start * 44100 - Math.round(start * 44100)) < 1e-6)
+    assert.ok(Math.abs(start * result.sampleRate - Math.round(start * result.sampleRate)) < 1e-6)
   }
   const wav = JSON.parse(execFileSync('python3', ['-c', `
 import json, sys, wave
@@ -40,7 +41,7 @@ with wave.open(sys.argv[1], 'rb') as f:
     assert f.getnchannels() == 1 and f.getsampwidth() == 2 and f.getcomptype() == 'NONE'
     print(json.dumps(dict(frames=n, sampleRate=f.getframerate(), format="PCM_16")))
 `, outputPath]))
-  assert.equal(wav.sampleRate, 44100)
+  assert.equal(wav.sampleRate, result.sampleRate)
   assert.equal(wav.frames / wav.sampleRate, duration)
   console.log('单席录音', wav)
   const segments = [{text:'过。', voice:'灵阅川'}, {text:'天黑了。', voice:'灵决冥'}]

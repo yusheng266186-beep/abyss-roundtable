@@ -4,6 +4,7 @@ import { writeSync } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveVoiceMode } from '../web/js/protocol.js'
 import * as cli from './cli/router.js'
 import * as speech from './tts-client.js'
 import { cleanupOrphans } from './cli/common.js'
@@ -13,7 +14,8 @@ import { token } from './session-hub.js'
 import { createReplayStore } from './recorder.js'
 import { createSeriesStore } from './series-store.js'
 import { createModelMemory } from './model-memory.js'
-import { runPostgameForReplay } from './postgame-backfill.js'
+import { rememberPostgame, runPostgameForReplay } from './postgame-backfill.js'
+import { runVoiceBackfill } from './voice-backfill.js'
 
 const startupToken = process.env.ADMIN_TOKEN
 const startupBoot = process.env.ADMIN_BOOTSTRAP_TOKEN
@@ -35,7 +37,8 @@ function send(res, status, data) {
   res.end(content)
 }
 
-async function body(req) {
+async function body(req, optional = false) {
+  if (optional && !req.headers['content-type'] && !req.headers['transfer-encoding'] && !Number(req.headers['content-length'])) return {}
   if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') error(415, '请提交 JSON')
   const chunks = []
   let size = 0
@@ -52,6 +55,7 @@ async function body(req) {
     }
     chunks.push(Buffer.from(chunk))
   }
+  if (optional && !size) return {}
   let data
   try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { error(400, '请求正文格式无效') }
   if (!data || typeof data !== 'object' || Array.isArray(data)) error(400, '请求正文须为对象')
@@ -133,7 +137,25 @@ export function createApp(options = {}) {
   const modelMemory = options.modelMemory || createModelMemory(options)
   const seriesStore = createSeriesStore(store, { modelMemory, roster: cli.roster })
   const backfills = new Map()
-  const tts = options.ttsClient || speech.createTTSClient(store.root)
+  const client = options.ttsClient || speech.createTTSClient(store.root)
+  // 实时播报、补跑复盘与后台任务共用一个推理入口，逐条让出，不锁住整局。
+  let synthesis = Promise.resolve()
+  const tts = {
+    cancel: game => client.cancel?.(game),
+    synthesize(data, options) {
+      const { signal } = options
+      const waiting = Promise.withResolvers()
+      const abort = () => waiting.reject(signal.reason)
+      signal?.addEventListener('abort', abort, { once: true })
+      const task = synthesis.then(() => {
+        signal?.removeEventListener('abort', abort)
+        signal?.throwIfAborted()
+        return client.synthesize(data, options)
+      })
+      synthesis = task.catch(() => {})
+      return Promise.race([task, waiting.promise])
+    }
+  }
   const probe = options.healthCheck || cli.healthCheck
   const lifetime = new AbortController()
   const probes = new Set()
@@ -146,8 +168,8 @@ export function createApp(options = {}) {
     const checking = probe({ activeProbe, signal: lifetime.signal })
     probes.add(checking)
     try {
-      const [providers, voice] = await Promise.all([checking, tts.health()])
-      return { cli: providers, tts: { model: 'Ming-3.0', ...voice } }
+      const [providers, voice] = await Promise.all([checking, client.health({ start: activeProbe, signal: lifetime.signal })])
+      return { cli: providers, tts: { model: 'Qwen3-TTS-1.7B-Base', ...voice } }
     } finally { probes.delete(checking) }
   }
   const ready = Promise.all([store.recover(), cleanupOrphans().catch(() => console.warn('未能清理遗留会话目录'))])
@@ -158,21 +180,71 @@ export function createApp(options = {}) {
     return result
   }
 
+  const voiceJobs = new Map()
+  let voiceTail = Promise.resolve(), currentVoice
+  function voiceQueue() {
+    return { current: currentVoice ? { ...currentVoice } : null,
+      pending: [...voiceJobs.keys()].filter(id => id !== currentVoice?.game) }
+  }
+
+  async function enqueueVoice(game, force = false, automatic = false) {
+    if (typeof force !== 'boolean') error(400, '强制重配选项须为布尔值')
+    if (closed || voiceJobs.has(game) || backfills.has(game) || !automatic &&
+        active?.engine.game === game && active.status === 'running') error(409, '这局正在进行、复盘或配音')
+    const previous = await store.voiceMetadata(game)
+    const release = await store.reserve(game)
+    try {
+      if (!automatic) await store.updateVoice(game, { voiceStatus: 'pending',
+        ...(force && { voiceProgress: { completed: 0, total: previous.voiceProgress?.total || 0, skipped: 0, force } }) })
+    } catch (err) { await release(); throw err }
+    const job = { game, force, completed: 0, total: 0, skipped: 0 }
+    voiceJobs.set(game, job)
+    voiceTail = voiceTail.then(async () => {
+      if (closed) {
+        await store.updateVoice(game, { voiceStatus: !force && previous.voiceProgress?.completed ? 'partial' : 'failed' })
+        return
+      }
+      currentVoice = job
+      const { meta } = await runVoiceBackfill(game, { store, force, reserved: true,
+        ttsClient: tts, signal: lifetime.signal,
+        onProgress: ({completed,total,skipped}) => Object.assign(job, {completed,total,skipped}) })
+      // 十二席正式局只有在补配后的复读验收通过时才具备写入经验的资格。
+      if (meta.auditVersion && !previous.audit?.ok && meta.audit?.ok && meta.memory !== false) {
+        const end = (await store.loadReplay(game)).frames.at(-1)
+        try { rememberPostgame(modelMemory, end, end.postgame, meta.endedAt, meta) }
+        catch { console.warn('配音已完成，但经验库写入失败') }
+      }
+      for (const listener of listeners) listener.voiced?.(game)
+    }).catch(() => {
+      if (!closed) console.warn('后台配音未完成，可从检查点续配', game)
+    }).finally(async () => {
+      if (active?.engine.game === game) {
+        const meta = await store.voiceMetadata(game).catch(() => null)
+        if (meta) Object.assign(active.recorder.meta, meta)
+      }
+      await release().catch(() => console.warn('配音写锁未释放', game))
+      voiceJobs.delete(game)
+      currentVoice = undefined
+    })
+    return { game, voiceStatus: 'pending' }
+  }
+
   function state() {
-    if (!active) return { status: 'idle', canTakeover: false, links: {} }
+    if (!active) return { status: 'idle', canTakeover: false, links: {}, voiceQueue: voiceQueue() }
     const { engine, status, blindStart, recorder, failure } = active
     const { hub, pace, game } = engine
     const current = hub.channels.public.latest
     const links = hub.links
     const fault = engine.fault
-    return { game, status, day: current?.day, phase: current?.phase, alive: current?.alive, human: hub.human,
+    return { game, status, voiceMode: engine.voiceMode, voiceQueue: voiceQueue(),
+      day: current?.day, phase: current?.phase, alive: current?.alive, human: hub.human,
       directorExpected: hub.directorExpected, directorConnected: hub.directorConnected,
       pace: pace.state, canTakeover: hub.canTakeover, directorPeeked: hub.directorPeeked, blindStart,
       links, entry: '/?stream=' + encodeURIComponent((blindStart || hub.human ? links.public : links.director) || ''),
       ...(fault && { fault: hub.directorPeeked ? fault : { message: '模型通道故障，等待重试', retryable: true } }),
       ...(failure && { fault: { message: failure, retryable: false } }),
       recordingError: recorder.failure ? '录像写入失败' : engine.archiveError || engine.memoryError ||
-        (recorder.meta.audit?.ok === false ? '本局未通过完赛验收，请在本机核对录像审计结果' : undefined) }
+        (!voiceJobs.has(game) && recorder.meta.audit?.ok === false ? '本局未通过完赛验收，请在本机核对录像审计结果' : undefined) }
   }
 
   async function stop() {
@@ -196,11 +268,13 @@ export function createApp(options = {}) {
     if (data.config !== undefined && (!data.config || typeof data.config !== 'object' || Array.isArray(data.config))) {
       error(400, '板子格式无效')
     }
-    const pace = new DirectorPace({ mode: data.pace, speed: data.speed, measure: options.measure })
+    const voiceMode = resolveVoiceMode(data)
+    const pace = new DirectorPace({ mode: data.pace, speed: data.speed,
+      measure: options.measure ?? (voiceMode === 'deferred' ? () => 0 : undefined) })
     let recorder
     const createEngine = options.createEngine || (options => new GameEngine(options))
     const engine = createEngine({ config: data.config, human: data.human, directorExpected: !data.blindStart,
-      voice: data.voice, pace, ttsClient: tts, invoke: options.invoke,
+      voiceMode, pace, ttsClient: tts, invoke: options.invoke,
       memory: data.memory, postgame: data.postgame, modelMemory, effort: data.effort, persistentSession: data.persistentSession,
       strictFog: data.strictFog, strictModelOnly: data.strictModelOnly, deferMemory: true,
       archiveDecisions: decisions => recorder.archiveDecisions(decisions),
@@ -209,7 +283,7 @@ export function createApp(options = {}) {
         for (const listener of listeners) listener.frame(view, frame)
       } })
     recorder = await store.start({ game: engine.game, config: engine.config, human: engine.hub.human, memory: engine.useMemory,
-      effectiveEffort: engine.effort, persistentSession: engine.persistentSession,
+      voiceMode, effectiveEffort: engine.effort, persistentSession: engine.persistentSession,
       strictFog: engine.strictFog, strictModelOnly: engine.strictModelOnly })
     try { await stop() } catch (error) {
       await recorder.finish('failed')
@@ -222,6 +296,10 @@ export function createApp(options = {}) {
       if (frame.phase !== 'end') throw new Error('对局未完成')
       await recorder.finish('ended')
       if (!recorder.meta.auditVersion || recorder.meta.audit?.ok) engine.saveMemory(frame)
+      if (voiceMode === 'deferred') {
+        if (closed || engine.stopped) await store.updateVoice(engine.game, { voiceStatus: 'failed' })
+        else await enqueueVoice(engine.game, false, true).catch(() => console.warn('文字录像已保存，配音未入队', engine.game))
+      }
       session.status = 'ended'
       for (const listener of listeners) listener.ended(engine.game)
     }).catch(async () => {
@@ -254,7 +332,7 @@ export function createApp(options = {}) {
 
   function deleteReplay(id) {
     return serial(async () => {
-      if (backfills.has(id)) error(409, '这局正在补跑复盘')
+      if (backfills.has(id) || voiceJobs.has(id)) error(409, '这局正在复盘或配音')
       if (active?.engine.game === id) {
         if (active.status === 'running') error(409, '当前录像尚未结束')
         await stop()
@@ -268,7 +346,7 @@ export function createApp(options = {}) {
   async function backfillReplay(id) {
     let warning
     const job = await serial(() => {
-      if (closed || backfills.has(id) || active?.engine.game === id && active.status === 'running') {
+      if (closed || backfills.has(id) || voiceJobs.has(id) || active?.engine.game === id && active.status === 'running') {
         error(409, '这局仍在进行或正在复盘')
       }
       const task = runPostgameForReplay(id, { store, modelMemory, invoke: options.invoke,
@@ -278,15 +356,15 @@ export function createApp(options = {}) {
     })
     try {
       const postgame = await job.task
+      const meta = await store.voiceMetadata(id)
       if (active?.engine.game === id) {
-        if (active.recorder.meta.auditVersion) {
-          const { meta } = await store.loadReplay(id)
-          active.recorder.meta.audit = meta.audit
-        }
+        Object.assign(active.recorder.meta, meta)
         for (const item of postgame) if (item.audio) active.recorder.audio.add(item.audio)
-        active.recorder.meta.audioCount = active.recorder.audio.size
-        active.recorder.meta.postgameCount = postgame.length
         active.engine.hub.publishPostgame(postgame, false)
+      }
+      if (!closed && meta.voiceMode === 'deferred') {
+        backfills.delete(id)
+        await serial(() => enqueueVoice(id, false, true))
       }
       return { game: id, postgameCount: postgame.length, postgame, warning }
     } finally { backfills.delete(id) }
@@ -362,18 +440,19 @@ export function createApp(options = {}) {
         return send(res, 200, { ...await health(post), lanOrigins: lanOrigins(req, url),
           active: active ? { game: active.engine.game, status: active.status } : null })
       }
-      if (post && ['/api/games','/api/director/control','/api/takeover'].includes(path)) {
+      const launch = path === '/api/games' || path === '/api/game'
+      if (post && (launch || ['/api/director/control','/api/takeover'].includes(path))) {
         const data = await body(req)
         const result = await serial(() => {
           if ('expectedGame' in data && data.expectedGame !== (active?.engine.game ?? null)) error(409, '对局已变更')
-          if (path === '/api/games') return start(data)
+          if (launch) return start(data)
           if (path === '/api/director/control') return control(data)
           const seat = active?.engine.hub.takeover(data.seat)
           if (!seat) error(409, '当前不可接管该席')
           active.recorder.takeover(data.seat)
           return { ...state(), seat }
         })
-        return send(res, path === '/api/games' ? 201 : 200, result)
+        return send(res, launch ? 201 : 200, result)
       }
       if (get && path === '/api/series') return send(res, 200, await seriesStore.listSeries())
       const series = /^\/api\/series\/([^/]+)$/.exec(path)
@@ -385,8 +464,20 @@ export function createApp(options = {}) {
       if (path === '/api/replays' && get) {
         await active?.recorder.flush()
         const rows = await store.listReplays()
-        for (const row of rows) if (row.status === 'running') delete row.frames.director
+        for (const row of rows) {
+          if (row.status === 'running') delete row.frames.director
+          if (row.game === currentVoice?.game && row.voiceStatus === 'running') {
+            const { completed, total, skipped } = currentVoice
+            row.voiceProgress = { completed, total, skipped }
+          }
+        }
         return send(res, 200, rows)
+      }
+      const voiceBackfill = /^\/api\/replays\/([^/]+)\/voice-backfill$/.exec(path)
+      if (post && voiceBackfill) {
+        const data = await body(req, true)
+        if (Object.keys(data).some(key => key !== 'force')) error(400, '配音选项无效')
+        return send(res, 202, await serial(() => enqueueVoice(voiceBackfill[1], data.force)))
       }
       const backfill = /^\/api\/replays\/([^/]+)\/postgame$/.exec(path)
       if (post && backfill) {
@@ -434,7 +525,7 @@ export function createApp(options = {}) {
       if (!match) error(404, '录音不存在')
       const [, game, file] = match
       const current = active?.engine.game === game ? active : undefined
-      let released = current?.recorder.audio
+      let released = current?.status === 'running' ? current.recorder.audio : undefined
       if (file.startsWith('d-')) {
         if (current?.status === 'running') {
           const hub = current.engine.hub
@@ -471,7 +562,10 @@ export function createApp(options = {}) {
   async function close() {
     closed = true
     lifetime.abort()
-    try { await serial(stop) } finally { await Promise.allSettled([...probes, ...backfills.values(), tts.stop?.()]) }
+    try { await serial(stop) } finally {
+      await Promise.allSettled([...probes, ...backfills.values(), voiceTail, currentVoice && tts.cancel(currentVoice.game)])
+      await client.stop?.()
+    }
   }
   function managed(action, data) {
     return serial(() => {
@@ -482,7 +576,7 @@ export function createApp(options = {}) {
   return Object.assign(app, { handler: app, store, seriesStore, modelMemory, deleteReplay, backfillReplay,
     observe, health, state, close, ready,
     login: port => 'http://127.0.0.1:' + port + '/?boot=' + encodeURIComponent(bootstrapToken),
-    warmup: () => tts.health(),
+    warmup: () => client.health(),
     getActive: () => active, start: data => managed(start, data), control: data => managed(control, data) })
 }
 
@@ -505,7 +599,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (process.env.ARENA_NOTIFY_FD === '3') writeSync(3, 'ready')
     console.log('裁判已启动 http://' + host + ':' + server.address().port)
     console.log('本机一次性导演入口 ' + server.app.login(server.address().port))
-    if (process.env.WEREWOLF_TTS_DISABLED !== '1') server.app.warmup().catch(() => {})
   })
   let stopping = false
   async function shutdown() {

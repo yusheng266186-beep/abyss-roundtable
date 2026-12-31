@@ -33,7 +33,6 @@ try {
     const child = spawn('open', [server.app.login(port)], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: process.env.HOME } })
     child.on('error', () => console.error('无法打开本机导演台。'))
   }
-  if (process.env.WEREWOLF_TTS_DISABLED !== '1') server.app.warmup().catch(() => {})
 } catch {
   console.error('启动失败，请检查端口与云端配置。')
   process.exitCode = 1

@@ -19,7 +19,7 @@ export const canPlayFx=f=>f.phase!=='night' || Boolean(f.observer?.role && f.ref
 
 // 只按公开公告选片。整夜折叠后每帧的 fx 都可能是 night，入口由播放器记住。
 export function judgeClip(f,nightEntry=false) {
-  if (f.audio || f.observer?.fx || f.seat?.turn) return
+  if (f.audio || f.observer?.fx || f.seat?.turn || f.voiceMode && f.voiceMode!=='realtime') return
   let key
   switch (f.fx) {
     case 'night': if (nightEntry) key='night'; break

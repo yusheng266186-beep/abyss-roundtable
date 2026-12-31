@@ -1,11 +1,13 @@
-import { appendFile, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { appendFile, link, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { auditMatch } from './match-audit.js'
+import { processGone } from './cli/common.js'
 
 const defaultRoot = process.env.WEREWOLF_REPLAY_ROOT || fileURLToPath(new URL('../replays/', import.meta.url))
 const tracks = ['director', 'public']
+const trackFiles = tracks.flatMap(view => [view + '-frames.json', view + '-frames.ndjson'])
 const classifications = ['official', 'archived', 'interrupted']
 export const publishable = meta => meta.status === 'ended' && (meta.classification ?? 'official') === 'official' &&
   (!meta.auditVersion || meta.audit?.status === 'accepted')
@@ -90,8 +92,45 @@ function collectAudio(frame, audio) {
   }
 }
 
+async function writeTracks(dir, recordings) {
+  for (const view of tracks) {
+    const frames = recordings[view]
+    await atomic(join(dir, view + '-frames.json'), frames)
+    await atomic(join(dir, view + '-frames.ndjson'), frames.map((f, i) => journal(f, frames[i - 1])).join(''))
+  }
+}
+
+// 同卷暂存。所有文件就绪后逐个原子替换，元数据最后提交，写入出错则逆序恢复。
+async function publishBatch(work, replacements) {
+  const published = []
+  try {
+    for (const [src, dest] of replacements) {
+      const name = basename(dest)
+      let backup = join(work, 'old-' + name)
+      try {
+        if (!(await lstat(dest)).isFile()) throw new RangeError('录像路径无效')
+        await link(dest, backup)
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+        backup = null
+        await writeFile(join(work, 'new-' + name), '', { flag: 'wx', mode: 0o600 })
+      }
+      await rename(src, dest)
+      published.push({ dest, backup })
+    }
+  } catch (error) {
+    for (const { dest, backup } of published.reverse()) {
+      if (backup) await rename(backup, dest)
+      else await rm(dest)
+    }
+    throw error
+  }
+  for (const { dest, backup } of published) await rm(backup || join(work, 'new-' + basename(dest)))
+}
+
 export function createReplayStore(root = defaultRoot) {
   root = resolve(root)
+  const commits = new Map()
   function directory(id) {
     if (!validId(id)) throw new RangeError('局号无效')
     return join(root, id)
@@ -102,6 +141,7 @@ export function createReplayStore(root = defaultRoot) {
   }
   async function audioFile(id, file, liveAudio) {
     const path = resolveAudioPath(id, file)
+    await commits.get(id)
     // 只承认已随对应轨道发布的录音，换局后也不能猜文件名取得被撤销的预演。
     const released = liveAudio ? liveAudio.has('/voice/' + id + '/' + file) :
       (await metadata(id)).audioFiles?.includes(file)
@@ -113,11 +153,100 @@ export function createReplayStore(root = defaultRoot) {
   }
   async function metadata(id) {
     const dir = directory(id)
+    await commits.get(id)
     await rejectLink(dir)
     const path = join(dir, 'meta.json')
     await rejectLink(path)
     const meta = await readJSON(path)
     meta.classification ??= 'official'
+    return meta
+  }
+  // 命令行与服务共用同一局的写锁。只有原进程确已退出才回收，长句合成不设超时。
+  async function reserve(id) {
+    const dir = directory(id)
+    await rejectLink(root)
+    await rejectLink(dir)
+    const lock = join(dir, '.backfill.lock')
+    const busy = () => Object.assign(new Error('录像正在补配或复盘'), { status: 409 })
+    const acquire = () => writeFile(lock, String(process.pid), { flag: 'wx', mode: 0o600 })
+    try { await acquire() } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+      await rejectLink(lock)
+      const pid = Number(await readFile(lock, 'utf8'))
+      if (!processGone(pid)) throw busy()
+      const guard = lock + '.reap'
+      try { await mkdir(guard) } catch { throw busy() }
+      try {
+        if (Number(await readFile(lock, 'utf8')) !== pid) throw busy()
+        await rm(lock)
+        await acquire()
+      } finally { await rm(guard, { recursive: true }) }
+    }
+    const release = () => rm(lock, { force: true })
+    try { await recoverVoiceFiles(id) } catch (error) { await release(); throw error }
+    return release
+  }
+  // 进程在批量替换期间意外退出时，暂存的 meta.json 仍在即表示该批没有提交。
+  async function recoverVoiceFiles(id) {
+    const dir = directory(id)
+    const audio = join(dir, 'audio')
+    try { await rejectLink(audio) } catch (error) {
+      if (error.code === 'ENOENT') return
+      throw error
+    }
+    for (const entry of await readdir(audio, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !/^\.voice-[0-9a-f]{32}$/.test(entry.name)) continue
+      const work = join(audio, entry.name)
+      const names = await readdir(work)
+      if (names.includes('meta.json')) {
+        for (const name of names) {
+          const file = name.slice(4)
+          if (!/^(old|new)-/.test(name) || file === 'meta.json') continue
+          const dest = trackFiles.includes(file) ? join(dir, file) : resolveAudioPath(id, file)
+          if (name.startsWith('old-')) {
+            const path = join(work, name)
+            if (!(await lstat(path)).isFile()) throw new RangeError('录音备份无效')
+            await rename(path, dest)
+          } else await rm(dest, { force: true })
+        }
+      }
+      await rm(work, { recursive: true })
+    }
+  }
+  async function voiceMetadata(id) {
+    const meta = await metadata(id)
+    if (meta.game !== id || meta.status !== 'ended') {
+      throw Object.assign(new Error('只能补配已完赛的录像'), { status: 409 })
+    }
+    return meta
+  }
+  async function updateVoice(id, patch) {
+    const meta = { ...await voiceMetadata(id), ...patch, updatedAt: new Date().toISOString() }
+    await atomic(join(directory(id), 'meta.json'), meta)
+    return meta
+  }
+  async function saveVoice(id, recordings, patch, work, files) {
+    const dir = directory(id)
+    const meta = { ...await voiceMetadata(id), ...patch, updatedAt: new Date().toISOString() }
+    const shared = new Set()
+    for (const frame of recordings.public) collectAudio(frame, shared)
+    meta.audioFiles = [...shared].map(url => url.split('/').at(-1))
+    if (meta.audioFiles.some(file => file.startsWith('d-'))) throw new RangeError('导演录音越界')
+    meta.audioCount = shared.size
+    meta.directorAudioCount = new Set(recordings.director.map(f => f.observer?.audio).filter(Boolean)).size
+    await rejectLink(join(dir, 'audio'))
+    await writeTracks(work, recordings)
+    // 用即将发布的双轨和对应的实际文件复读验收，避免沿用配音前的审计结论。
+    if (meta.auditVersion) meta.audit = await auditMatch({ ...store,
+      loadReplay: async (_, view) => ({ meta, frames: await readTrack(work, view) }),
+      audioFile: (game, file, paths) => files.has(file) ? join(work, file) : audioFile(game, file, paths)
+    }, id)
+    await atomic(join(work, 'meta.json'), meta)
+    const batch = [...files].map(file => [join(work, file), resolveAudioPath(id, file)])
+    for (const name of [...trackFiles, 'meta.json']) batch.push([join(work, name), join(dir, name)])
+    const task = publishBatch(work, batch)
+    commits.set(id, task)
+    try { await task } finally { commits.delete(id) }
     return meta
   }
   // 新十二席正式完赛必须通过落盘复读才能进入合集和云目录。中途退出可在恢复时补验。
@@ -179,19 +308,15 @@ export function createReplayStore(root = defaultRoot) {
       await atomic(join(dir, 'meta.json'), meta)
     }
     // 旧录像只补齐最后一幕，两轨保留原序号和历史。最后发布元数据及公开录音白名单。
-    for (const view of tracks) {
-      const frames = recordings[view]
-      frames.at(-1).postgame = postgame
-      await atomic(join(dir, view + '-frames.json'), frames)
-      const lines = frames.map((frame, i) => journal(frame, frames[i - 1])).join('')
-      await atomic(join(dir, view + '-frames.ndjson'), lines)
-    }
+    for (const view of tracks) recordings[view].at(-1).postgame = postgame
+    await writeTracks(dir, recordings)
     const audio = new Set()
     for (const frame of recordings.public) collectAudio(frame, audio)
     meta.audioFiles = [...audio].map(url => url.split('/').at(-1))
     meta.audioCount = audio.size
     meta.postgameCount = postgame.length
     meta.postgameIds = [...seats]
+    if (meta.voiceMode === 'deferred') meta.voiceStatus = 'pending'
     meta.updatedAt = new Date().toISOString()
     delete meta.audit
     await atomic(join(dir, 'meta.json'), meta)
@@ -200,6 +325,17 @@ export function createReplayStore(root = defaultRoot) {
   }
   async function recover() {
     for (const meta of await listReplays()) {
+      if (meta.status === 'ended' && ['pending','running'].includes(meta.voiceStatus)) {
+        // 另一进程可能正在用命令行配音，只有取得本局写锁才能恢复。
+        const release = await reserve(meta.game).catch(error => { if (error.status !== 409) throw error })
+        if (!release) continue
+        try {
+          const current = await voiceMetadata(meta.game)
+          if (['pending','running'].includes(current.voiceStatus)) {
+            await updateVoice(meta.game, { voiceStatus: current.voiceProgress?.completed ? 'partial' : 'failed' })
+          }
+        } finally { await release() }
+      }
       if (meta.status === 'ended' && meta.auditVersion && !meta.audit) await accept(meta)
       if (meta.status !== 'running') continue
       const dir = directory(meta.game)
@@ -228,10 +364,11 @@ export function createReplayStore(root = defaultRoot) {
   async function deleteReplay(id) {
     const meta = await metadata(id)
     if (meta.game !== id) throw new RangeError('录像编号不匹配')
-    await rm(directory(id), { recursive: true })
+    const release = await reserve(id)
+    try { await rm(directory(id), { recursive: true }) } finally { await release() }
   }
 
-  async function start({ game, config, human = 0, memory = true, effectiveEffort, persistentSession,
+  async function start({ game, config, human = 0, memory = true, voiceMode, effectiveEffort, persistentSession,
     strictFog, strictModelOnly, classification = 'official' }) {
     if (!classifications.includes(classification)) throw new RangeError('录像分类无效')
     const dir = directory(game)
@@ -240,7 +377,7 @@ export function createReplayStore(root = defaultRoot) {
     await mkdir(dir, { mode: 0o700 })
     await mkdir(join(dir, 'audio'), { mode: 0o700 })
     const meta = { game, createdAt: new Date().toISOString(), status: 'running', config, classification,
-      strictFog, strictModelOnly, directorAudioCount: 0,
+      strictFog, strictModelOnly, voiceMode, directorAudioCount: 0,
       ...(config.n === 12 && !human && classification === 'official' && { auditVersion: 1 }),
       effectiveEffort, persistentSession, human, hasHuman: !!human, frames: { director: 0, public: 0 }, audioCount: 0, postgameCount: 0, memory }
     const frames = { director: [], public: [] }
@@ -307,6 +444,7 @@ export function createReplayStore(root = defaultRoot) {
     }
     async function finish(status = meta.result ? 'ended' : 'stopped') {
       meta.status = status
+      if (status === 'ended' && voiceMode === 'deferred') meta.voiceStatus = 'pending'
       if (status !== 'ended' && meta.classification !== 'archived') meta.classification = 'interrupted'
       meta.endedAt ??= new Date().toISOString()
       dirty = true
@@ -322,7 +460,8 @@ export function createReplayStore(root = defaultRoot) {
     }
     return { meta, record, takeover, finish, flush, archiveDecisions, audio, directorAudio, get failure() { return failure } }
   }
-  const store = { root, recover, start, listReplays, loadReplay, loadDecisions, savePostgame, deleteReplay, resolveAudioPath, audioFile }
+  const store = { root, recover, start, listReplays, loadReplay, loadDecisions, savePostgame, deleteReplay,
+    resolveAudioPath, audioFile, reserve, voiceMetadata, updateVoice, saveVoice }
   return store
 }
 

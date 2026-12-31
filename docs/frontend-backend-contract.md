@@ -36,6 +36,7 @@ data: {"speed":1,"paused":false}
     "v":{"const":2},"version":{"const":2},
     "game":{"type":"string","minLength":1},"seq":{"type":"integer","minimum":1,"maximum":9007199254740991},
     "config":{"$ref":"#/$defs/config"},"day":{"$ref":"#/$defs/day"},
+    "voiceMode":{"enum":["deferred","realtime","off"]},
     "phase":{"enum":["ready","night","dawn","last","shot","run","campaign","stay","waiting","reveal","badge","speak","focus","pk","exile","transfer","turn","end"]},
     "createdAt":{"type":"string"},
     "fx":{"enum":["night","speech","duel","run","stay","waiting","reveal","dawn","exile","shot","badge","transfer","tear","finale"]},
@@ -303,7 +304,7 @@ data: {"speed":1,"paused":false}
 | 狼人个人表现 | 自刀骗解药且活过当夜 +8。夜刀实际击杀神职，在场狼每人 +3，最多 +6。参加焦点对质且当轮未被放逐每次 +3，上限 6。有放逐初票且该日结束仍在场每轮 +2，上限 4。放逐投好人每票 +3，投中当轮被放逐的神职再加 6、平民再加 4。参与非全弃的放逐投票且未被投每次 +2，上限 3。 |
 | 高分折算 | 累计分 `points` 超过 88 时折为 `88 + Math.round((points - 88) / 2.5)`，再将最终得分限制到 50～99。 |
 
-**赛后更新。** 原终局先行发布。播放器继续订阅，收到同局更高序号的终局时仅更新复盘区，保留翻牌和当前阅读位置。此时普通观众和导演均可听取 `/voice/<局号>/p-<座号>.wav`。先完成录音并加入公开白名单再推送。真人席不参加，个别失败的模型可缺席。补跑只更新已有终局，不重算旧局胜负。
+**赛后更新。** 原终局先行发布。播放器继续订阅，收到同局更高序号的终局时仅更新复盘区，保留翻牌和当前阅读位置。实时模式先将 `/voice/<局号>/p-<座号>.wav` 加入公开白名单再推送。默认模式先推送文字，配音完成后重新打开录像即可听取。真人席不参加，个别失败的模型可缺席。补跑只更新已有终局，不重算旧局胜负。
 
 新复盘要求模型提交 `speech`、`reflection`、`lessons` 和 `voice_emotion` 四项。仅发言参与原声合成。固定声纹合成暂未启用情绪参数驱动。发言与反思去除语音标签后各须非空，最多保留 360 字。本地、单文件白板与云端公开轨均展示终局反思。旧录像缺少该字段时直接省略，补跑保留已有席位原文和原声。
 
@@ -426,7 +427,29 @@ data: {"speed":1,"paused":false}
 
 通宵轮换默认关闭。仅当裁判进程设置 `WEREWOLF_CODEX_DRAIN_ALL=1` 时，先以 1% 的五小时余量门槛选槽，必要时检查白名单中仍有五小时和周余量的隔离槽位。撞限额后在同一把锁内标记冷却并换槽，本轮不复用已尝试的槽位。全池不可用时返回 `LIMIT`，主备同路时直接交由裁判挂起原回合。
 
-## 5. Ming-3.0-tts-0.5B-bf16 语音
+## 5. Qwen3-TTS 离线语音与完赛补配
+
+开局顶层字段 `voiceMode` 决定本局演播方式，写入新快照和录像元数据。显式指定时优先于旧布尔字段 `voice`，非法值返回 400。缺省时仅 `voice: false` 对应 `off`，其余情况（包括 `voice: true`）均为 `deferred`。
+
+| 语音模式 | 对局和赛后复盘 | 文字录像完赛落盘后 |
+| --- | --- | --- |
+| `deferred`（默认） | 只发布文字，不请求合成，不播放静态法官音。自动推进无需等候朗读，手动步进、暂停、真人定案和导演授权仍有效 | 自动排入配音队列，下一局可立即开跑 |
+| `realtime` | 逐幕合成、预演和控速，支持打断和停局取消。合成不可用时保留字幕 | 保存已发布的录音 |
+| `off` | 纯字幕，静音 | 不自动补配 |
+
+`POST /api/replays/:id/voice-backfill` 可对任意已完赛录像手动补配。后台按入队顺序逐局执行，与实时语音共用一个逐条串行的推理入口。公开原声按公开序号命名为 `<seq>-<speaker 或 0>.wav`，无动效的准备幕静默，共屏每夜只播首次入夜。两轨沿用相同的公开地址和分句。复盘更新沿用首次终局判决的录音，每席只读 `postgame[].speech`，写入 `p-<id>.wav`。夜行按导演序号生成 `d-<seq>-0.wav`，密谋逐席合成后拼接，只写入 `observer.audio/cues`。公开 `audioFiles/audioCount` 包含主幕和复盘原声，导演原声单列 `directorAudioCount`。
+
+配音独立于胜负状态。已完赛录像的 `status` 始终为 `ended`。`voiceStatus` 从 `pending`（待配）进入 `running`（执行中），全部校验通过后为 `ready`。中断时已提交部分录音为 `partial`，无成果为 `failed`。`voiceProgress` 的 `completed/total/skipped` 分别表示已处理、计划和沿用的录音数，包含导演轨和复盘，重复终局只计一次。`voiceModel` 记录合成服务报告的模型。每八条新录音和结束时提交一次，先在本局音频目录暂存，核对 WAV 和字幕时钟，重建双轨 JSON、增量 NDJSON 及公开白名单，最后发布 `meta.json`。有 `auditVersion` 的录像按同一审计规则复读，保留判决、座位和历史。
+
+从仓库根目录执行下列命令。默认复用已对齐的有效 WAV，修复缺失文件、错误时钟和未完成的条目。`--force` 从头重配，包括已有的 Ming 原声。强制重配中断后，普通续跑会从已提交的前缀继续。输出每条进度、总耗时和 RTF（耗时除以新合成的音频秒数）。命令行只写目标录像，不更新模型经验。
+
+```sh
+npm run test:tts
+npm run voice:backfill -- "$gameId"
+npm run voice:backfill -- "$gameId" --force
+```
+
+命令行按需拉起并回收本机守护进程。另有常驻实例时配置 `WEREWOLF_TTS_URL` 与 `WEREWOLF_TTS_TOKEN`，两端使用同一个 `WEREWOLF_REPLAY_ROOT`。裁判自行管理的进程占用本机 3911 端口时，可直接用管理接口。要保留原版，先复制整个局目录到临时录像根，再指定该根运行命令行。
 
 参与者排座、身份、性别和真人随机席号分别抽签。人数为偶数时男女各半，为奇数时等概率决定哪一方多一席，再洗牌分发。男女声线各六条，分池洗牌，同局不重复。背影每组四款用完再洗，跨轮相邻两款不同。真人遵循相同分配。演练时给定 `seed` 可复现抽签。正式接口不接受种子，每局独立随机。模型路由和跨局经验仍按 `model` 匹配。发言、密谋、复盘和录像重配均按本局 `config.seats[id-1].voice` 选声。下表是 `preset()` 的预览顺序，奇数席男声、偶数席女声。法官灵决冥为独立男声。
 
@@ -437,22 +460,13 @@ data: {"speed":1,"paused":false}
 | 3 | 灵渊霆 | 7 | 灵旭扬 | 11 | 灵思齐 |
 | 4 | 灵妩月 | 8 | 灵语烟 | 12 | 灵慈萱 |
 
-[声纹清单](../server/voices/manifest.json) 中每个原声线 ID 对应一段固定参考音和逐字参考稿。服务启动时将已有参考音转为 44100 Hz 单声道浮点波形并常驻内存。每句均向 Ming-3.0 传同一组 `ref_audio` 和 `ref_text`，尚无锚点的声线使用原始 `voice`。席位 `emotions` 为空数组。上游仍可传 `voice_emotion`，语音接口仍接受 `emotion`，当前固定声纹合成暂未启用情绪参数驱动，该值不参与音色选择和短句缓存。原有语气标签仅交合成引擎。
+默认离线模型为 `mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit`，缓存须包括 `speech_tokenizer/`。守护进程按模型实际采样率将[声纹清单](../server/voices/manifest.json)中的参考音转为常驻内存的单声道浮点波形。Qwen3-TTS 使用 24000 Hz，去除全部 14 种 Ming 专属英文标签，以 `lang_code="chinese"` 和声线对应的 `ref_audio/ref_text` 合成，无参考音则省略这两个参数。设置 `WEREWOLF_TTS_MODEL=mlx-community/Ming-3.0-tts-0.5B-bf16` 可切回 44100 Hz 的 Ming，保留控制标签、`lang_code="zh"`、`raw_text=True` 和 `trim_silence=False`，无锚点时沿用原始声线。两者的字幕均去掉控制标签，固定声纹忽略情绪参数。输出单声道 PCM_16 WAV，客户端仅接受 24000、44100 或 48000 Hz，按成品采样数计算分句和时长。默认自适应语速只对偏快的语句做保音高减速。
 
 13 条声纹均用从容略慢的日常聊天语气，参考稿含 28～34 个汉字和 3 处逗号气口。正常播放时玩家目标为每秒 3.5～4.5 字，法官为每秒 3.3～4.2 字。参考音按去除首尾多余静音后的时长和汉字数质检。玩家允许每秒 3.4～4.6 字，目标 4.0 字，法官允许每秒 3.2～4.3 字，目标 3.75 字。每条最多试 10 次，首个语速合格、内部无长静音且结尾无突断的候选即采用。全部不合格则停止发布。
 
-在真机上停止裁判后，从仓库根目录用离线语音环境执行以下命令。
+如需重新设计参考声纹，停止裁判后执行 `../tts-voice-test/.venv/bin/python server/scripts/build-natural-voices.py --rebuild-anchors`。该维护脚本使用 Ming 专属声纹设计指令，会重制参考音与静态法官旁白。日常补配直接使用现有声纹。
 
-```sh
-../tts-voice-test/.venv/bin/python server/scripts/build-natural-voices.py --rebuild-anchors
-../tts-voice-test/.venv/bin/python server/scripts/build-natural-voices.py --rebuild-anchors --revoice-replay c7207d2d-1111-4742-8e59-cce91efd508b
-```
-
-首次切换慢速声纹时两条命令任选其一。`--rebuild-anchors` 会重建全部参考音，省略时只补缺失的声纹。脚本加载全部 13 个锚点后重制 13 条静态法官旁白并更新清单时长。修改清单本身不会改变已有 WAV 的语速。正式使用前应对照参考稿试听、测量语速并重启裁判。
-
-第二条命令以首局为例，可替换为其他已归档的局号。`--regenerate-replay` 与 `--revoice-replay` 等价。脚本按路径去重，使用录像自身的声线分配、密谋分席原文、法官原声分句与赛后发言重配所有已有原声。整局生成成功后替换原声并同步两轨 JSON 和已有增量日志中的 `cues`。保留原有文件名、公开白名单、判决、经验和视角隔离。请事先备份需要保留的旧音频。
-
-法官 `judgeVoice` 为 **灵决冥**。开启语音时，每条公开公告按实际人选、票型和结果合成，发言或过用本席声线。导演夜行录音位于 `observer.audio`，不得复制到顶层。仅在语音关闭或服务降级时使用[本地语音清单](../web/assets/audio/judge-manifest.json)的 13 条 WAV。已定案的连序发言或夜行可在播放期间预演下一幕，未发布的录音禁止读取。真人待决和可接管边界不得提前越过。
+法官 `judgeVoice` 为 **灵决冥**。开启语音时，每条公开公告按实际人选、票型和结果合成，发言或过用本席声线。导演夜行录音位于 `observer.audio`，不得复制到顶层。仅在实时语音降级或旧录像缺少公告原声时使用[本地语音清单](../web/assets/audio/judge-manifest.json)的 13 条 WAV。已定案的连序发言或夜行可在播放期间预演下一幕，未发布的录音禁止读取。真人待决和可接管边界不得提前越过。
 
 | 公开幕与条件 | 文件 |
 | --- | --- |
@@ -478,7 +492,7 @@ data: {"speed":1,"paused":false}
 - 优先按句末标点切分，每段以 38～60 字为宜，最长 65 字，短句不补字。句间默认停顿 220 毫秒，`pauseMs` 可取 0～5000。仅把单句内部连续超过 0.58 秒的静音压缩到 0.24 秒，在接缝处交叉淡化 15 毫秒。至少 8 字的句子若短于 0.35 秒或超过每秒 9.5 字，重试一次并采用较长的有效片段。合成为一段完整、同源可读的录音，`audio` 发送相对页面的地址或同源绝对地址。返回真实音频类型，例如 `audio/wav`。前端用 Fetch 读取整段后建立本地媒体源。
 - `cues` 为按起点严格递增的二元数组，第一项从 0 开始，单位秒，可含小数。每句到下一句起点结束，末句到音频结束。时间以最终拼接和停顿处理后的媒体时钟为准，所有起点均小于录音时长。`cues` 只定位朗读高亮。提词段落和全文以 `line` 为准，保留未合成的标签、标点和换行。`still` 为兼容字段，不拼接到正文。音频载入或解码失败时从原文重新分页。首次播放受浏览器限制时显示「点击开启实时语音」，点击后从头补播当前幕。
 - `links` 每项用 `from/to` 指向席位，`tone=red` 表示质疑，`gold` 表示支持。`cue` 为从 0 起的分句索引，−1 对应预显句，省略时不按分句过滤。`start/until` 可选，为从本幕开始计算的演出秒数。点名光弦只用于演出，不能充作选择。
-- 无录音时省略 `audio/cues`，前端按标点拆分正文。两至五句显示分句点，超过五句可滑动细线或点按上下句，跳到对应的 `voice.currentTime` 或文本段。录像的 0.5、1、2 倍速调整播放与阅读节奏，不改变原始起点。「声画与显示」可独立开关人声与环境音效。直播按同一授权流内的推送顺序展示，当前原声尚未结束时可暂存后续快照，真人待决、换局和撤权优先处理。服务端应在语音可读后再送发言快照。
+- 无录音时省略 `audio/cues`，前端按标点拆分正文。两至五句显示分句点，超过五句可滑动细线或点按上下句，跳到对应的 `voice.currentTime` 或文本段。录像的 0.5、1、2 倍速调整播放与阅读节奏，不改变原始起点。「声画与显示」可独立开关人声与环境音效。直播按同一授权流内的推送顺序展示，当前原声尚未结束时可暂存后续快照，真人待决、换局和撤权优先处理。实时模式下服务端应在语音可读后再送发言快照。
 
 无录音时的整幕阅读预算与 [导演节奏模块](../server/director-pace.js) 的 `displayMs` 使用相同计算方式。取正文与心声中较长者的字符串长度，密谋正文按各席原话拼接。以每秒 6 字加 0.6 秒计算，同动作最短时长取较大值，未指定动作下限为 1600 毫秒。每页按原文字数占比分配该预算。有录音时裁判还保障媒体时长和对应法官片段的播放时间。阅读预算不参与任何行动的判定。
 
@@ -561,19 +575,20 @@ data: {"speed":1,"paused":false}
 | 请求 | 请求内容与响应 |
 | --- | --- |
 | GET `/api/session` | 返回 `{admin:true,status}`。 |
-| GET `/api/state` | 返回对局状态。空闲时 `status=idle`，`links={}`。有对局时包括 `game/status/day/phase/alive/human/blindStart/directorPeeked/canTakeover/links/pace`，可选 `fault` 和 `recordingError`。 |
-| GET `/api/health` | 返回 `cli`、`tts`、`active`。常规检查可执行文件、登录标记及 Codex 的 `pool.available/slots/busy`。主动探活改用 `POST /api/health/probe`，提交 `{}` 后返回各自的 `probe`。语音使用 `ok/ready/device/queueLength`，不可用时降级为字幕。 |
-| POST `/api/games` | 提交 `{config,human,blindStart,pace,speed,voice,memory,postgame,effort,persistentSession,strictFog,strictModelOnly}`，成功返回 201 和新局状态。板子沿用第 2 节，`human` 为 0（全模型）、具体席号或 `"random"`。随机入席从全部座号中等概率抽选，与底牌、模型、性别相互独立。响应的 `human` 始终为数字，`blindStart` 仅用于未选真人时的盲猜开局。默认 `pace="manual"`、`speed=1`、`voice=true`、`memory=true`、`postgame=true`。关闭记忆会同时跳过读写，仍可在本局展示赛后心得。关闭复盘只发布原终局。前局运行中会先停局归档。 |
+| GET `/api/state` | 返回对局状态和配音队列 `voiceQueue`。`current` 为当前任务（含 `game/force/completed/total/skipped`）或 `null`，`pending` 为按顺序排队的局号数组。空闲时 `status=idle`，`links={}`。有对局时包括 `game/status/voiceMode/day/phase/alive/human/blindStart/directorPeeked/canTakeover/links/pace`，可选 `fault` 和 `recordingError`。 |
+| GET `/api/health` | 返回 `cli`、`tts`、`active`。常规检查可执行文件、登录标记及 Codex 的 `pool.available/slots/busy`。主动探活改用 `POST /api/health/probe`，提交 `{}` 后返回各自的 `probe`。语音使用 `model/ok/ready/standby/device/sampleRate/queueLength`，不可用时降级为字幕。 |
+| POST `/api/games` 或 `/api/game` | 提交 `{config,human,blindStart,pace,speed,voiceMode,voice,memory,postgame,effort,persistentSession,strictFog,strictModelOnly}`，成功返回 201 和新局状态。板子沿用第 2 节，`human` 为 0（全模型）、具体席号或 `"random"`。随机入席从全部座号中等概率抽选，与底牌、模型、性别相互独立。响应的 `human` 始终为数字，`blindStart` 仅用于未选真人时的盲猜开局。默认 `pace="manual"`、`speed=1`、`voiceMode="deferred"`、`memory=true`、`postgame=true`。关闭记忆会同时跳过读写，仍可在本局展示赛后心得。关闭复盘只发布原终局。前局运行中会先停局归档。 |
 | POST `/api/director/control` | 提交 `{action}`。支持 `step/manual/auto/pause/resume/retry/stop`。调速用 `{action:"speed",speed:0.5}`，可选 0.5、1、2。成功返回更新后的状态。 |
 | POST `/api/takeover` | 提交 `{seat:席号}`。只在未透视、无真人且已结清的可接管边界允许接管在场席。成功返回更新状态、`seat` 和 `links.seat`，原导演凭证立即失效。不可接管返回 409。 |
-| GET `/api/replays` | 返回按开局时间倒序的录像元数据数组，含 `game/createdAt/config/status/hasHuman/frames/audioCount/postgameCount/memory/effectiveEffort/persistentSession/classification` 及已有的 `result`。运行中隐藏导演轨计数。 |
+| GET `/api/replays` | 返回按开局时间倒序的录像元数据数组，含 `game/createdAt/config/status/hasHuman/frames/audioCount/postgameCount/memory/effectiveEffort/persistentSession/classification` 及已有的 `result/voiceMode/voiceModel/voiceStatus/voiceProgress`。运行中隐藏导演轨计数。 |
 | GET `/api/series` | 返回按合集创建时间倒序排列的可用系列赛摘要。目录不存在或没有完整合集时返回 `[]`。 |
 | GET `/api/series/:id` | 返回 `{meta,overview,leaderboard,records,matches}`。合集不存在、清单无效、缺局或尚未归档时返回 404。 |
 | GET `/api/replays/:id?view=public` | 返回单轨 `{meta,frames}`。默认公开轨。终局或停止后可取 `view=director`，运行中请求全知轨返回 403。两轨均不含私屏对象。 |
+| POST `/api/replays/:id/voice-backfill` | 本机管理员提交 `{}` 或 `{"force":true}`，返回 202 和 `{game,voiceStatus:"pending"}`，进度见 `/api/state` 和 `/api/replays`。参数错误返回 400，录像不存在返回 404，未完赛、已入队、正在配音或正在补跑复盘返回 409。 |
 | POST `/api/replays/:id/postgame` | 提交 `{}`，仅允许完整结束且仍缺 AI 席复盘的录像，只补缺席部分。返回 `{game,postgameCount,postgame}`，经验写入失败时附 `warning`。全席已齐、并发补跑或尚未结束返回 409。全部模型失败返回 502，可重试。 |
 | GET `/api/memory` | 按模型正式名返回 `{games,lessons,lastSummary:{game,role,result,date,summary},rounds}`。永久保存全部有效通用心得和逐局复盘，旧库缺少 `rounds` 时按空数组读取。 |
 | DELETE `/api/memory` | 清空模型经验，带 `?model=正式名` 时只清空该模型。成功返回 204。保留录像与已开局的上下文。 |
-| DELETE `/api/replays/:id` | 删除两轨及其原声，成功返回 204。当前局仍在运行时返回 409。 |
+| DELETE `/api/replays/:id` | 删除两轨及其原声，成功返回 204。当前局仍在运行、待配音、配音中或补跑复盘时返回 409。 |
 
 每份 `rounds[]` 含 `game/date/board/days/result`、逐轮战报 `recap`、本席 `self` 和其他成功复盘席位 `tableSummary[]`。两类席位都保留 `role/won/score/title/speech/reflection/lessons`，本席另含 `camp/grade/comment`，他席另含 `model`。评分与荣誉沿用终局口径。旧复盘缺少反思时记忆中留空。补齐后合并全桌发言，按局号覆盖该局记忆。同模型多席时另以 `seatId` 区分，每席独立保存，累计局数按局号去重。
 
@@ -593,7 +608,7 @@ WebGL2 上下文丢失时暂停绘制，继续接收授权快照。上下文恢�
 
 ### 7.4 启动与退出
 
-双击根目录的 `start-arena.command`，或在终端使用 `HOST=0.0.0.0 PORT=3900 ./start-arena.command` 开放教室局域网。脚本检查 Node.js 和端口，生成临时管理令牌，启动 `server/index.js` 并轮询体检。裁判监听后异步预热 Ming-3.0，`WEREWOLF_TTS_DISABLED=1` 时跳过。就绪后脚本打开本机一次性导演入口。Ctrl+C 或关闭终端时脚本向本次启动的裁判发送 SIGTERM 并等待退出，由裁判归档、回收模型进程以及本地语音子进程。
+双击根目录的 `start-arena.command`，或在终端使用 `HOST=0.0.0.0 PORT=3900 ./start-arena.command` 开放教室局域网。脚本检查 Node.js 和端口，生成临时管理令牌，启动 `server/index.js` 并轮询体检。常规体检只查询语音状态，首次合成或主动探活时加载模型。`WEREWOLF_TTS_DISABLED=1` 禁用语音服务。就绪后脚本打开本机一次性导演入口。Ctrl+C 或关闭终端时脚本向本次启动的裁判发送 SIGTERM 并等待退出，由裁判归档、回收模型进程以及本地语音子进程。
 
 ### 7.5 系列赛合集
 
@@ -647,7 +662,7 @@ WebGL2 上下文丢失时暂停绘制，继续接收授权快照。上下文恢�
 
 ### 8.1 边界与启动
 
-本机裁判负责发牌、模型 CLI、Ming-3.0 语音、复盘和录像。桥接器只向独立私有 COS 桶推送已发布快照、转码原声、录像和系列赛统计，并处理遥控队列。SCF 没有模型调用、语音推理、任意 URL 转发、文件浏览或执行脚本的接口。白板向 SCF 取状态、增量和授权，直接向 COS 取大文件。模型凭据、个人决定、私屏、本机导演链接及 WAV 原档均留在本机。
+本机裁判负责发牌、模型 CLI、Qwen3-TTS 或 Ming 语音、复盘和录像。桥接器只向独立私有 COS 桶推送已发布快照、转码原声、录像和系列赛统计，并处理遥控队列。SCF 没有模型调用、语音推理、任意 URL 转发、文件浏览或执行脚本的接口。白板向 SCF 取状态、增量和授权，直接向 COS 取大文件。模型凭据、个人决定、私屏、本机导演链接及 WAV 原档均留在本机。
 
 本机仍可使用 `npm start`。未配置云地址时，原导演入口、同源会话、SSE、真人接管和 WAV 回放遵循第 7 节。便携页优先读 `?cloud=<网关源>`，其次读同目录 `cloud-config.json` 的唯一字段 `gatewayUrl`。本机裁判在该路径返回 `{}` 表示本机模式。仅携带 `offline-media/index.json` 和对应媒体时，缺少白板配置也能进入离线放映。网关使用 HTTPS，本机仿真允许回环 HTTP。解锁前应核对动态码栏显示的网关域名。
 
@@ -714,7 +729,7 @@ WebGL2 上下文丢失时暂停绘制，继续接收授权快照。上下文恢�
 
 若主机在产生副作用后、回执持久化前崩溃，重启可能再次收到该命令。开局与控制可附 `expectedGame`，本机串行核对局号，防止迟到指令误操作新局。单主机按 1.5 秒间隔检查指令，连续空闲 5 分钟后改为 5 秒。超过两分钟仍未取走的旧指令返回失败。体检和同步独立回执，期间允许处理节奏指令。
 
-- `start` 沿用 `config,pace,speed,voice,memory,postgame,blindStart,effort,persistentSession,strictFog,strictModelOnly`，强制 `human:0`。不接受种子、模型地址或自由命令。
+- `start` 沿用 `config,pace,speed,voiceMode,voice,memory,postgame,blindStart,effort,persistentSession,strictFog,strictModelOnly`，强制 `human:0`。不接受种子、模型地址或自由命令。
 - `control` 的 `action` 仅允许 `pause,resume,step,auto,manual,speed,retry,stop`。倍速为 0.5、1、2。
 - `probe` 由家里主机调用已配置的模型和语音体检，仅回传状态摘要。
 - `sync` 由家里主机增量同步录像和合集。

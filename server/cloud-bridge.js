@@ -139,6 +139,10 @@ export async function syncCatalogToCloud({ cos, replayStore = createReplayStore(
         onProgress?.({ ...stats, game })
         continue
       }
+      // 重配沿用原逻辑路径，已有的云端原声也要和新分句一起换版。
+      if (row.voiceStatus === 'ready' && row.voiceProgress?.skipped < row.voiceProgress?.total) {
+        for (const path of existing?.audio || []) uploaded.delete(prefix + audioKey(game, path, true))
+      }
     }
     const audio = new Set()
     for (const view of ['public','director']) {
@@ -192,7 +196,7 @@ function healthSummary({ cli = {}, tts = {} }) {
   const models = Object.entries(cli).map(([name, item]) => [name, {
     ...pick(item, ['executable','authMarker','probe']),
     ...(item.pool && { pool: pick(item.pool, ['script','slots','available','busy']) }) }])
-  return { cli: Object.fromEntries(models), tts: pick(tts, ['model','ok','ready','device','queueLength']) }
+  return { cli: Object.fromEntries(models), tts: pick(tts, ['model','ok','ready','standby','device','queueLength']) }
 }
 
 export function createCloudBridge({ app, cos, replayStore = app.store, seriesStore = app.seriesStore,
@@ -383,6 +387,9 @@ export function createCloudBridge({ app, cos, replayStore = app.store, seriesSto
         serial(() => snapshot())
       },
       frame: publishFrame,
+      voiced(game) {
+        background(sync(game))
+      },
       ended(game) {
         finishing.add(game)
         // 终局帧、赛后原声、录像目录全部提交后，白板才可结束轮询。

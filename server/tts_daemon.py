@@ -21,7 +21,7 @@ if CACHE.exists():
     os.environ.setdefault("HF_HOME", str(CACHE))
 os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
 
-MODEL = os.environ.get("WEREWOLF_TTS_MODEL", "mlx-community/Ming-3.0-tts-0.5B-bf16")
+MODEL = os.environ.get("WEREWOLF_TTS_MODEL", "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit")
 RATE = 44100
 SEAT_MAX_CPS, SEAT_TARGET_CPS = 4.5, 4.2
 JUDGE_MAX_CPS, JUDGE_TARGET_CPS = 4.1, 3.85
@@ -45,7 +45,7 @@ def voice_manifest():
     return items
 
 
-def load_references(directory=VOICE_DIR, convert=None):
+def load_references(directory=VOICE_DIR, convert=None, target_rate=RATE):
     """只在预热或重建完成时换入整组锚点，逐句推理不读盘。"""
     import numpy as np
     import soundfile as sf
@@ -56,9 +56,9 @@ def load_references(directory=VOICE_DIR, convert=None):
             continue
         data, rate = sf.read(path, dtype="float32", always_2d=True)
         mono = data.mean(axis=1)
-        if rate != RATE:
+        if rate != target_rate:
             from scipy.signal import resample_poly
-            mono = resample_poly(mono, RATE, rate).astype(np.float32)
+            mono = resample_poly(mono, target_rate, rate).astype(np.float32)
         if not mono.size or not np.isfinite(mono).all() or np.max(np.abs(mono)) < .001:
             raise ValueError("声纹锚点无效：" + item["id"])
         anchors[item["id"]] = dict(ref_audio=convert(mono) if convert else mono, ref_text=item["ref_text"])
@@ -148,7 +148,7 @@ def compress_silence(samples, rate=RATE):
     edges = np.flatnonzero(np.diff(quiet, prepend=False, append=False)).reshape(-1, 2)
     keep, fade = round(rate * .24), max(1, round(rate * .015))
     chunks, offset = [], 0
-    for start, end in edges[edges[:, 1] - edges[:, 0] > rate * .58]:
+    for start, end in edges[edges[:, 1] - edges[:, 0] > round(rate * .58)]:
         if start == 0 or end == len(samples):
             continue
         left = start + (keep - fade) // 2
@@ -163,9 +163,9 @@ class InvalidSamples(RuntimeError):
     pass
 
 
-def trimmed_samples(result):
+def trimmed_samples(result, rate=RATE):
     import numpy as np
-    if result.sample_rate != RATE:
+    if getattr(result, "sample_rate", rate) != rate:
         raise RuntimeError("模型采样率不匹配")
     samples = np.array(result.audio, dtype=np.float32).reshape(-1)
     if not samples.size or not np.isfinite(samples).all():
@@ -174,7 +174,7 @@ def trimmed_samples(result):
     active = np.flatnonzero(np.abs(samples) > max(0.001, np.max(np.abs(samples)) * 0.01))
     if not active.size:
         raise InvalidSamples("模型仅返回静音")
-    margin = round(RATE * 0.06)
+    margin = round(rate * 0.06)
     return samples[max(0, active[0] - margin):active[-1] + 1 + margin]
 
 
@@ -221,26 +221,42 @@ def adaptive_tempo(samples, count, voice, rate=RATE):
     return max(0.72, min(0.96, target / cps))
 
 
+def is_qwen(model):
+    config = getattr(model, "config", None)
+    kind = getattr(model, "model_type", "") or (
+        config.get("model_type") if isinstance(config, dict) else getattr(config, "model_type", ""))
+    # mlx-audio 对 Ming 同时使用 bailingmm 和 ming_omni_tts 两个名字。
+    return "qwen3" in (kind or MODEL).lower()
+
+
 def render(model, text, voice, cancelled=None):
-    identity = REFERENCES.get(voice) or dict(voice=voice)
+    rate = getattr(model, "sample_rate", RATE)
+    identity = REFERENCES.get(voice) or {}
+    if is_qwen(model):
+        text = TAG.sub("", text).strip()
+        params = dict(lang_code="chinese")
+        if identity.get("ref_audio") is not None:
+            params.update(ref_audio=identity["ref_audio"], ref_text=identity["ref_text"])
+    else:
+        params = dict(lang_code="zh", raw_text=True, trim_silence=False, **(identity or dict(voice=voice)))
     count = len(re.findall(r"\w", TAG.sub("", text)))
     best = None
     for attempt in range(2 if count >= 8 else 1):
         if attempt and cancelled is not None:
             check(cancelled)
-        result = next(model.generate(text=text, **identity, lang_code="zh", raw_text=True, trim_silence=False))
+        result = next(model.generate(text=text, **params))
         try:
-            samples = compress_silence(trimmed_samples(result))
+            samples = compress_silence(trimmed_samples(result, rate), rate)
         except InvalidSamples:
             if count < 8 or attempt and best is None:
                 raise
             continue
         if best is None or len(samples) > len(best):
             best = samples
-        if len(best) / RATE >= max(.35, count / 9.5):
+        if len(best) / rate >= max(.35, count / 9.5):
             break
-    if "ref_audio" in identity:
-        best = stretch_tempo(best, adaptive_tempo(best, count, voice))
+    if "ref_audio" in params:
+        best = stretch_tempo(best, adaptive_tempo(best, count, voice, rate), rate)
     return best
 
 
@@ -257,14 +273,19 @@ def valid_game(game):
     return isinstance(game, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", game)
 
 
-def write_audio(game, file, audio, cancelled, publishing):
+def write_audio(game, file, audio, cancelled, publishing, rate=RATE, staging=None):
     import soundfile as sf
     # 目录仅由裁判创建。逐层固定目录描述符，拒绝链接，录像删除后不能自行重建。
     root = os.environ.get("WEREWOLF_REPLAY_ROOT", ROOT / "replays")
     flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
     directory = os.open(root, flags)
     try:
-        for part in (game, "audio"):
+        parts = [game, "audio"]
+        if staging is not None:
+            if not re.fullmatch(r"\.voice-[0-9a-f]{32}", staging):
+                raise ValueError("配音暂存位置无效")
+            parts.append(staging)
+        for part in parts:
             child = os.open(part, flags, dir_fd=directory)
             os.close(directory)
             directory = child
@@ -278,7 +299,7 @@ def write_audio(game, file, audio, cancelled, publishing):
         fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory)
         try:
             with os.fdopen(fd, "wb") as temp:
-                sf.write(temp, audio, RATE, format="WAV", subtype="PCM_16")
+                sf.write(temp, audio, rate, format="WAV", subtype="PCM_16")
             with publishing:
                 check(cancelled)
                 os.replace(name, file, src_dir_fd=directory, dst_dir_fd=directory)
@@ -292,7 +313,7 @@ def write_audio(game, file, audio, cancelled, publishing):
 
 
 def synthesize(model, *, gameId, file, text=None, voice=None, emotion=None, segments=None,
-               pauseMs=220, cache=None, cancelled=None, publishing=None):
+               pauseMs=220, cache=None, cancelled=None, publishing=None, staging=None):
     import numpy as np
     start = perf_counter()
     if not valid_game(gameId) or not re.fullmatch(r"(?:p-(?:[1-9]|1[0-2])|d-[1-9]\d*-0|[1-9]\d*-(?:[0-9]|1[0-2]))\.wav", file):
@@ -305,7 +326,9 @@ def synthesize(model, *, gameId, file, text=None, voice=None, emotion=None, segm
         raise ValueError("声段格式无效")
     cancelled = cancelled or Event()
     check(cancelled)
-    pause = np.zeros(round(RATE * pauseMs / 1000), dtype=np.float32)
+    rate = getattr(model, "sample_rate", RATE)
+    qwen = is_qwen(model)
+    pause = np.zeros(round(rate * pauseMs / 1000), dtype=np.float32)
     chunks, cues, count = [], [], 0
     for part in segments:
         if not isinstance(part, dict) or not isinstance(part.get("text"), str):
@@ -316,13 +339,13 @@ def synthesize(model, *, gameId, file, text=None, voice=None, emotion=None, segm
         # 旧客户端仍可传 emotion，声线和短句缓存都只认固定身份。
         for sentence, caption in split_text(part["text"]):
             check(cancelled)
-            key = (base, sentence)
+            key = (qwen, rate, base, sentence)
             samples = cache.get(key) if cache is not None else None
             if samples is None:
                 samples = render(model, sentence, base, cancelled)
                 # 逐句匹配均方根响度，整轨再限制峰值。缓存只保留短句采样。
                 samples = samples * (0.1 / np.sqrt(np.mean(samples ** 2)))
-                if cache is not None and len(sentence) <= 16 and len(samples) <= RATE * 10:
+                if cache is not None and len(sentence) <= 16 and len(samples) <= rate * 10:
                     cache[key] = samples
                     if len(cache) > 96:
                         cache.popitem(last=False)
@@ -331,15 +354,15 @@ def synthesize(model, *, gameId, file, text=None, voice=None, emotion=None, segm
             if chunks:
                 chunks.append(pause)
                 count += len(pause)
-            cues.append([count / RATE, caption])
+            cues.append([count / rate, caption])
             chunks.append(samples)
             count += len(samples)
     check(cancelled)
     audio = np.concatenate(chunks)
     audio *= 10 ** (-1.5 / 20) / np.max(np.abs(audio))
-    write_audio(gameId, file, audio, cancelled, publishing or Lock())
-    duration, elapsed = count / RATE, perf_counter() - start
-    return dict(ok=True, cues=cues, duration=duration, sampleRate=RATE,
+    write_audio(gameId, file, audio, cancelled, publishing or Lock(), rate, staging)
+    duration, elapsed = count / rate, perf_counter() - start
+    return dict(ok=True, cues=cues, duration=duration, sampleRate=rate, model=MODEL,
                 genSec=elapsed, rtf=elapsed / duration)
 
 
@@ -349,7 +372,8 @@ def offline_snapshot():
         return Path(MODEL)
     from huggingface_hub import snapshot_download
     return Path(snapshot_download(MODEL, local_files_only=True,
-                                  allow_patterns=["*.safetensors", "*.json", "*.txt"]))
+                                  allow_patterns=["*.safetensors", "*.json", "*.txt",
+                                                  "*/*.safetensors", "*/*.json"]))
 
 
 def load():
@@ -357,7 +381,7 @@ def load():
     import mlx.core as mx
     from mlx_audio.tts.utils import load_model
     model = load_model(path)
-    load_references(convert=mx.array)
+    load_references(convert=mx.array, target_rate=getattr(model, "sample_rate", RATE))
     render(model, "天亮了。", ROSTER["judgeVoice"])
     return model, str(mx.default_device())
 
@@ -384,7 +408,7 @@ def create_app(worker):
     async def warmup():
         nonlocal model
         model, device = await loop.run_in_executor(worker, load)
-        status.update(ready=True, device=device)
+        status.update(ready=True, device=device, sampleRate=getattr(model, "sample_rate", RATE))
         return status.copy()
 
     async def health(request):
@@ -407,7 +431,8 @@ def create_app(worker):
                         flag.set()
                 await asyncio.gather(*jobs.get(game, {}), return_exceptions=True)
                 return web.json_response(dict(ok=True))
-            if game in cancelled:
+            # 直播取消只封存原局的直接写入。补配必须由裁判另建随机暂存目录。
+            if game in cancelled and data.get("staging") is None:
                 raise Cancelled()
             if not status["ready"]:
                 raise web.HTTPServiceUnavailable()

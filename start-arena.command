@@ -71,7 +71,7 @@ trap 'exit 143' TERM HUP
 # 关闭终端时由本脚本统一通知裁判，留出归档与回收子进程的时间。
 (trap '' HUP; export ADMIN_TOKEN ADMIN_BOOTSTRAP_TOKEN ARENA_NOTIFY_FD=3; exec "$NODE" server/index.js 3>"$ready_file") &
 server_pid=$!
-echo '等待本机裁判与 Ming-3.0 预热，首次加载可能稍久…'
+echo '等待本机裁判就绪，语音模型按需加载…'
 ADMIN_TOKEN="$ADMIN_TOKEN" "$NODE" --input-type=module - "$server_pid" "$ready_file" <<'JS' &
 import { statSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -105,8 +105,8 @@ for (const [key, name] of Object.entries(names)) {
     (pool.busy ? ' · 锁占用' : ' · 锁空闲') : ''
   console.log(name + '　' + (!executable ? '未安装' : ready ? '本机检查就绪' : '请检查登录或配置') + detail)
 }
-const { ok, ready, device, queueLength } = result.tts
-console.log('Ming-3.0　' + (ok && ready ? '预热完成 · ' + device + ' · 队列 ' + queueLength : '已降级为字幕'))
+const { ok, ready, device, queueLength, model, standby } = result.tts
+console.log(model + '　' + (standby ? '按需加载' : ok && ready ? '预热完成 · ' + device + ' · 队列 ' + queueLength : '已降级为字幕'))
 for (const url of result.lanOrigins) console.log('局域网候选地址　' + url + '　请在联机演播台复制授权链接')
 JS
 probe_pid=$!

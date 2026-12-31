@@ -1,4 +1,4 @@
-import { EFFORTS, normalizeConfig, project, JUDGE_VOICE, VOICES_BY_GENDER } from '../../web/js/protocol.js'
+import { EFFORTS, normalizeConfig, resolveVoiceMode, project, JUDGE_VOICE, VOICES_BY_GENDER } from '../../web/js/protocol.js'
 
 export const validId = id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id)
 export const origins = extra => ['http://127.0.0.1:*', 'http://localhost:*', ...extra]
@@ -80,7 +80,8 @@ export function commandData(data) {
   if (speed !== undefined && ![0.5, 1, 2].includes(speed)) throw RangeError('倍速无效')
   if (type === 'start') {
     const flags = ['voice','memory','blindStart','postgame','persistentSession','strictModelOnly','strictFog']
-    requireFields(data, [...common,'config','human','pace','speed','effort', ...flags])
+    requireFields(data, [...common,'config','human','pace','speed','effort','voiceMode', ...flags])
+    resolveVoiceMode(data)
     if (data.effort !== undefined && !EFFORTS.includes(data.effort)) throw RangeError('思考档位无效')
     if (flags.some(key => data[key] !== undefined && typeof data[key] !== 'boolean') ||
         data.pace !== undefined && !['auto','manual'].includes(data.pace)) throw RangeError('开局选项无效')

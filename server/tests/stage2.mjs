@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { once, EventEmitter } from 'node:events'
 import { Readable, duplexPair } from 'node:stream'
 import { request as httpRequest } from 'node:http'
-import { access, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -16,6 +17,7 @@ import { GameEngine, dealCards, normalizeConfig } from '../game-engine.js'
 import { DirectorPace, displayMs } from '../director-pace.js'
 import { createApp, createServer } from '../index.js'
 import { createReplayStore } from '../recorder.js'
+import { runVoiceBackfill } from '../voice-backfill.js'
 import { createSeriesStore } from '../series-store.js'
 import { createModelMemory } from '../model-memory.js'
 import { collectPostgame, rememberPostgame, runPostgameForReplay } from '../postgame-backfill.js'
@@ -704,20 +706,21 @@ async function temp(t, close) {
   })
   return path
 }
-function wav() {
-  const buffer = Buffer.alloc(44 + 882)
+function wav(rate = 44100) {
+  const bytes = rate * 2 / 100
+  const buffer = Buffer.alloc(44 + bytes)
   buffer.write('RIFF')
   buffer.writeUInt32LE(buffer.length - 8, 4)
   buffer.write('WAVEfmt ', 8)
   buffer.writeUInt32LE(16, 16)
   buffer.writeUInt16LE(1, 20)
   buffer.writeUInt16LE(1, 22)
-  buffer.writeUInt32LE(44100, 24)
-  buffer.writeUInt32LE(88200, 28)
+  buffer.writeUInt32LE(rate, 24)
+  buffer.writeUInt32LE(rate * 2, 28)
   buffer.writeUInt16LE(2, 32)
   buffer.writeUInt16LE(16, 34)
   buffer.write('data', 36)
-  buffer.writeUInt32LE(882, 40)
+  buffer.writeUInt32LE(bytes, 40)
   return buffer
 }
 const ttsClient = {
@@ -1054,7 +1057,7 @@ test('发言推送前录音可读，光弦、分句、心声归档和分段读�
       return ttsClient.synthesize(data, options)
     } }
   })
-  const { links, game } = (await api('games', { config: { n: 5 }, voice: true })).json
+  const { links, game } = (await api('games', { config: { n: 5 }, voiceMode: 'realtime' })).json
   const pub = await request(app, links.public)
   const director = await request(app, links.director)
   const atDelivery = []
@@ -1133,7 +1136,7 @@ test('语音关闭、合成异常和录音缺失均仅送完整字幕，服务�
   } } })
   for (const voice of [true, true, false]) {
     const previous = count
-    const init = (await api('games', { blindStart:true, voice, config: { n: 5, sheriff: true }, pace: 'auto' })).json
+    const init = (await api('games', { blindStart:true, voiceMode:voice?'realtime':'off', config: { n: 5, sheriff: true }, pace: 'auto' })).json
     if (!previous) {
       await until(() => app.state().fault)
       assert.equal((await api('state')).json.fault.retryable, true)
@@ -1186,7 +1189,7 @@ test('HTTP 服务经 TCP 或沙盒双工流验证 SSE 全局、真人定案和 W
   await html.text()
   const post = (path, data) => fetch(base + path, { method: 'POST',
     headers: { cookie, 'x-admin-session':csrfToken, origin: base, 'content-type': 'application/json' }, body: JSON.stringify(data) })
-  const launch = await post('/api/games', { human: 2, config: { n: 5 } })
+  const launch = await post('/api/games', { human: 2, voiceMode: 'realtime', config: { n: 5 } })
   assert.equal(launch.status, 201)
   const { links } = await launch.json()
   const sse = await fetch(base + links.seat)
@@ -1264,7 +1267,7 @@ test('暂停中未发布的录音不能猜取，停局换场和重新打开归�
       return ttsClient.synthesize(payload, options)
     }
   } })
-  const init = (await api('games', { config: { n: 5 }, blindStart:true, pace: 'auto' })).json
+  const init = (await api('games', { config: { n: 5 }, voiceMode: 'realtime', blindStart:true, pace: 'auto' })).json
   await until(() => output)
   await control('pause')
   gate.resolve()
@@ -1332,7 +1335,8 @@ test('五至十二席混合行动与协议纯核逐批对照，含轮序反转�
     reference.at(-1).finale.ratings = rateMatch(reference.at(-1))
     const { director } = await play(config, c => script(c.kind, c.id, c.day, c.choices, c.round))
     const comparable = f => {
-      const { game, seq, observer, ...fields } = f
+      const { game, seq, observer, voiceMode, ...fields } = f
+      if (game !== '离线') assert.equal(voiceMode, 'off')
       if (fields.recap) fields.recap = fields.recap.map(line=>line.replace(/　[^　]*裁决顺序[^　]*/g,''))
       if (fields.phase==='exile' && fields.gone.length) {
         if (f.game!=='离线') assert.equal(f.quiet,0)
@@ -1397,7 +1401,7 @@ for (const config of boards) {
 
 test('纯模型局首夜等到导演订阅，预演密谋不提前放音，直播和回放授权互不通用', async t => {
   const { app, api, control } = await harness(t)
-  const { game, links } = (await api('games',{config:{n:7},voice:true})).json
+  const { game, links } = (await api('games',{config:{n:7},voiceMode:'realtime'})).json
   const screen = await request(app,links.public)
   await until(()=>screen.latest)
   await control('step')
@@ -1457,7 +1461,7 @@ test('未到场导演可停局，已开口才启动后一席，单幕缓冲不�
   await api('games',{voice:false,pace:'auto'})
   await until(()=>app.getActive().engine.s.nights[0]?.plots.length)
   assert.equal((await control('stop')).json.status,'stopped')
-  const {links} = (await api('games',{config:{n:5,sheriff:false},voice:true})).json
+  const {links} = (await api('games',{config:{n:5,sheriff:false},voiceMode:'realtime'})).json
   const director = await request(app,links.director)
   await until(()=>director.latest)
   for (const fx of ['plot','knife','pass','dawn','speech']) {
@@ -1506,7 +1510,7 @@ test('全幕语音按实况配音，法官读票型、交撕徽与枪决，密�
       if (c.kind==='transfer' && c.id===chief) return choose(c,next)
     })
   })
-  const {links,game} = (await api('games',{voice:true,config})).json
+  const {links,game} = (await api('games',{voiceMode:'realtime',config})).json
   const director = await request(app,links.director)
   const screen = await request(app,links.public)
   await control('auto')
@@ -1670,7 +1674,7 @@ test('停局等待语音任务和在途写入退出，删除后不会复建旧�
       actions.push('回收')
     }
   }})
-  const {game} = (await api('games',{voice:true})).json
+  const {game} = (await api('games',{voiceMode:'realtime'})).json
   await started.promise
   assert.equal((await control('stop')).json.status,'stopped')
   assert.deepEqual(actions.slice(0,2),['中止',game])
@@ -1841,7 +1845,7 @@ test('十席终局先发布再四路并发复盘，双轨原声与下一局随�
       return ttsClient.synthesize(data,options)
     }}
   })
-  const { game,links }=(await api('games',{config:{n:10}})).json
+  const { game,links }=(await api('games',{config:{n:10},voiceMode:'realtime'})).json
   const pub=await request(app,links.public), director=await request(app,links.director)
   await control('auto')
   await until(()=>reviews.length===4)
@@ -1935,7 +1939,7 @@ test('赛后真人跳过，单席失败、非法经验和语音降级不影响�
   const seen=[]
   const memoryRoot=await temp(t,async()=>{})
   const normal=fake()
-  const engine=new GameEngine({config:{n:5},human:5,seed,pace:quick(),memoryRoot,memory:false,
+  const engine=new GameEngine({config:{n:5},human:5,seed,pace:quick(),memoryRoot,memory:false,voiceMode:'realtime',
     ttsClient:{async synthesize(){throw Error('语音不可用')}},
     invoke:async(id,prompt)=>{
       if (!prompt.jsonSchema.properties.lessons) return normal(id,prompt)
@@ -2107,7 +2111,7 @@ test('缺席复盘仅补录遗漏席位，双轨按号合并，旧原声、经�
       return ttsClient.synthesize(data,options)
     }}
   })
-  const {game}=(await api('games',{config:{n:5},blindStart:true,pace:'auto'})).json
+  const {game}=(await api('games',{config:{n:5},blindStart:true,pace:'auto',voiceMode:'realtime'})).json
   await app.getActive().done
   // 临时库中的一席来自旧格式，补跑不得替它编写反思或重录原声。
   for (const view of ['public','director']) {
@@ -2169,6 +2173,11 @@ test('无决定文件的旧录像补跑原声、更新两轨和经验一次，�
   assert.equal(prompts.length,0)
   const before=(await app.store.loadReplay(game)).frames
   await rm(join(replayRoot,game,'decisions.json'))
+  // 旧录像没有语音模式字段，补跑沿用当时的实时录音约定。
+  const metadata=join(replayRoot,game,'meta.json')
+  const legacy=JSON.parse(await readFile(metadata))
+  delete legacy.voiceMode
+  await writeFile(metadata,JSON.stringify(legacy))
   const result=await api(path,{})
   assert.equal(result.status,200)
   assert.equal(result.json.postgameCount,5)
@@ -2257,7 +2266,7 @@ test('后端送语音引擎保留英文语气标签，公开帧、历史、密�
   })
   const directorFrames = []
   const engine = new GameEngine({
-    config: { n: 5 }, seed, pace: quick(), voice: true, postgame: false, useMemory: false, ttsClient,
+    config: { n: 5 }, seed, pace: quick(), voiceMode: 'realtime', postgame: false, useMemory: false, ttsClient,
     audioPath: (game, file) => join(dir, game + '-' + file),
     onFrame(view, frame) { if (view === 'director') directorFrames.push(frame) },
     invoke: async (id, req) => {
@@ -2413,4 +2422,258 @@ test('整局持久会话：全员默认 high、每席独立目录与恒定前缀
   assert.ok(postgameSessions.every(p => p.sid === 'sess-' + p.id && p.hasResume))
   for (const dir of cwds) await assert.rejects(access(dir))
   await assert.rejects(access(root), { code: 'ENOENT' })
+})
+
+const idleVoice = app => until(() => {
+  const { current, pending } = app.state().voiceQueue
+  return !current && !pending.length
+})
+
+test('默认文字完赛后排队精配音，下一局不等语音，双轨、复盘、日志和回放授权一致', async t => {
+  const calls = [], gate = Promise.withResolvers(), normal = fake(c => {
+    if (c.kind === 'plot') return text(c.id + '号想听听狼队的意见。')
+    return talk(c)
+  })
+  let busy = 0, peak = 0
+  const { app, api, replayRoot } = await harness(t, {
+    invoke: (id, req) => req.jsonSchema.properties.lessons ? reviewAnswer(id) : normal(id, req),
+    ttsClient: { async synthesize(payload, { outputPath }) {
+      peak = Math.max(peak, ++busy)
+      calls.push(payload)
+      if (calls.length === 1) await gate.promise
+      const cues = (payload.segments || [payload]).map(({text}, i) => [i * .002, text])
+      await writeFile(outputPath, wav(24000))
+      busy--
+      return { ok:true, sampleRate:24000, duration:.01, cues, model:'本机语音模型' }
+    } }
+  })
+  const data = { config:{n:7}, pace:'auto', blindStart:true, memory:false }
+  for (const voiceMode of ['fast',null,1,false,'']) {
+    assert.equal((await api('game',{...data,voiceMode})).status,400)
+    assert.equal((await api('games',{...data,voiceMode})).status,400)
+  }
+  const live = []
+  app.observe({started(){}, ended(){}, frame(view,f){ live.push(f) }})
+  const { game, voiceMode } = (await api('game',data)).json
+  assert.equal(voiceMode,'deferred')
+  const path = 'replays/'+game
+  const endpoint = path+'/voice-backfill'
+  assert.equal((await api(endpoint,{})).status,409)
+  await app.getActive().done
+  assert.equal(app.state().status,'ended')
+  await until(()=>calls.length)
+  const draft = await app.store.loadReplay(game)
+  assert.equal(draft.meta.status,'ended')
+  assert.equal(draft.meta.voiceStatus,'running')
+  assert.equal(draft.meta.postgameCount,7)
+  assert.equal(draft.meta.audioCount,0)
+  assert.doesNotMatch(JSON.stringify(live),/"(?:audio|cues)":/)
+  assert.ok(live.every(f => f.voiceMode==='deferred'))
+  assert.doesNotMatch(JSON.stringify(draft.frames),/"(?:audio|cues)":/)
+  assert.equal((await api(path,undefined,'DELETE')).status,409)
+  assert.equal((await api(endpoint,{force:true})).status,409)
+  assert.equal((await api(path+'/postgame',{})).status,409)
+  assert.equal((await request(app,'/api/'+endpoint,{data:{}})).status,403)
+  await assert.rejects(runVoiceBackfill(game,{store:app.store,ttsClient}), {status:409})
+  const next = (await api('games',{...data,voice:true,postgame:false})).json
+  assert.equal(next.voiceMode,'deferred')
+  await app.getActive().done
+  assert.equal(calls.length,1)
+  const queue = (await api('state')).json.voiceQueue
+  assert.deepEqual(queue.pending,[next.game])
+  assert.equal(queue.current.game,game)
+  assert.ok(queue.current.total > 7)
+  assert.equal((await api('replays')).json.find(r=>r.game===next.game).voiceStatus,'pending')
+  assert.equal((await api('replays/'+next.game,undefined,'DELETE')).status,409)
+  gate.resolve()
+  await idleVoice(app)
+  assert.equal(peak,1)
+  const {meta,frames} = (await api(path)).json
+  assert.equal(meta.voiceStatus,'ready')
+  assert.equal(meta.voiceModel,'本机语音模型')
+  assert.equal(meta.voiceProgress.completed,queue.current.total)
+  assert.equal(meta.voiceProgress.completed,meta.audioCount+meta.directorAudioCount)
+  assert.equal(meta.audioFiles.length,meta.audioCount)
+  assert.doesNotMatch(JSON.stringify({frames,meta}),/d-\d+-0\.wav|"observer":/)
+  const full = await api(path+'?view=director')
+  const director = full.json.frames
+  const first = calls.filter(p=>p.gameId===game)
+  assert.equal(first.length,meta.voiceProgress.total)
+  assert.ok(calls.slice(first.length).every(p=>p.gameId===next.game))
+  assert.equal(new Set(first.map(p=>p.file)).size,first.length)
+  assert.ok(frames.some(f=>f.phase==='ready'))
+  assert.equal(frames.at(-1).audio,frames.at(-2).audio)
+  const payload = f => first.find(p=>f.audio==='/voice/'+game+'/'+p.file)
+  let shown = 0, plot = 0
+  for (const f of director) {
+    const o = f.observer
+    if (f.phase==='night' && o.fx) {
+      assert.equal(f.audio,undefined)
+      assert.equal(o.audio,'/voice/'+game+'/d-'+f.seq+'-0.wav')
+      const request = payload(o)
+      if (o.fx==='plot') {
+        plot++
+        assert.deepEqual(request.segments.map(part=>[part.text,part.voice]),
+          o.dialogue.map(d=>[d.text,f.config.seats[d.id-1].voice]))
+        assert.deepEqual(o.cues,o.dialogue.map((d,i)=>[i*.002,d.text]))
+      } else assert.equal(request.voice,f.config.judgeVoice)
+      continue
+    }
+    const pub = frames[shown++]
+    assert.deepEqual(f.cues,pub.cues)
+    assert.equal(f.audio,pub.audio)
+    if (!f.fx) { assert.ok(!pub.audio); continue }
+    const req = payload(pub)
+    assert.ok(meta.audioFiles.includes(req.file))
+    assert.deepEqual(pub.cues,[[0,req.text]])
+    assert.equal(req.voice,pub.speaker?pub.config.seats[pub.speaker-1].voice:pub.config.judgeVoice)
+    if (pub.phase==='dawn') assert.equal(req.text,'第'+pub.day+'天黎明，'+pub.line)
+    if (pub.speaker) assert.equal(req.text,pub.line==='过'?'过。':pub.line)
+  }
+  assert.ok(plot>0)
+  assert.equal(shown,frames.length)
+  assert.deepEqual(frames.at(-1).postgame,director.at(-1).postgame)
+  for (const item of frames.at(-1).postgame) {
+    assert.equal(payload(item).file,'p-'+item.id+'.wav')
+    assert.equal(payload(item).voice,meta.config.seats[item.id-1].voice)
+    assert.deepEqual(item.cues,[[0,item.speech]])
+    assert.equal((await request(app,item.audio)).status,200)
+  }
+  const hidden = director.find(f=>f.observer.audio).observer.audio
+  assert.equal((await request(app,hidden)).status,403)
+  assert.equal((await request(app,hidden,{headers:{'x-replay-session':full.headers['x-replay-session']}})).status,200)
+  const latest = await app.store.loadReplay(next.game)
+  assert.equal((await request(app,latest.frames[0].audio)).status,200)
+  for (const [name,list] of [['director',director],['public',frames]]) {
+    await rm(join(replayRoot,game,name+'-frames.json'))
+    assert.deepEqual((await app.store.loadReplay(game,name)).frames,list)
+  }
+  assert.equal((await api(endpoint,{force:'yes'})).status,400)
+  assert.equal((await api(endpoint,{})).status,202)
+  await idleVoice(app)
+  assert.equal(calls.length,meta.voiceProgress.total+latest.meta.voiceProgress.total)
+  assert.equal((await app.store.loadReplay(game)).meta.voiceProgress.skipped,first.length)
+  const env = { ...process.env, WEREWOLF_REPLAY_ROOT:replayRoot, WEREWOLF_TTS_DISABLED:'1' }
+  const out = execFileSync(process.execPath,['server/voice-backfill.js',game],{env,encoding:'utf8'})
+  assert.match(out,/沿用.*\.wav[\s\S]*配音完成.*RTF/)
+  const before = calls.length
+  assert.equal((await api(endpoint,{force:true})).status,202)
+  await idleVoice(app)
+  assert.equal(calls.length-before,first.length)
+  assert.equal((await api(path,undefined,'DELETE')).status,204)
+})
+
+test('补配失效时保留检查点，续跑跳过有效录音，截断、非法时钟和强制重配中断均可修复', async t => {
+  const { app, api, replayRoot } = await harness(t)
+  const gameOptions = {config:{n:5},blindStart:true,pace:'auto',memory:false,postgame:false}
+  const {game,voiceMode} = (await api('games',{...gameOptions,voice:false})).json
+  await app.getActive().done
+  assert.equal(voiceMode,'off')
+  assert.equal((await app.store.loadReplay(game)).meta.voiceStatus,undefined)
+  assert.equal(app.state().voiceQueue.current,null)
+  const synthesized = []
+  let fail = 3
+  const settings = {store:app.store,ttsClient:{async synthesize(payload,options) {
+    synthesized.push(payload.file)
+    if (synthesized.length===fail) return {ok:false}
+    return ttsClient.synthesize(payload,options)
+  }}}
+  await assert.rejects(runVoiceBackfill(game,settings),/时钟无效/)
+  const partial = await app.store.loadReplay(game)
+  assert.equal(partial.meta.voiceStatus,'partial')
+  assert.equal(partial.meta.voiceProgress.completed,2)
+  assert.ok(partial.frames[0].audio)
+  const {meta} = await runVoiceBackfill(game,settings)
+  assert.equal(meta.voiceStatus,'ready')
+  assert.equal(meta.voiceProgress.skipped,2)
+  assert.equal(synthesized.length,meta.voiceProgress.total+1)
+  const invalid = meta.audioFiles.slice(0,2)
+  await writeFile(app.store.resolveAudioPath(game,invalid[0]),wav().subarray(0,46))
+  const file = join(replayRoot,game,'public-frames.json')
+  const frames = JSON.parse(await readFile(file))
+  frames.find(f=>f.audio?.endsWith('/'+invalid[1])).cues = [[0,'断句'],[0,'重复']]
+  await writeFile(file,JSON.stringify(frames))
+  const before = synthesized.length
+  await runVoiceBackfill(game,settings)
+  assert.deepEqual(synthesized.slice(before),invalid)
+  fail = synthesized.length+4
+  await assert.rejects(runVoiceBackfill(game,{...settings,force:true}))
+  const old = await app.store.loadReplay(game)
+  assert.equal(old.meta.voiceStatus,'partial')
+  assert.equal(old.meta.audioCount,meta.audioCount)
+  assert.equal(old.meta.voiceProgress.completed,3)
+  const resumed = await runVoiceBackfill(game,settings)
+  assert.equal(resumed.meta.voiceProgress.skipped,3)
+  assert.equal(resumed.meta.voiceProgress.force,undefined)
+  assert.equal((await api('games',{...gameOptions,voice:false,voiceMode:'realtime'})).json.voiceMode,'realtime')
+  await app.getActive().done
+  assert.ok(app.getActive().recorder.meta.audioCount)
+  const stopped = (await api('games',{...gameOptions,pace:'manual',voice:true,voiceMode:'off'})).json
+  assert.equal(stopped.voiceMode,'off')
+  await app.control({action:'stop'})
+  await assert.rejects(runVoiceBackfill(stopped.game,settings),{status:409})
+  assert.equal((await api('replays/'+stopped.game+'/voice-backfill',{})).status,409)
+})
+
+test('补配提交遇到日志链接时整批回滚，重启恢复意外退出留下的旧文件和待配状态', async t => {
+  const { app, api, replayRoot } = await harness(t)
+  const { game } = (await api('games',{config:{n:5},voice:false,blindStart:true,pace:'auto',memory:false})).json
+  await app.getActive().done
+  const folder = join(replayRoot,game)
+  const meta = join(folder,'meta.json')
+  const audio = join(folder,'audio')
+  const path = join(folder,'public-frames.ndjson')
+  const director = join(folder,'director-frames.json')
+  const old = await readFile(director)
+  const archive = await readFile(path)
+  await rm(path)
+  await symlink(director,path)
+  await assert.rejects(runVoiceBackfill(game,{store:app.store,ttsClient}),/录像路径无效/)
+  assert.deepEqual(await readFile(director),old)
+  assert.deepEqual(await readdir(audio),[])
+  const failed = JSON.parse(await readFile(meta))
+  assert.equal(failed.voiceStatus,'failed')
+  assert.equal(failed.audioCount,0)
+  await rm(path)
+  await writeFile(path,archive)
+  const work = join(audio,'.voice-'+'a'.repeat(32))
+  await mkdir(work)
+  await rename(director,join(work,'old-director-frames.json'))
+  await writeFile(director,'[]')
+  await writeFile(join(work,'new-1-0.wav'),'')
+  await writeFile(join(audio,'1-0.wav'),wav())
+  await writeFile(join(work,'meta.json'),'{}')
+  await writeFile(meta,JSON.stringify({...failed,voiceStatus:'running'}))
+  const store = createReplayStore(replayRoot)
+  await store.recover()
+  assert.deepEqual(await readFile(director),old)
+  assert.deepEqual(await readdir(audio),[])
+  assert.equal((await store.voiceMetadata(game)).voiceStatus,'failed')
+  const result = await runVoiceBackfill(game,{store,ttsClient})
+  assert.equal(result.meta.voiceStatus,'ready')
+  assert.equal(result.meta.voiceProgress.skipped,0)
+})
+
+test('手动补跑复盘尊重静音，赛后配音只增补新席位的发言', async t => {
+  const normal=fake(), files=[]
+  const {app,api}=await harness(t,{
+    invoke:(id,prompt)=>prompt.jsonSchema.properties.lessons?reviewAnswer(id):normal(id,prompt),
+    ttsClient:{async synthesize(data,options) {
+      files.push(data.file)
+      return ttsClient.synthesize(data,options)
+    }}
+  })
+  for (const voiceMode of ['off','deferred']) {
+    const {game}=(await api('games',{config:{n:5},voiceMode,blindStart:true,pace:'auto',postgame:false,memory:false})).json
+    await app.getActive().done
+    await idleVoice(app)
+    files.length=0
+    const postgame=await api('replays/'+game+'/postgame',{})
+    assert.equal(postgame.status,200)
+    assert.ok(postgame.json.postgame.every(item=>!item.audio))
+    await idleVoice(app)
+    assert.deepEqual(files,voiceMode==='off'?[]:ids(5).map(id=>'p-'+id+'.wav'))
+    const {frames}=await app.store.loadReplay(game)
+    assert.ok(frames.at(-1).postgame.every(item=>!!item.audio===(voiceMode==='deferred')))
+  }
 })

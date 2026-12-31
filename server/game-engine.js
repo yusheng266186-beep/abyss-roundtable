@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ACTIONS, EFFORTS, COATS_BY_GENDER, GODS, JUDGE_VOICE, normalizeConfig, VOICES_BY_GENDER, around, dawn,
   describeBallot, describeKnives, hasLastWords, ids, knifeResult, knifeVotes, label, mutual, numbers, plotRounds, project,
-  stripVoiceTags, tally, totals, validate, verdict } from '../web/js/protocol.js'
+  resolveVoiceMode, stripVoiceTags, tally, totals, validate, verdict } from '../web/js/protocol.js'
 import { rateMatch } from '../web/js/scoring.js'
 import { auditExecution, executionOf, invoke, runBatch, seatRoutes } from './cli/router.js'
 import { buildSeatContext, buildSeatTurn } from './memory-barrier.js'
@@ -127,7 +127,7 @@ function lightLinks(line, from, alive) {
 
 function narration(frame) {
   const { phase, day, line, result, observer: o } = frame
-  if (phase === 'night' && o.fx) {
+  if (phase === 'night' && o?.fx) {
     if (o.fx === 'knife') return o.target ? '狼队落刀' + o.target + '号。' : '狼队空刀。'
     if (o.fx === 'guard') return '守卫守护' + o.target + '号。'
     if (o.fx === 'inspect') return '预言家查验' + o.target + '号，' + o.inspectResult + '。'
@@ -140,6 +140,23 @@ function narration(frame) {
   if (phase === 'reveal') return describeBallot(frame.ballots.at(-1)) + '。' + line
   if (phase === 'end') return result === '和局' ? '本局和局。' : result.slice(0, -1) + '阵营获得胜利。'
   return line
+}
+
+// 两轨独立编号。公开录音总用公开序号，夜行只写入导演的 observer。
+export const privateNight = frame => frame.phase === 'night' && !!frame.observer?.fx
+export function frameVoice(frame, seq, options = {}) {
+  const hidden = privateNight(frame)
+  if (!hidden && !frame.fx) return
+  const { config } = frame
+  const speaker = !hidden && frame.speaker || 0
+  const file = (hidden ? 'd-' : '') + seq + '-' + speaker + '.wav'
+  const seat = (id, text, emotion = '中性') => ({
+    text: text === '过' ? '过。' : text, voice: config.seats[id - 1].voice, emotion })
+  const dialogue = hidden && (options.rawDialogue || frame.observer.dialogue)
+  const content = dialogue ? { segments: dialogue.map(({ id, text }) => seat(id, text, options.emotions?.[id])) }
+    : speaker ? seat(speaker, options.rawText || frame.line, options.emotion)
+      : { text: narration(frame), voice: config.judgeVoice || JUDGE_VOICE, emotion: '中性' }
+  return { file, content }
 }
 
 const stopped = Symbol('已停局')
@@ -156,7 +173,7 @@ function actionSummary(kind, { action, target }, roles) {
 
 export class GameEngine {
   constructor(options = {}) {
-    const { human: requested = 0, seed, preview = false, voice = true, game = randomUUID() } = options
+    const { human: requested = 0, seed, preview = false, game = randomUUID() } = options
     const config = normalizeConfig(options.config)
     this.deal = dealCards(config, seed)
     const human = requested === 'random' ? this.deal.humanSeat : requested
@@ -167,7 +184,8 @@ export class GameEngine {
     this.goal = validate(config).goal
     this.game = game
     this.preview = preview
-    this.voice = voice
+    this.voiceMode = resolveVoiceMode(options)
+    this.voice = this.voiceMode === 'realtime'
     this.postgame = options.postgame ?? options.config?.postgame ?? true
     this.useMemory = options.useMemory ?? options.memory ?? options.config?.memory ?? true
     this.persistentSession = options.persistentSession ?? options.config?.persistentSession ?? true
@@ -433,7 +451,7 @@ export class GameEngine {
 
   frame(phase, title, line, extra = {}, details = {}) {
     const { config, day, alive, badge, order, direction, quiet, ballots, history, roles } = this.s
-    const frame = { v: 2, version: 2, game: this.game, config, day, phase, alive, badge, order, direction,
+    const frame = { v: 2, version: 2, game: this.game, config, voiceMode: this.voiceMode, day, phase, alive, badge, order, direction,
       title, line, quiet, human: this.hub.human, ballots: [...ballots], history: [...history], ...extra }
     const observer = { identities: roles, thoughts: [...this.thoughts], potions: this.potions, ...details }
     const view = project({ ...frame, human: 0, observer }, true)
@@ -452,22 +470,16 @@ export class GameEngine {
   async voiceFrame(frame, hidden, options) {
     const target = hidden ? frame.observer : frame
     const channel = hidden ? this.hub.channels.director : this.hub.channels.public
-    const speaker = !hidden && frame.speaker || 0
-    const file = (hidden ? 'd-' : '') + (channel.seq + 1) + '-' + speaker + '.wav'
-    const pass = line => line === '过' ? '过。' : line
-    const seat = (id, text, emotion = '中性') => ({ text: pass(text), voice: this.config.seats[id - 1].voice, emotion })
-    const dialogue = options.rawDialogue || target.dialogue
-    const content = dialogue ? { segments: dialogue.map(({ id, text }) => seat(id, text, options.emotions[id])) }
-      : speaker ? seat(speaker, options.rawText || frame.line, options.emotion) : { text: narration(frame), voice: JUDGE_VOICE, emotion: '中性' }
-    return recordAudio(target, content, this.game, file, this)
+    const cue = frameVoice(frame, channel.seq + 1, options)
+    if (cue) return recordAudio(target, cue.content, this.game, cue.file, this)
   }
 
   async show(frame, options = {}) {
     this.checkActive()
-    const hidden = frame.phase === 'night' && !!frame.observer.fx
+    const hidden = privateNight(frame)
     if (hidden) await this.hub.waitForDirector()
     this.checkActive()
-    const duration = this.voice && frame.fx ? await this.voiceFrame(frame, hidden, options) : undefined
+    const duration = this.voice ? await this.voiceFrame(frame, hidden, options) : undefined
     this.checkActive()
     const silent = hidden && !this.hub.directorPeeked
     // 仅预演已确定的下一幕。盲猜可接管的边界和真人回合都必须等待。

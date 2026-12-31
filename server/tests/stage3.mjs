@@ -88,7 +88,7 @@ test('引导码仅兑换一次，仅当前标签刷新恢复导演授权，干�
   assert.doesNotMatch(hall() + setupPanel(config, 0), /模拟剧场|高光与审计|离线演示|开启真实 AI 对局/)
   assert.match(hall(), /真实对局与录像/)
   assert.match(setupPanel(config,'random'),/data-value="random" aria-pressed="true"[^>]*>随机入席/)
-  assert.match(setupPanel(config, 2, 'blind', { pace: 'manual', voice: true }), /手动步进.*自动演播[\s\S]*Ming-3.0 语音[\s\S]*开启真实 AI 对局/s)
+  assert.match(setupPanel(config, 2, 'blind', { pace: 'manual', voice: true }), /手动步进.*自动演播[\s\S]*赛后配音.*实时配音.*纯字幕[\s\S]*开启真实 AI 对局/s)
 })
 
 test('同源连接继续返回本席提交函数，断流后排队的旧消息也不消费', async t => {
@@ -330,7 +330,7 @@ test('开局接口拒绝声影冲突，旧配置入局后真人共屏、私屏�
 
 test('真实裁判双轨落盘后装入录像，断网逐幕定位、读取 WAV、查卷与终局复盘', async t => {
   const { app, api, request, replayRoot, control } = await theatre(t)
-  const launch = (await api('games', { config, voice: true })).json
+  const launch = (await api('games', { config, voiceMode: 'realtime' })).json
   const stream = await request(liveAddress(launch))
   for (let i=0;i<100 && !stream.latest;i++) await wait(2)
   assert.ok(stream.latest.observer)
@@ -524,7 +524,7 @@ test('复盘专区仅终局可见，双轨按座号展示，赛后原声无导�
     if (!prompt.jsonSchema.properties.lessons) return invoke(id,prompt)
     return {data:{speech:'下次投票前我会听完解释。<原声>',reflection:'这局我急着表态漏听了关键辩解，下局先观察全场反应再动手。',lessons:['先听解释','对照发言'],voice_emotion:'中性'}}
   }})
-  const {game,links}=(await api('games',{config,blindStart:true,pace:'auto'})).json
+  const {game,links}=(await api('games',{config,blindStart:true,pace:'auto',voiceMode:'realtime'})).json
   const screen=await request(links.public)
   await app.getActive().done
   const end=screen.latest
@@ -575,7 +575,7 @@ test('导演经验库与一次性补跑受本机授权、同源和受限链接�
   assert.match(livePanel(),/模型跨局经验库/)
   assert.equal((await api('games',{memory:1})).status,400)
   assert.equal((await api('games',{postgame:'关'})).status,400)
-  const {game}=(await api('games',{config,blindStart:true,pace:'auto',postgame:false})).json
+  const {game}=(await api('games',{config,blindStart:true,pace:'auto',postgame:false,voiceMode:'realtime'})).json
   await app.getActive().done
   const row=(await api('replays')).json[0]
   assert.match(replayCards([row]),/补跑赛后复盘/)
@@ -1178,4 +1178,55 @@ test('系列赛实录清单锁定九席十局顺序，加载本机真档核对�
   assert.match(seriesPanel(detail),/--score:85\.4%.*85\.4<b>A\+<\/b>\s*<small>原始 85\.3/)
   assert.match(seriesPanel(detail),/毒狼 40%[\s\S]*毒狼 80%/)
   t.diagnostic('已读取十局真实导演轨，核对九席 90 次评分与 564 段原声计数')
+})
+
+test('后台补配关闭时中止在途请求，只提交已完成的录音，清空等待队列且两局均可续配', async t => {
+  const calls=[], events=[]
+  const entered = Promise.withResolvers()
+  const { app, api, replayRoot } = await theatre(t, {
+    ttsClient: {
+      async synthesize({gameId,file,text},{signal,outputPath}) {
+        calls.push({gameId,file})
+        if (calls.length===1) {
+          await writeFile(outputPath,voice)
+          const sampleRate=voice.readUInt32LE(24)
+          return {ok:true,sampleRate,duration:(voice.length-44)/(sampleRate*2),cues:[[0,text]]}
+        }
+        entered.resolve()
+        await new Promise(resolve=>signal.addEventListener('abort',()=>{
+          events.push('中止')
+          resolve()
+        },{once:true}))
+        return {ok:false}
+      },
+      async cancel(game) { events.push(game) },
+      async stop() { events.push('关闭') }
+    }
+  })
+  const start = {config,pace:'auto',blindStart:true,postgame:false,memory:false}
+  const first = (await api('games',{...start,voice:false,voiceMode:'deferred'})).json
+  await app.getActive().done
+  await entered.promise
+  const next = (await api('games',start)).json
+  await app.getActive().done
+  const rows = (await api('replays')).json
+  assert.equal(rows.find(r=>r.game===first.game).voiceProgress.completed,1)
+  assert.match(replayCards(rows),/配音中 1\//)
+  assert.match(replayCards(rows),/等待配音/)
+  assert.deepEqual((await api('state')).json.voiceQueue.pending,[next.game])
+  await app.close()
+  assert.deepEqual(events,['中止',first.game,'关闭'])
+  assert.deepEqual(calls.map(c=>c.gameId),[first.game,first.game])
+  assert.deepEqual(app.state().voiceQueue,{current:null,pending:[]})
+  const store = createReplayStore(replayRoot)
+  const after = await store.loadReplay(first.game)
+  assert.equal(after.meta.voiceStatus,'partial')
+  assert.equal(after.meta.voiceProgress.completed,1)
+  assert.deepEqual(after.meta.audioFiles,[calls[0].file])
+  assert.equal(after.frames[0].audio,'/voice/'+first.game+'/'+calls[0].file)
+  assert.equal((await store.loadReplay(next.game)).meta.voiceStatus,'failed')
+  for (const {game} of [first,next]) {
+    const release = await store.reserve(game)
+    await release()
+  }
 })

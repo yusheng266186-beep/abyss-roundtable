@@ -271,10 +271,12 @@ test('十二席正式落盘自动复读双轨、音频和复盘，审计细节�
   const root = await temporary(t)
   let invalid = false
   const settings = []
+  const wav = await readFile(new URL('../../web/assets/audio/judge-night.wav', import.meta.url))
+  const sampleRate = wav.readUInt32LE(24)
   const app = createApp({ replayRoot: root, memoryRoot: join(root, 'memory'), measure: () => 0,
     ttsClient: { async synthesize(_, { outputPath }) {
-      await writeFile(outputPath, Buffer.alloc(88))
-      return { ok: true, duration: 1, cues: [[0,'发言']] }
+      await writeFile(outputPath, wav)
+      return { ok: true, sampleRate, duration: (wav.length-44)/(sampleRate*2), cues: [[0,'发言']] }
     } },
     invoke: async (id, req) => {
       settings.push(req.strictModelOnly)
@@ -292,7 +294,7 @@ test('十二席正式落盘自动复读双轨、音频和复盘，审计细节�
     assert.throws(() => commandData({type:'start',[key]:1}), RangeError)
     await assert.rejects(app.start({ [key]:'true' }))
   }
-  const options = commandData({ type:'start',config:preset(12),pace:'auto',blindStart:true,strictFog:true,strictModelOnly:true })
+  const options = commandData({ type:'start',config:preset(12),pace:'auto',voiceMode:'realtime',blindStart:true,strictFog:true,strictModelOnly:true })
   const {game} = await app.start(options)
   await app.getActive().done
   const {meta,frames} = await app.store.loadReplay(game)
@@ -350,6 +352,21 @@ test('十二席正式落盘自动复读双轨、音频和复盘，审计细节�
   assert.equal(audit.checks.emptySemanticSpeech,1)
   assert.equal(audit.checks.tracksConsistent,false)
   assert.ok(audit.issues.some(issue=>issue.code==='EXECUTION_MISMATCH'))
+
+  invalid = false
+  const voiced = Promise.withResolvers()
+  app.observe({ started(){}, frame(){}, ended(){}, voiced: voiced.resolve })
+  const deferred = await app.start({ ...options, voiceMode:'deferred' })
+  await app.getActive().done
+  assert.equal(app.getActive().recorder.meta.audit.status,'needs_review')
+  assert.deepEqual(memory,app.modelMemory.listAllMemory())
+  assert.equal(await voiced.promise,deferred.game)
+  const result = await app.store.loadReplay(deferred.game)
+  assert.equal(result.meta.voiceStatus,'ready')
+  assert.equal(result.meta.audit.status,'accepted')
+  assert.deepEqual(result.meta.audit,await auditMatch(app.store,deferred.game))
+  assert.ok(publishable(result.meta))
+  assert.ok(Object.values(app.modelMemory.listAllMemory()).every(row=>row.games===2))
 })
 
 test('归档与中断录像保留本机，增量及全量同步均撤下异常局并隐藏残缺合集', async t => {

@@ -52,7 +52,7 @@
 | 终端文本刷屏，缺乏空间秩序与情绪张力 | **零构建、零 npm 依赖的原生 WebGL2 剧场**：4K 对称男女立绘、实时镜面盐湖与水下倒影、12 套手绘流体特效、三字体视觉层级与低饱和矿物晶体时间轴。 |
 | 上下文混传或依赖前端隐藏实现“伪隔离” | **物理三轨记忆屏障**：`public`（共屏盲猜）/ `director`（上帝全知）/ `seat`（真人私屏）在离开裁决引擎前完成物理投影，私密密谋、心声与未结清暗投绝不进入非授权通道。 |
 | 推理模型收敛为“保守律师”，首夜必救、必空守、绝不自刀 | **心理博弈工程 v3**：六大身份独立使命、每局隐秘博弈倾向随机签、击穿四大预训练定式、AI 视野可选严格信息迷雾、全量跨局复盘与 v4 评分。 |
-| 纯文本观演难以进入教室大屏与互动课堂 | **本地 Ming-3.0 零样本情感原声**：13 条自然参考声纹、14 种微语气标签、逐句分句时间戳同步，全链路强制性别、背影与声线一致；法官「灵决冥」专属旁白。 |
+| 纯文本观演难以进入教室大屏与互动课堂 | **本地 Qwen3-TTS 配音**支持 13 条固定声纹和逐句字幕同步，默认在文字完赛后后台补配，也可实时播报。 |
 | 反代模型易遭封控，教室白板配置门槛高 | **420 KB 单文件 HTML + 腾讯云 COS/SCF 零反代中继 + 100 秒单次 TOTP 遥控**：仅同步本机已结清的结果帧与 M4A 压缩音频，零模型反代、远程与本机 100% 功能对齐。 |
 
 ---
@@ -81,7 +81,7 @@ flowchart LR
     Engine["GameEngine V2 异步裁决引擎<br/>无限思考 · 规则纯核 · 狼队加时重投"]
     Barrier["MemoryBarrier 物理记忆屏障<br/>六身份隔离 · 可选严格信息迷雾 · 隐秘倾向"]
     CLI["五路原生 CLI 路由<br/>Codex 隔离池 / AGY / 国内与海外 CodeBuddy / 豆包"]
-    TTS["Ming-3.0 MLX 情感语音守护进程<br/>13 条自然声纹 · 14 种语气标签 · 分句时钟"]
+    TTS["Qwen3-TTS / Ming-3.0 离线语音<br/>13 条自然声纹 · 赛后补配 · 分句时钟"]
     Mem["跨局完整记忆库<br/>全量历史复盘与通用心得"]
     Hub["SessionHub 三轨分流<br/>public / director / seat + 增量录播"]
 
@@ -208,10 +208,10 @@ sequenceDiagram
 
 ---
 
-### 四、多 CLI 零反代直连与 Ming-3.0 零样本情感原声
+### 四、多 CLI 零反代直连与离线配音
 
 - **五路官方原生 CLI 路由**（[server/cli/](server/cli/)）：直连 OpenAI Codex、Antigravity (`agy`)、国内与海外 CodeBuddy、豆包五路 CLI，支持每席独立主备路由与思考档位（`high` / `xhigh` / `max`）；内置多 `CODEX_HOME` 物理隔离账号池、全局文件锁串行轮换、额度耗尽自动切换及断点重试（已定案同组结果完整保留）。
-- **本地 Ming-3.0 零样本情感语音守护进程**（[server/tts_daemon.py](server/tts_daemon.py)）：Apple Silicon MLX 本地常驻推理，13 条慢速质检自然声纹（6 男 + 6 女 + 灵决冥法官）使用固定声纹，暂未启用情绪参数驱动。支持 14 种微语气标签（`[Breathing]`、`[Sigh]`、`[Laughter]`、`[Question-huh]` 等，朗读引擎独享、屏幕文本与历史记录自动剥离），输出逐句分句时钟以驱动舞台精准同步。
+- [本地语音守护进程](server/tts_daemon.py) 默认使用 Qwen3-TTS，保留 Ming-3.0 兼容。13 条固定声纹按本局席位和法官分配。默认先完成文字对局和复盘，再串行合成公开与导演原声。可在组局时选择实时配音或纯字幕。详见[配音模式与续配命令](docs/frontend-backend-contract.md#5-qwen3-tts-离线语音与完赛补配)。
 
 ---
 
@@ -344,7 +344,7 @@ sequenceDiagram
 
 - **运行时**：Node.js `>= 22`（推荐 Node.js `24`）；前端零构建、零第三方包依赖。
 - **模型通道（按需安装登录）**：OpenAI Codex CLI、Antigravity (`agy`)、CodeBuddy 或豆包 CLI，席位与主备路由配置见 [config/roster.json](config/roster.json)；可通过 `CODEX_BIN`、`AGY_BIN`、`CODEBUDDY_BIN`、`DOUBAO_BIN` 与 `CODEX_POOL_SCRIPT` 指定自定义路径。
-- **情感原声（可选）**：Apple Silicon Python 环境缓存 `mlx-community/Ming-3.0-tts-0.5B-bf16`（通过 `WEREWOLF_TTS_PYTHON` 或 `WEREWOLF_TTS_URL` 指定）；缺省时自动降级为纯字幕演播，也可通过 `WEREWOLF_TTS_DISABLED=1` 显式关闭。
+- **离线语音（可选）**使用 Apple Silicon 与预先缓存的 `mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit`。通过 `WEREWOLF_TTS_PYTHON` 指定解释器。设置 `WEREWOLF_TTS_MODEL=mlx-community/Ming-3.0-tts-0.5B-bf16` 切回旧模型，或用 `WEREWOLF_TTS_DISABLED=1` 禁用推理。
 
 ### 本机启动与局域网联机
 
@@ -423,7 +423,8 @@ abyss-roundtable/
 │   ├── session-hub.js            # public / director / seat 三轨 SSE 隔离分流中心
 │   ├── cloud-bridge.js           # 零反代增量推流、FFmpeg 音频压缩与遥控指令消费桥
 │   ├── cli/                      # Codex 隔离池 / AGY / 国内与海外 CodeBuddy / 豆包五路适配
-│   ├── tts_daemon.py             # Apple Silicon MLX Ming-3.0 零样本情感语音守护进程
+│   ├── tts_daemon.py             # Apple Silicon MLX 离线语音守护进程
+│   ├── voice-backfill.js         # 赛后双轨补配与断点续配命令行
 │   └── tests/                    # stage1 / stage2 / stage3 / cloud 全链路集成与回归测试
 ├── cloud/                        # 腾讯云无状态 SCF 网关、COS V5 签名器与 100s 单次 TOTP 模块
 ├── scripts/                      # 单文件 HTML / 离线白板 / Pages 打包与云同步运维脚本

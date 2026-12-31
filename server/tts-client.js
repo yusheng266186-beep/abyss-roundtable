@@ -12,6 +12,7 @@ const script = fileURLToPath(new URL('./tts_daemon.py', import.meta.url))
 const python = fileURLToPath(new URL('../../tts-voice-test/.venv/bin/python', import.meta.url))
 const local = 'http://127.0.0.1:3911'
 const fallback = { ok: false, fallback: true }
+export const defaultModel = 'mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit'
 
 // 内置 fetch 等待响应头仍有默认时限。独立连接只受本次请求的信号控制，不跟随重定向。
 function requestJson(url, key, payload, signal) {
@@ -31,10 +32,11 @@ function requestJson(url, key, payload, signal) {
   })
 }
 
-function validClock({ cues, duration, sampleRate }) {
-  return sampleRate === 44100 && Number.isFinite(duration) && Array.isArray(cues) &&
-    cues[0]?.[0] === 0 && cues.every(([start, text], i) => Number.isFinite(start) &&
-      start < duration && (!i || start > cues[i - 1][0]) && typeof text === 'string' && text.trim())
+export function validClock({ cues, duration, sampleRate }) {
+  return [24000, 44100, 48000].includes(sampleRate) && Number.isFinite(duration) && Array.isArray(cues) &&
+    cues[0]?.[0] === 0 && cues.every((cue, i) => Array.isArray(cue) && cue.length === 2 &&
+      Number.isFinite(cue[0]) && cue[0] < duration && (!i || cue[0] > cues[i - 1][0]) &&
+      typeof cue[1] === 'string' && cue[1].trim())
 }
 
 export function createTTSClient(root = process.env.WEREWOLF_REPLAY_ROOT) {
@@ -127,7 +129,14 @@ export function createTTSClient(root = process.env.WEREWOLF_REPLAY_ROOT) {
     const result = await request('/cancel', { gameId })
     if (!result.ok && child) await stop()
   }
-  return { health: () => request('/health'), cancel, stop,
+  function health({ start = true, signal } = {}) {
+    // 常规体检只查询已启动的服务，文字对局不为探活加载模型。
+    if (!start && !ready && !process.env.WEREWOLF_TTS_URL && process.env.WEREWOLF_TTS_DISABLED !== '1') {
+      return Promise.resolve({ ok: true, ready: false, standby: !starting, model: process.env.WEREWOLF_TTS_MODEL || defaultModel })
+    }
+    return request('/health', undefined, signal)
+  }
+  return { health, cancel, stop,
     synthesize: (payload, { signal } = {}) => request('/synthesize', payload, signal) }
 }
 

@@ -243,6 +243,8 @@ def main():
         if meta["game"] != args.game or meta["status"] == "running":
             parser.error("只能重配本局已归档的录像")
     os.umask(0o077)
+    # 设计锚点用的是 Ming 专属指令和 44.1 kHz 质检参数，独立于裁判默认模型。
+    tts.MODEL = "mlx-community/Ming-3.0-tts-0.5B-bf16"
     model, device = tts.load()
     print("离线语音设备", device, flush=True)
     build(model, args.rebuild_anchors)
