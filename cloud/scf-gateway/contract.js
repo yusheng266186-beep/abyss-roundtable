@@ -38,6 +38,10 @@ function board(config) {
 export function publicMeta(meta) {
   const row = pick(meta, ['game','status','classification','result','createdAt','updatedAt','endedAt','audioCount',
     'directorAudioCount','postgameCount','human','hasHuman','memory','effectiveEffort','persistentSession','strictModelOnly','strictFog'])
+  // 只公开模型名或仓库标识，不带出本机绝对路径、地址参数或嵌套配置。
+  if (typeof meta.voiceModel === 'string' && /^[\p{L}\d_][\p{L}\d_.-]*(?:\/[\p{L}\d_][\p{L}\d_.-]*)?$/u.test(meta.voiceModel)) {
+    row.voiceModel = meta.voiceModel
+  }
   if (meta.status !== 'ended') delete row.result
   if (meta.status === 'running') delete row.directorAudioCount
   row.frames = pick(meta.frames, ['public'])

@@ -59,12 +59,14 @@ export async function syncStaticAssetsToCloud({ cos, webRoot, prefix = 'arena/',
 }
 
 const run = promisify(execFile)
-export async function transcodeAudioToM4a(wavPath, m4aPath, { signal } = {}) {
+export async function transcodeAudioToM4a(wavPath, m4aPath, { signal, force = false } = {}) {
   signal?.throwIfAborted()
   const source = await lstat(wavPath)
   if (!source.isFile() || !wavPath.endsWith('.wav') || !m4aPath.endsWith('.m4a')) throw Error('转码路径无效')
-  const cache = await lstat(m4aPath).catch(error => { if (error.code !== 'ENOENT') throw error })
-  if (cache?.isFile() && cache.size && cache.mtimeMs >= source.mtimeMs) return m4aPath
+  if (!force) {
+    const cache = await lstat(m4aPath).catch(error => { if (error.code !== 'ENOENT') throw error })
+    if (cache?.isFile() && cache.size && cache.mtimeMs >= source.mtimeMs) return m4aPath
+  }
   await mkdir(dirname(m4aPath), { recursive: true, mode: 0o700 })
   const tmp = m4aPath + '.' + randomUUID() + '.m4a'
   const encode = codec => run(process.env.FFMPEG_BIN || 'ffmpeg', ['-v','error','-nostdin','-y','-i',wavPath,
@@ -83,7 +85,7 @@ export async function transcodeAudioToM4a(wavPath, m4aPath, { signal } = {}) {
 }
 
 export async function compressedAudio(store, game, path, transcode = transcodeAudioToM4a,
-  root = join(store.root, '.cloud-cache')) {
+  root = join(store.root, '.cloud-cache'), { force = false } = {}) {
   const file = basename(path)
   const wav = await store.audioFile(game, file, new Set([path]))
   const dir = join(root, game)
@@ -92,17 +94,18 @@ export async function compressedAudio(store, game, path, transcode = transcodeAu
     await rejectLink(folder)
   }
   const m4a = join(dir, file.slice(0, -4) + '.m4a')
-  await transcode(wav, m4a)
+  await transcode(wav, m4a, { force })
   return { body: await readFile(m4a), bytes: (await lstat(wav)).size }
 }
 
-async function uploadAudio({ cos, prefix, replayStore, transcode }, uploaded, game, path, stats) {
+async function uploadAudio({ cos, prefix, replayStore, transcode }, uploaded, game, path, stats, force = false) {
   const key = prefix + audioKey(game, path, true)
+  if (force) uploaded.delete(key)
   if (uploaded.has(key)) {
     if (stats) stats.skipped++
     return
   }
-  const { body, bytes } = await compressedAudio(replayStore, game, path, transcode)
+  const { body, bytes } = await compressedAudio(replayStore, game, path, transcode, undefined, { force })
   await cos.putObject(key, body, { contentType: 'audio/mp4' })
   uploaded.add(key)
   if (stats) {
@@ -113,7 +116,8 @@ async function uploadAudio({ cos, prefix, replayStore, transcode }, uploaded, ga
 }
 
 export async function syncCatalogToCloud({ cos, replayStore = createReplayStore(), seriesStore = createSeriesStore(replayStore),
-  prefix = 'arena/', onProgress, transcode, onlyGame }) {
+  prefix = 'arena/', onProgress, transcode, onlyGame, forceAudio = false }) {
+  if (onlyGame !== undefined && !validId(onlyGame)) throw RangeError('局号无效')
   const stats = { games: 0, series: 0, uploaded: 0, skipped: 0, before: 0, after: 0 }
   const config = { cos, prefix, replayStore, transcode }
   const uploaded = new Set((await Promise.all(['audio/', 'audio-director/', 'replays/'].map(dir =>
@@ -127,23 +131,26 @@ export async function syncCatalogToCloud({ cos, replayStore = createReplayStore(
     const game = row.game
     if (onlyGame && game !== onlyGame) continue
     const folder = prefix + 'replays/' + game + '/'
-    const meta = { ...publicMeta(row), frames: row.frames }
-    const manifest = folder + 'manifest.json'
-    if (uploaded.has(manifest) && uploaded.has(folder + 'director.json') && uploaded.has(folder + 'public.json')) {
-      const existing = await cos.getJson(manifest)
-      if (existing?.meta.updatedAt === row.updatedAt && existing.meta.game === game &&
-          existing.audio.every(path => uploaded.has(prefix + audioKey(game, path, true)))) {
-        stats.skipped += existing.audio.length
-        stats.games++
-        catalog.push(publicMeta(row))
-        onProgress?.({ ...stats, game })
-        continue
-      }
-      // 重配沿用原逻辑路径，已有的云端原声也要和新分句一起换版。
-      if (row.voiceStatus === 'ready' && row.voiceProgress?.skipped < row.voiceProgress?.total) {
-        for (const path of existing?.audio || []) uploaded.delete(prefix + audioKey(game, path, true))
-      }
+    const summary = publicMeta(row)
+    const meta = { ...summary, frames: row.frames }
+    // 本地模型路径不进入目录。清单只保留稳定的版本摘要，避免每次同步都误判换版。
+    if (!meta.voiceModel && typeof row.voiceModel === 'string' && row.voiceModel) {
+      meta.voiceModel = 'local-' + createHash('sha256').update(row.voiceModel).digest('hex')
     }
+    const manifest = folder + 'manifest.json'
+    const existing = !forceAudio && uploaded.has(manifest) ? await cos.getJson(manifest) : null
+    const replace = forceAudio || existing?.meta?.voiceModel !== meta.voiceModel
+    if (!replace && existing?.meta?.game === game && existing.meta.updatedAt === row.updatedAt &&
+        uploaded.has(folder + 'director.json') && uploaded.has(folder + 'public.json') &&
+        existing.audio.every(path => uploaded.has(prefix + audioKey(game, path, true)))) {
+      stats.skipped += existing.audio.length
+      stats.games++
+      catalog.push(summary)
+      onProgress?.({ ...stats, game })
+      continue
+    }
+    // 配音进度会留在元数据中，已完整同步的同一版无需重复转码。
+    const force = replace || row.voiceStatus === 'ready' && row.voiceProgress?.skipped < row.voiceProgress?.total
     const audio = new Set()
     for (const view of ['public','director']) {
       const recording = await replayStore.loadReplay(game, view)
@@ -153,14 +160,14 @@ export async function syncCatalogToCloud({ cos, replayStore = createReplayStore(
         for (const path of audioPaths(frame, view === 'director')) {
           if (audio.has(path)) continue
           audio.add(path)
-          await uploadAudio(config, uploaded, game, path, stats)
+          await uploadAudio(config, uploaded, game, path, stats, force)
           onProgress?.({ ...stats, game })
         }
       }
       await cos.putJson(folder + view + '.json', frames)
     }
     await cos.putJson(manifest, { meta, audio: [...audio] })
-    catalog.push(publicMeta(row))
+    catalog.push(summary)
     stats.games++
   }
   await cos.putJson(prefix + 'catalog/replays.json', catalog.sort((a,b) => b.createdAt.localeCompare(a.createdAt)))
@@ -168,7 +175,8 @@ export async function syncCatalogToCloud({ cos, replayStore = createReplayStore(
   return stats
 }
 
-async function syncSeries({ cos, prefix, seriesStore }, catalog) {
+export async function syncSeries({ cos, prefix = 'arena/', seriesStore }, catalog) {
+  catalog ??= await cos.getJson(prefix + 'catalog/replays.json') || []
   const index = prefix + 'catalog/series.json'
   const previous = await cos.getJson(index) || []
   const games = new Set(catalog.map(row => row.game))
@@ -313,7 +321,7 @@ export function createCloudBridge({ app, cos, replayStore = app.store, seriesSto
     if (type === 'clearMemory') return updateCatalog(async () => {
       app.modelMemory.clearMemory(data.model || undefined)
       await syncMemory()
-      if (seriesStore) await syncSeries(config, await cos.getJson(prefix + 'catalog/replays.json') || [])
+      if (seriesStore) await syncSeries(config)
     })
     if (type === 'deleteReplay') return updateCatalog(() => deleteReplay(data.game))
     if (type === 'backfill') {

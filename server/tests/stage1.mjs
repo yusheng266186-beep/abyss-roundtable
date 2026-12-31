@@ -1707,3 +1707,74 @@ test('关闭警长与焦点对质时提示词不含警徽幻觉，守卫与女�
   const voteNoSheriff = compilePrompts(context(s, 8, 'vote'))
   assert.doesNotMatch(voteNoSheriff.systemPrompt, /警长有效放逐票|警徽与话语权的争夺/)
 })
+
+test('仅重制法官旁白时使用现有声纹与真实 24 kHz 时钟，十三条全部成功才发布',async t=>{
+  const dir=await temp(t)
+  const python=process.env.WEREWOLF_TTS_PYTHON || process.env.TTS_PYTHON || '../tts-voice-test/.venv/bin/python'
+  execFileSync(python,['-B','-c',`
+import os, runpy, sys, shutil
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import numpy as np, soundfile as sf
+os.environ.pop("WEREWOLF_TTS_MODEL", None)
+os.environ["WEREWOLF_TTS_TEMPO"]="1"
+root=Path(sys.argv[1])
+m=runpy.run_path("server/scripts/build-natural-voices.py")
+t=m["tts"]
+voices=root/"voices"
+clips=root/"audio"
+voices.mkdir()
+clips.mkdir()
+manifest=clips/"judge-manifest.json"
+shutil.copyfile(m["JUDGE_DIR"]/manifest.name,manifest)
+shutil.copyfile(t.VOICE_DIR/"manifest.json",voices/"manifest.json")
+t.VOICE_DIR=voices
+for item in t.voice_manifest():
+    sf.write(voices/item["file"],np.tile([.1,-.1],22050),44100)
+def snapshot(folder):
+    return {p.name:(p.stat().st_ino,p.stat().st_mtime_ns,p.read_bytes()) for p in folder.iterdir()}
+original=snapshot(voices)
+judge=t.ROSTER["judgeVoice"]
+class Model:
+    sample_rate=24000
+    model_type="qwen3_tts"
+    def generate(self, **kw):
+        assert kw["lang_code"]=="chinese" and kw["ref_text"]==t.REFERENCES[judge]["ref_text"]
+        assert len(kw["ref_audio"])==self.sample_rate
+        yield SimpleNamespace(sample_rate=self.sample_rate,audio=np.tile([.2,-.2],24000))
+mx=SimpleNamespace(array=np.array)
+modules={"mlx":SimpleNamespace(core=mx),"mlx.core":mx,"mlx_audio.tts.models.bailingmm.bailingmm":None}
+main=m["main"]
+with patch.dict(sys.modules,modules),patch.dict(main.__globals__,JUDGE_DIR=clips), \\
+     patch.object(t,"load",return_value=(Model(),"测试设备")):
+    for args,expected in [([],"mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit"),
+                          (["--model","测试/Qwen3-TTS"],"测试/Qwen3-TTS")]:
+        sys.argv=["生成旁白","--judge-only",*args]
+        with patch.object(t,"synthesize",wraps=t.synthesize) as synth:
+            main()
+            assert synth.call_count==13
+        entries=m["read_json"](manifest)
+        assert len(entries)==len(list(clips.glob("judge-*.wav")))==13
+        for entry in entries:
+            info=sf.info(clips/entry["file"])
+            assert info.samplerate==entry["sampleRate"]==24000
+            assert entry["duration"]==info.frames/24000
+            assert entry["model"]==expected and entry["voice"]==judge
+        assert snapshot(voices)==original
+    before=snapshot(clips)
+    synth=t.synthesize
+    def fail(model,**kwargs):
+        if kwargs["file"]=="13-0.wav": raise RuntimeError("末条失败")
+        return synth(model,**kwargs)
+    with patch.object(t,"synthesize",fail):
+        try: main()
+        except RuntimeError as error: assert str(error)=="末条失败"
+        else: raise AssertionError("误发布不完整旁白")
+    assert snapshot(clips)==before and snapshot(voices)==original
+    sys.argv=["生成声纹","--rebuild-anchors"]
+    with patch.dict(main.__globals__,build=lambda *args:None):
+        main()
+        assert t.MODEL=="mlx-community/Ming-3.0-tts-0.5B-bf16"
+`,dir])
+})

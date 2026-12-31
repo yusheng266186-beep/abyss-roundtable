@@ -4,6 +4,12 @@ import { EFFORTS } from '../web/js/protocol.js'
 import { summarizeSeries } from '../web/js/series.js'
 import { atomic, publishable, rejectLink, validId } from './recorder.js'
 
+function unavailable(error) {
+  if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code) ||
+      error instanceof SyntaxError || error instanceof RangeError) return null
+  throw error
+}
+
 function manifest(data, id) {
   const { title, subtitle = '', createdAt, summary = '', highlights = [], gameIds, efforts, effectiveEffort, ratingVersion } = data || {}
   if (data?.id !== id || typeof title !== 'string' || !title.trim() || typeof subtitle !== 'string' ||
@@ -50,12 +56,21 @@ export function createSeriesStore(replayStore, { modelMemory, roster = {} } = {}
     await atomic(path, JSON.stringify(entry, null, 2) + '\n')
   }
 
-  async function loadSeries(id) {
+  // 调度只读赛程。即使部分场次无法发布，其余场次仍可按清单顺序处理。
+  async function loadManifest(id) {
     const path = pathFor(id)
     try {
       await rejectLink(dir)
       await rejectLink(path)
-      const { gameIds, efforts: manifestEfforts, ...meta } = manifest(JSON.parse(await readFile(path, 'utf8')), id)
+      return manifest(JSON.parse(await readFile(path, 'utf8')), id)
+    } catch (error) { return unavailable(error) }
+  }
+
+  async function loadSeries(id) {
+    const schedule = await loadManifest(id)
+    if (!schedule) return null
+    try {
+      const { gameIds, efforts: manifestEfforts, ...meta } = schedule
       const records = []
       // 逐局释放中间帧。增量日志最后一行不含之前的枪决、对质等公开历史。
       for (const gameId of gameIds) {
@@ -71,9 +86,7 @@ export function createSeriesStore(replayStore, { modelMemory, roster = {} } = {}
         efforts: manifestEfforts ? { ...efforts, ...manifestEfforts } : efforts })
     } catch (error) {
       // 缺局时隐藏整套合集，避免残缺的榜单和原复盘矛盾。其余单局仍能独立回放。
-      if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code) ||
-          error instanceof SyntaxError || error instanceof RangeError) return null
-      throw error
+      return unavailable(error)
     }
   }
 
@@ -104,5 +117,5 @@ export function createSeriesStore(replayStore, { modelMemory, roster = {} } = {}
     }
     return list.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
   }
-  return { saveSeries, listSeries, loadSeries }
+  return { saveSeries, listSeries, loadSeries, loadManifest }
 }

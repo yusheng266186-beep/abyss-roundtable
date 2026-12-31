@@ -17,6 +17,7 @@
     "pack:html": "node scripts/pack-single-html.mjs",
     "test:tts": "node server/tests/smoke-tts.js",
     "voice:backfill": "node server/voice-backfill.js",
+    "revoice:cloud": "node scripts/revoice-all-cloud.mjs",
     "test:web": "node --test web/tests/rules.mjs",
     "test:server": "node scripts/test.mjs server/tests/*.mjs"
   }

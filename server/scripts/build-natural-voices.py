@@ -107,31 +107,42 @@ def design(model, item, instruction, pace=False):
     raise RuntimeError("声纹候选未通过质检：" + item["id"] + detail)
 
 
-def build(model, rebuild):
-    import mlx.core as mx
+def prepare_anchors(model, rebuild, work):
     import soundfile as sf
     from mlx_audio.tts.models.bailingmm.bailingmm import ming3_instruction
-    items = tts.voice_manifest()
+    files = []
+    for item in tts.voice_manifest():
+        name = item["file"]
+        dest = tts.VOICE_DIR / name
+        if not rebuild and dest.is_file() and not dest.is_symlink():
+            os.link(dest, work / name)
+            continue
+        print("设计声纹", item["id"], flush=True)
+        samples = design(model, item, ming3_instruction(style=item["style"], speed="慢速"), pace=True)
+        sf.write(work / name, samples, tts.RATE, subtype="PCM_16")
+        files.append((work / name, dest))
+    return files
+
+
+def build(model, rebuild, judge_only=False):
+    import mlx.core as mx
     judge = tts.ROSTER["judgeVoice"]
     manifest = JUDGE_DIR / "judge-manifest.json"
     clips = read_json(manifest)
     if len(clips) != 13 or len({c["file"] for c in clips}) != 13:
         raise ValueError("法官旁白清单不完整")
-    with staging(tts.VOICE_DIR, "judge") as work:
-        files = []
-        for item in items:
-            name = item["file"]
-            dest = tts.VOICE_DIR / name
-            if not rebuild and dest.is_file() and not dest.is_symlink():
-                os.link(dest, work / name)
-                continue
-            print("设计声纹", item["id"], flush=True)
-            samples = design(model, item, ming3_instruction(style=item["style"], speed="慢速"), pace=True)
-            sf.write(work / name, samples, tts.RATE, subtype="PCM_16")
-            files.append((work / name, dest))
-        tts.load_references(work, mx.array)
-        if tts.REFERENCES.keys() != tts.VOICES:
-            raise RuntimeError("声纹锚点未全部就绪")
+    with staging(JUDGE_DIR if judge_only else tts.VOICE_DIR, "judge") as work:
+        if judge_only:
+            files = []
+            rate = getattr(model, "sample_rate", tts.RATE)
+            tts.load_references(tts.VOICE_DIR, mx.array, target_rate=rate)
+            if judge not in tts.REFERENCES:
+                raise RuntimeError("缺少法官声纹 ref-judge.wav")
+        else:
+            files = prepare_anchors(model, rebuild, work)
+            tts.load_references(work, mx.array)
+            if tts.REFERENCES.keys() != tts.VOICES:
+                raise RuntimeError("声纹锚点未全部就绪")
         for i, clip in enumerate(clips, 1):
             name = clip["file"]
             if not re.fullmatch(r"judge-[a-z-]+\.wav", name) or clip["voice"] != judge:
@@ -139,7 +150,7 @@ def build(model, rebuild):
             print("生成旁白", name, flush=True)
             file = f"{i}-0.wav"
             audio = tts.synthesize(model, gameId="judge", file=file, text=clip["text"], voice=judge)
-            clip.update(duration=audio["duration"], sampleRate=audio["sampleRate"])
+            clip.update(duration=audio["duration"], sampleRate=audio["sampleRate"], model=audio.get("model", tts.MODEL))
             files.append((work / file, JUDGE_DIR / name))
         write_json(work / manifest.name, clips, pretty=True)
         publish([*files, (work / manifest.name, manifest)], work)
@@ -232,7 +243,13 @@ def main():
     parser.add_argument("--revoice-replay", "--regenerate-replay", dest="game", metavar="GAME_ID",
                         help="同时重配该局已有的双轨原声和赛后复盘")
     parser.add_argument("--rebuild-anchors", action="store_true", help="重新设计全部声纹，默认复用已有锚点")
+    parser.add_argument("--judge-only", action="store_true", help="只用现有法官声纹重制十三条静态旁白")
+    parser.add_argument("--model", help="仅重制旁白时使用的离线模型仓库名或目录")
     args = parser.parse_args()
+    if args.judge_only and (args.rebuild_anchors or args.game is not None):
+        parser.error("仅重制旁白时不可重建声纹或重配录像")
+    if args.model and not args.judge_only:
+        parser.error("指定模型须同时使用 --judge-only")
     if args.game is not None:
         if not tts.valid_game(args.game):
             parser.error("录像编号无效")
@@ -244,10 +261,14 @@ def main():
             parser.error("只能重配本局已归档的录像")
     os.umask(0o077)
     # 设计锚点用的是 Ming 专属指令和 44.1 kHz 质检参数，独立于裁判默认模型。
-    tts.MODEL = "mlx-community/Ming-3.0-tts-0.5B-bf16"
+    if not args.judge_only:
+        tts.MODEL = "mlx-community/Ming-3.0-tts-0.5B-bf16"
+    elif args.model:
+        path = Path(args.model).expanduser()
+        tts.MODEL = str(path.resolve()) if path.is_dir() else args.model
     model, device = tts.load()
     print("离线语音设备", device, flush=True)
-    build(model, args.rebuild_anchors)
+    build(model, args.rebuild_anchors, args.judge_only)
     if args.game:
         revoice(model, directory, args.game)
     print("自然人声已生成，请重启裁判加载声纹与旁白时长。")

@@ -14,7 +14,11 @@ import { base32Decode, generateTotpSecret, currentTotp, totpCode, totpUri, match
   TOTP_STEP_MS, TOTP_VALIDITY_MS, TOTP_REPLAY_TTL_MS } from '../../cloud/totp.js'
 import { settings } from '../../scripts/cloud-env.mjs'
 import { createCloudGateway } from '../../cloud/scf-gateway/index.js'
-import { publicFrame } from '../../cloud/scf-gateway/contract.js'
+import { createReplayStore } from '../recorder.js'
+import { createSeriesStore } from '../series-store.js'
+import { defaultModel } from '../tts-client.js'
+import { parseOptions, planRevoice, runRevoiceBatch } from '../../scripts/revoice-all-cloud.mjs'
+import { publicFrame, publicMeta } from '../../cloud/scf-gateway/contract.js'
 import { createCloudBridge, syncCatalogToCloud, syncStaticAssetsToCloud, transcodeAudioToM4a } from '../cloud-bridge.js'
 import { GameEngine } from '../game-engine.js'
 import { DirectorPace } from '../director-pace.js'
@@ -1745,4 +1749,162 @@ test('静态演示站仅在无云网关且显式声明 demo 时开放离线全�
   const withGateway=createCloudTransport(gatewayUrl,offline)
   assert.equal(withGateway.demo,false)
   await assert.rejects(withGateway.api('replays/'+game+'?view=director'),/解锁/)
+})
+
+test('模型换版和指定强刷穿透同时间戳的云清单与本地缓存，公开、导演原声各覆盖一次',async t=>{
+  const root=await temporary(t), game='g', dir=join(root,game), cos=createMemoryCos()
+  const replayStore=createReplayStore(root)
+  const meta={game,createdAt:'2026-12-01',updatedAt:'2026-12-02',status:'ended',frames:{public:1,director:2},
+    config:{},voiceStatus:'ready',voiceProgress:{skipped:2,total:2},voiceModel:'Ming-3.0',secret:'隐藏'}
+  for (const voiceModel of ['/Users/name/model','https://host?token=密钥',{token:'私密'}]) {
+    assert.ok(!('voiceModel' in publicMeta({...meta,voiceModel})))
+  }
+  await mkdir(join(dir,'audio'),{recursive:true})
+  const files=['1-0.wav','d-1-0.wav']
+  for (const file of files) await writeFile(join(dir,'audio',file),'原声')
+  const keys=['arena/audio/g/1-0.m4a','arena/audio-director/g/d-1-0.m4a']
+  const bin=join(root,'ffmpeg')
+  await writeFile(bin,`#!/bin/sh
+for out do :; done
+cat "$0.version" > "$out"
+echo "$out" >> "$0.calls"
+`,{mode:0o755})
+  const prev=process.env.FFMPEG_BIN
+  t.after(()=>{if (prev) process.env.FFMPEG_BIN=prev;else delete process.env.FFMPEG_BIN})
+  process.env.FFMPEG_BIN=bin
+  await cos.putJson('arena/catalog/replays.json',[{game:'other',createdAt:'2026-11-30'}])
+  const sync=forceAudio=>syncCatalogToCloud({cos,replayStore,onlyGame:game,forceAudio})
+  let total=0
+  async function replace(version,force=false) {
+    const end={game,phase:'end',line:version,audio:'/voice/g/1-0.wav',cues:[[0,version]]}
+    const night={game,phase:'night',observer:{audio:'/voice/g/d-1-0.wav'}}
+    await writeFile(bin+'.version',version)
+    await writeFile(join(dir,'meta.json'),JSON.stringify(meta))
+    await writeFile(join(dir,'public-frames.json'),JSON.stringify([end]))
+    await writeFile(join(dir,'director-frames.json'),JSON.stringify([night,end]))
+    const stats=await sync(force)
+    assert.equal(stats.uploaded,2)
+    assert.equal(stats.skipped,0)
+    for (const key of keys) assert.equal((await cos.getObject(key)).toString(),version)
+    for (const view of ['public','director']) {
+      assert.equal((await cos.getJson('arena/replays/g/'+view+'.json')).at(-1).line,version)
+    }
+    const manifest=await cos.getJson('arena/replays/g/manifest.json')
+    const local=meta.voiceModel.startsWith('/')
+    if (local) assert.match(manifest.meta.voiceModel,/^local-[0-9a-f]{64}$/)
+    else assert.equal(manifest.meta.voiceModel,meta.voiceModel)
+    assert.doesNotMatch(JSON.stringify(manifest),/secret|voiceProgress|隐藏|Users/)
+    const catalog=await cos.getJson('arena/catalog/replays.json')
+    assert.equal(catalog[0].voiceModel,local?undefined:meta.voiceModel)
+    assert.equal(catalog[1].game,'other')
+    assert.deepEqual(await cos.getJson('arena/catalog/series.json'),[])
+    const again=await sync()
+    assert.equal(again.uploaded,0)
+    assert.equal(again.skipped,2)
+    total+=2
+    assert.equal((await readFile(bin+'.calls','utf8')).trim().split('\n').length,total)
+  }
+  await replace('旧音')
+  meta.voiceModel=defaultModel
+  await replace('换版后续跑全跳过')
+  await replace('同版强刷',true)
+  meta.updatedAt='2026-12-03'
+  meta.voiceProgress.skipped=1
+  await replace('同版有新合成')
+  await cos.deleteObject('arena/replays/g/manifest.json')
+  await replace('缺清单强刷',true)
+  meta.voiceProgress.skipped=2
+  meta.voiceModel='/Users/name/model'
+  await replace('本机模型')
+  meta.voiceModel='/Users/name/new-model'
+  await replace('本机模型换版')
+})
+
+test('批量处理按赛程优先、独立局倒序去重，排除残局并支持指定范围、强刷与只读预演',async t=>{
+  const root=await temporary(t),store=createReplayStore(root),seriesStore=createSeriesStore(store)
+  const ids=['12models-grand-brawl-10games','gpt9-hy41-evolution-10games','gpt9-evolution-10games']
+  const rows=['old','first','second','hy','gpt','new','archived','stopped','rejected'].map((game,i)=>({
+    game,createdAt:'2026-12-0'+(i+1),config:{},frames:{},status:'ended'
+  }))
+  rows[1].voiceModel=defaultModel
+  rows[1].voiceStatus='ready'
+  rows[6].classification='archived'
+  rows[7].status='stopped'
+  rows[8].auditVersion=1
+  for (const row of rows) {
+    await mkdir(join(root,row.game))
+    await writeFile(join(root,row.game,'meta.json'),JSON.stringify(row))
+  }
+  const schedules=[['first','archived','second'],['hy','second','stopped'],['gpt','hy']]
+  for (const [i,id] of ids.entries()) {
+    await seriesStore.saveSeries({id,gameIds:schedules[i],title:'赛程',createdAt:rows[i].createdAt})
+  }
+  const options={store,seriesStore,targetModel:defaultModel}
+  const plan=await planRevoice(options)
+  assert.deepEqual(plan.map(r=>r.game),['first','second','hy','gpt','new','old'])
+  assert.equal(plan[0].skip,true)
+  const selected=await planRevoice({...options,...parseOptions(['--series',ids[1],'--series',ids[0],
+    '--game','new','--game','first','--force-all'])})
+  assert.deepEqual(selected.map(r=>r.game),['hy','second','first','new'])
+  assert.ok(selected.every(r=>r.force))
+  const before=await readdir(root,{recursive:true})
+  const logs=[]
+  const {jobs}=await runRevoiceBatch({...options,...parseOptions(['--dry-run','--all-publishable'])},
+    {createClient:()=>assert.fail('预演启动了语音服务'),log:line=>logs.push(line)})
+  assert.deepEqual(jobs,plan)
+  assert.deepEqual(logs,plan.map(({game},i)=>'['+(i+1)+'/6] '+game))
+  assert.deepEqual(await readdir(root,{recursive:true}),before)
+  const output=execFileSync(process.execPath,['scripts/revoice-all-cloud.mjs','--dry-run','--no-cloud'],{
+    env:{...process.env,WEREWOLF_REPLAY_ROOT:root,WEREWOLF_TTS_MODEL:defaultModel},encoding:'utf8'})
+  assert.doesNotMatch(output,/first|archived|stopped/)
+  assert.match(output,/\[1\/5\] second 全量重配/)
+  // 两局都没有轨道，应逐局失败并在最后返回非零状态，无需启动模型。
+  assert.throws(()=>execFileSync(process.execPath,['scripts/revoice-all-cloud.mjs','--no-cloud',
+    '--game','old','--game','new'],{env:{...process.env,WEREWOLF_REPLAY_ROOT:root,
+      WEREWOLF_TTS_DISABLED:'1'},encoding:'utf8'}),error=>{
+    assert.equal(error.status,1)
+    assert.match(error.stdout,/\[1\/2\] old .*失败[\s\S]*\[2\/2\] new .*失败[\s\S]*失败原因/)
+    return true
+  })
+})
+
+test('批处理常驻单个客户端，断点续接后即时推云，合成或上传失败仍完成后续局和汇总',async t=>{
+  const root=await temporary(t),cos=createMemoryCos(),events=[]
+  const partial={voiceStatus:'partial',voiceProgress:{force:true}}
+  const rows=[{game:'ready',voiceModel:defaultModel,voiceStatus:'ready'},
+    {game:'resume',...partial,voiceModel:defaultModel},{game:'broken',...partial},
+    {game:'offline',...partial,voiceModel:'Ming-3.0'},{game:'last',voiceModel:'Ming-3.0',voiceStatus:'ready'}]
+  const store={root,listReplays:async()=>rows.map(row=>({...row,status:'ended'}))}
+  const client={stop:async()=>events.push('关闭')}
+  const seriesStore={listSeries:async()=>[]}
+  const options={store,seriesStore,cos,targetModel:defaultModel,games:rows.map(r=>r.game),
+    modelMemory:{listAllMemory:()=>({测试:'汇总'})}}
+  const batch=await runRevoiceBatch(options,{
+    createClient(path){assert.equal(path,root);events.push('启动');return client},
+    async backfill(game,opts) {
+      assert.equal(opts.ttsClient,client)
+      assert.equal(opts.store,store)
+      events.push([game,opts.force])
+      opts.onProgress({completed:1,total:2})
+      if (game==='broken') throw Error('合成失败')
+      return {meta:{game,status:'ended'},elapsed:2,seconds:4,rtf:.5}
+    },
+    async sync({onlyGame,forceAudio,replayStore,cos:bucket,seriesStore:series}) {
+      assert.equal(bucket,cos)
+      assert.equal(series,seriesStore)
+      assert.equal(replayStore,store)
+      events.push(['推云',onlyGame,forceAudio])
+      if (onlyGame==='offline') throw Error('上传失败')
+      return {games:1,uploaded:forceAudio?2:0}
+    },
+    log:()=>{}
+  })
+  assert.deepEqual(events,['启动',['推云','ready',false],['resume',false],['推云','resume',true],
+    ['broken',false],['offline',true],['推云','offline',true],['last',true],['推云','last',true],'关闭'])
+  assert.deepEqual(batch.failures.map(r=>r.game),['broken','offline'])
+  assert.match(batch.failures[0].error,/合成失败/)
+  assert.match(batch.failures[1].error,/上传失败/)
+  assert.equal(batch.results.at(-1).uploaded,2)
+  assert.deepEqual(await cos.getJson('arena/private/memory.json'),{测试:'汇总'})
+  assert.deepEqual(await cos.getJson('arena/catalog/series.json'),[])
 })
