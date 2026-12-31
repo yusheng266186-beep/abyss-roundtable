@@ -54,8 +54,19 @@ export class ReplayDirector {
     return this.frame
   }
   async preload(signal) {
+    // 当前幕及后六幕先入队，其余按时间轴顺序补齐。相同原声只请求一次。
+    const first=this.frames.slice(this.index,this.index+7)
+    return this.loadAudio([...first,...this.frames],signal,true)
+  }
+  async preloadWindow(centerIndex,radius,signal) {
+    const center=Math.max(0,Math.min(Math.trunc(centerIndex),this.frames.length-1))
+    const span=Math.max(0,Math.trunc(radius))
+    return this.loadAudio([...this.frames.slice(center,center+span+1),
+      ...this.frames.slice(Math.max(0,center-span),center)],signal)
+  }
+  async loadAudio(frames,signal,all=false) {
     const paths=new Map()
-    for (const f of this.frames) {
+    for (const f of frames) {
       const path=f.audio || judgeClip(f,true)
       if (path) paths.set(path,false)
       if (f.phase==='end') for (const item of f.postgame || []) {
@@ -83,6 +94,7 @@ export class ReplayDirector {
     }
     await Promise.all(Array.from({length:4},load))
     signal.throwIfAborted()
-    return [...this.audio.values()].filter(blob=>!blob).length
+    const loaded=all?[...this.audio.values()]:[...paths.keys()].map(path=>this.audio.get(path))
+    return loaded.filter(blob=>!blob).length
   }
 }

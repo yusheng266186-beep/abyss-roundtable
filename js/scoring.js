@@ -177,7 +177,7 @@ function votePoints(id,role,{roles,history=[]},nights,exiles,note,version=RATING
     if (!speaker) {
       if ((v3 || wolf || role==='预言家') && +line?.match(/^(\d+)\s*号当选/)?.[1]===id) {
         points+=wolf?(v5?5:6):(v5?4:3)
-        note(wolf?'悍跳夺徽':role==='预言家'?'警长带队':'带队夺徽','在竞选中当选警长')
+        note(wolf?(v5?'狼人夺徽':'悍跳夺徽'):role==='预言家'?'警长带队':'带队夺徽','在竞选中当选警长')
       }
       const transfer=line?.match(/^(\d+)\s*号交徽给(\d+)\s*号[。.]?$/)
       if (transfer && +transfer[1]===id && roles[transfer[2]]) {

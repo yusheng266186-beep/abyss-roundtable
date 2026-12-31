@@ -46,6 +46,7 @@ function overview(rows) {
   const skills=Object.fromEntries(Object.keys(rows[0].skills).map(key=>[key,sum(rows.map(row=>row.skills[key]))]))
   const duration=rows.map(row=>row.duration)
   return {...period(rows),totalAudio:sum(rows.map(row=>row.audioCount)),
+    totalDirectorAudio:sum(rows.map(row=>row.directorAudioCount)),
     totalPostgame:sum(rows.map(row=>row.postgameCount)),
     ...(duration.every(ms=>ms>=0) && {totalDurationMin:round(sum(duration)/60000)}),
     skills,evolution:{first:period(rows.slice(0,split)),second:period(rows.slice(split))}}
@@ -140,6 +141,7 @@ export function summarizeSeries(meta,records,{memory={},efforts={}}={}) {
       performances.push({...seat,matchNo,effort,mvp:seat.id===mvp,svp:seat.id===svp,lesson:stripVoiceTags(lesson)})
     }
     return {matchNo,gameId,ratingVersion:ratings.version,substitutes,createdAt:m.createdAt,result:f.result,days:f.day,audioCount:m.audioCount ?? 0,
+      directorAudioCount:m.directorAudioCount ?? 0,
       postgameCount:f.postgame?.length ?? m.postgameCount ?? 0,mvp:award(seats[mvp]),svp:award(seats[svp]),
       mvpComment:seats[mvp].comment,skills:skillCounts(f,ratings.version),duration:Date.parse(m.endedAt)-Date.parse(m.createdAt)}
   })
