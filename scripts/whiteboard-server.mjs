@@ -11,7 +11,7 @@ const types = { '.html':'text/html; charset=utf-8', '.js':'text/javascript; char
   '.woff2':'font/woff2', '.woff':'font/woff', '.ttf':'font/ttf', '.otf':'font/otf',
   '.wav':'audio/wav', '.m4a':'audio/mp4' }
 
-export const webResource = /^(?:index\.html|salt-lake\.css|js\/[A-Za-z0-9_-]+\.js|assets\/(?:art|audio|fx)\/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:webp|json|wav)|assets\/fonts\/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:woff2?|ttf|otf))$/
+export const webResource = /^(?:index\.html|salt-lake\.css|js\/[A-Za-z0-9_-]+\.js|assets\/(?:art|audio|fx)\/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:webp|json|wav|m4a)|assets\/fonts\/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:woff2?|ttf|otf))$/
 const portableResource = /^(?:cloud-config\.json|offline-media\/(?:index\.json|(?:series|replays)\/[A-Za-z0-9_-]{1,100}\.json|audio\/[A-Za-z0-9_-]{1,100}\/(?:p-(?:[1-9]|1[0-2])|[1-9][0-9]*-(?:[0-9]|1[0-2]))\.m4a))$/
 
 export async function serve(req, res) {

@@ -2,7 +2,7 @@ import {icon,safe,corners} from './icons.js'
 
 const prefsKey='arena.prefs.v1'
 const defaults={
-  voiceMuted:false,effectsMuted:false,voiceVolume:1,effectsVolume:.68,
+  voiceMuted:false,bgmMuted:false,effectsMuted:false,voiceVolume:1,bgmVolume:.32,effectsVolume:.68,
   showReflections:true,showThoughts:true,brightBoard:false,
   speechMode:'card',speechScale:'normal',pinTransport:true,skipWait:true,skipPass:false
 }
@@ -89,7 +89,7 @@ export function settings(stream,isLive=false) {
     Object.entries(names).map(([value,text])=>`<button data-speech-${key}="${value}">${text}</button>`).join('')+'</div></div>'
   const replay=stream || isLive?'':toggle('pin','固定演播时间条')+toggle('skipWait','跳过等待空幕')+
     toggle('skipPass','跳过纯“过”发言')+'<div class="tools"><button data-do="jumpEnd" disabled>直达真相复盘馆</button></div>'
-  return corners+track('声音轨',volume('voice','人声语音')+volume('effects','环境音效'))+
+  return corners+track('声音轨',volume('voice','人声语音')+volume('bgm','背景音乐')+volume('effects','动作音效'))+
     track('画面与阅读',toggle('reflection','身份倒影')+toggle('thoughts','导演心声')+toggle('bright','强光白板增强')+
       segments('mode','发言显示模式',{card:'墨韵全文',roll:'三行提词卷'})+
       segments('scale','发言字号',{normal:'标准',large:'舒适',board:'白板大字'}))+

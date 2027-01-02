@@ -13,7 +13,7 @@
   <a href="https://github.com/yusheng266186-beep/abyss-roundtable/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/RELEASE-v1.0.0-1f3442?style=flat-square&labelColor=131d25" alt="Release v1.0.0" /></a>
   <img src="https://img.shields.io/badge/RUNTIME-NODE.JS_%E2%89%A522-1f3442?style=flat-square&labelColor=131d25" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/FRONTEND-ZERO_BUILD_WEBGL2-1f3442?style=flat-square&labelColor=131d25" alt="Zero Build WebGL2" />
-  <img src="https://img.shields.io/badge/TESTS-398_PASSING-1a4239?style=flat-square&labelColor=131d25" alt="Tests 398 Passing" />
+  <img src="https://img.shields.io/badge/TESTS-416_PASSING-1a4239?style=flat-square&labelColor=131d25" alt="Tests 416 Passing" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-3a3125?style=flat-square&labelColor=131d25" alt="MIT License" /></a>
 </p>
 
@@ -53,7 +53,7 @@
 | 上下文混传或依赖前端隐藏实现“伪隔离” | **物理三轨记忆屏障**：`public`（共屏盲猜）/ `director`（上帝全知）/ `seat`（真人私屏）在离开裁决引擎前完成物理投影，私密密谋、心声与未结清暗投绝不进入非授权通道。 |
 | 推理模型收敛为“保守律师”，首夜必救、必空守、绝不自刀 | **心理博弈工程 v3**：六大身份独立使命、每局隐秘博弈倾向随机签、击穿四大预训练定式、AI 视野可选严格信息迷雾、全量跨局复盘与 v4 评分。 |
 | 纯文本观演难以进入教室大屏与互动课堂 | **本地 Qwen3-TTS 配音**支持 13 条固定声纹和逐句字幕同步，默认在文字完赛后后台补配，也可实时播报。 |
-| 反代模型易遭封控，教室白板配置门槛高 | **420 KB 单文件 HTML + 腾讯云 COS/SCF 零反代中继 + 100 秒单次 TOTP 遥控**：仅同步本机已结清的结果帧与 M4A 压缩音频，零模型反代、远程与本机 100% 功能对齐。 |
+| 反代模型易遭封控，教室白板配置门槛高 | **约 480 KB 单文件 HTML + 腾讯云 COS/SCF 零反代中继 + 100 秒单次 TOTP 遥控**：仅同步本机已结清的结果帧与 M4A 压缩音频，零模型反代、远程与本机 100% 功能对齐。 |
 
 ---
 
@@ -105,7 +105,7 @@ flowchart LR
   end
 
   subgraph Whiteboard["教室白板与静态演示"]
-    SingleHTML["420 KB 单文件白板 HTML<br/>双击即用 · TOTP 解锁 100% 全功能"]
+    SingleHTML["约 480 KB 单文件白板 HTML<br/>双击即用 · TOTP 解锁 100% 全功能"]
     Pages["GitHub Pages 静态演示站<br/>离线双轨实录 + 原声 + 交互总榜"]
   end
 
@@ -213,9 +213,24 @@ sequenceDiagram
 - **五路官方原生 CLI 路由**（[server/cli/](server/cli/)）：直连 OpenAI Codex、Antigravity (`agy`)、国内与海外 CodeBuddy、豆包五路 CLI，支持每席独立主备路由与思考档位（`high` / `xhigh` / `max`）；内置多 `CODEX_HOME` 物理隔离账号池、全局文件锁串行轮换、额度耗尽自动切换及断点重试（已定案同组结果完整保留）。
 - [本地语音守护进程](server/tts_daemon.py) 默认使用 Qwen3-TTS，保留 Ming-3.0 兼容。13 条固定声纹按本局席位和法官分配。默认先完成文字对局和复盘，再串行合成公开与导演原声。可在组局时选择实时配音或纯字幕。详见[配音模式与续配命令](docs/frontend-backend-contract.md#5-qwen3-tts-离线语音与完赛补配)。
 
+#### 盐湖配乐 · 公有领域古典实录
+
+点按舞台后，配乐随幕次交叉淡入淡出，播报时自动降低音量。在「声画与显示」中可分别调整人声语音、背景音乐和动作音效。背景音乐默认音量为 32%。
+
+| 场景 | 作曲家 | 作品与乐章 | 演奏或录音署名 | 来源与许可 |
+| --- | --- | --- | --- | --- |
+| 待机、组局与和局 | 巴赫 | 《平均律键盘曲集》第一卷 · 降 E 小调前奏曲，BWV 853 | Kimiko Ishizaka · 钢琴 | Open Well-Tempered Clavier · CC0 1.0 |
+| 白昼与公开发言 | 巴赫 | 《平均律键盘曲集》第一卷 · F 小调前奏曲，BWV 857 | Kimiko Ishizaka · 钢琴 | Open Well-Tempered Clavier · CC0 1.0 |
+| 夜幕与密谋 | 巴赫 | 降 E 大调第四大提琴组曲 · 第四乐章 萨拉班德舞曲，BWV 1010 | European Archive · 大提琴 | European Archive · 公有领域 |
+| 竞选、揭票与对质 | 勃拉姆斯 | G 小调第一钢琴四重奏 · 第二乐章 间奏曲，Op. 25 | Roxana Pavel Goldstein · 钢琴四重奏 | Musopen · 公有领域 |
+| 好人胜 | 贝多芬 | C 小调第八钢琴奏鸣曲《悲怆》 · 第二乐章 如歌的柔板，Op. 13 | Paul Pitman · 钢琴 | Musopen · 公有领域 |
+| 狼人胜 | 勃拉姆斯 | E 小调第一大提琴奏鸣曲 · 第一乐章 不太快的快板，Op. 38 | Stefano Ligoratti · 大提琴与钢琴 | IMSLP · 公有领域 |
+
+六首录音均经 MusicNet 收录。作品原名、演奏署名与许可信息见[配乐清单](web/assets/audio/bgm-manifest.json)。
+
 ---
 
-### 五、教室白板全生态：420 KB 单文件 HTML + 零反代云中继 + 100s 单次 TOTP
+### 五、教室白板全生态：约 480 KB 单文件 HTML + 零反代云中继 + 100s 单次 TOTP
 
 为了在本机 Mac 运行满血模型与本地 GPU 语音的同时，于任意教室白板实现零门槛高清直播与远程遥控，项目设计了**零反代异步云中继架构**（[cloud/](cloud/)、[scripts/](scripts/)）：
 
@@ -224,7 +239,7 @@ sequenceDiagram
   participant Home as 本机导演主机
   participant COS as 私有腾讯云 COS
   participant SCF as 无状态 SCF 网关
-  participant Board as 教室白板（420 KB 单文件 HTML）
+  participant Board as 教室白板（约 480 KB 单文件 HTML）
 
   Note over Home,COS: 绝不反代任何大模型 API，彻底规避账号风控与高额流量费用
   Home->>COS: 增量推送已结清 JSON 帧 + FFmpeg 硬件压缩 M4A（体积压缩约 90%）
@@ -238,7 +253,7 @@ sequenceDiagram
   Home->>COS: 异步轮询消费指令并写回独立回执
 ```
 
-- **420 KB 单文件教室白板**：`npm run pack:html` 将完整前端 JS/CSS 内联为单个 HTML 文件（`dist/深渊圆桌-教室白板.html`），无需安装 Node.js 或配置环境，拷贝至教室白板双击即可运行，全部 4K 静态原画由私有 COS 签名分发。
+- **单文件教室白板**通过 `npm run pack:html` 将前端 JS/CSS 内联至 `dist/深渊圆桌-教室白板.html`。双击即可运行，无需安装 Node.js。原画、法官播报和实录配乐按需从私有 COS 获取签名直链。
 - **离线便携白板包**：`npm run pack:whiteboard -- --with-offline-series <合集ID>` 打包断网可播的 Windows / macOS 双击便携包，支持 HTTP `Range` 分段拖拽播放，Windows 未安装 Node.js 时自动回退原生 PowerShell HTTP 服务。
 - **远端与本机 100% 功能对齐**：动态码解锁后，时间轴矿物晶体、上帝透视、身份倒影、水下心声、战局卷宗、跨局经验库、补跑复盘与自由组局遥控与本机导演台完全一致。
 
@@ -373,14 +388,14 @@ cp .env.cloud.example .env.cloud.local
 # 2. 部署预演（零公网请求，核对压缩包与白名单校验）
 npm run cloud:dry-run
 
-# 3. 同步静态原画、压缩录像与系列赛合集至私有 COS
+# 3. 同步静态原画、法官播报、配乐、压缩录像与系列赛合集至私有 COS
 npm run cloud:sync-assets
 npm run cloud:sync
 
 # 4. 启动本机导演主机 + 云端遥控推流中继
 npm run cloud:host
 
-# 5. 生成 <450 KB 单文件教室白板 HTML（拷贝至白板双击即用）
+# 5. 生成单文件教室白板 HTML（拷贝至白板双击即用）
 npm run pack:html
 
 # 6. 生成离线便携白板包（含压缩音频与 Windows / macOS 双启动器）
@@ -402,7 +417,7 @@ abyss-roundtable/
 ├── web/                          # 零构建前端剧场（原生 ES Modules + WebGL2 + Canvas 2D）
 │   ├── index.html                # 16∶9 盐湖舞台入口
 │   ├── salt-lake.css             # 东方微光玻璃质感、三字体层级与低饱和矿物晶体样式
-│   ├── assets/                   # 4K 对称男女立绘、12 套流体 VFX 贴图、13 条法官旁白与音效
+│   ├── assets/                   # 4K 对称男女立绘、12 套流体 VFX 贴图、13 条法官旁白与 6 首实录配乐
 │   └── js/
 │       ├── protocol.js           # 前后端同源 V2 规则纯核与三轨投影定义
 │       ├── salt-lake-gl.js       # WebGL2 盐湖镜面、人物立绘与动态姿势渲染引擎
@@ -437,10 +452,10 @@ abyss-roundtable/
 
 ## 06 · 自动化测试与技术文档
 
-项目内置覆盖规则纯核、物理记忆隔离、上帝视角全决策心理透视与降权清场、三轨 SSE、评分多版本保真、云网关 TOTP 防重放、静态素材签名、单文件白板打包与静态演示站安全边界的 **398 项自动化测试**（基于 Node.js 原生 `node:test`，零第三方测试框架依赖）：
+项目内置覆盖规则纯核、物理记忆隔离、上帝视角全决策心理透视与降权清场、三轨 SSE、评分多版本保真、云网关 TOTP 防重放、静态素材签名、单文件白板打包与静态演示站安全边界的 **416 项自动化测试**（基于 Node.js 原生 `node:test`，零第三方测试框架依赖）：
 
 ```bash
-# 运行全量 398 项前后端与云中继测试
+# 运行全量 416 项前后端与云中继测试
 npm test
 
 # 按模块拆分运行

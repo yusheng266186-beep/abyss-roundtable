@@ -6,7 +6,7 @@ export const pick = (data, keys) => Object.fromEntries(keys.filter(key => data?.
 
 // 同步和签名共用同一条路径规则。桶内键必须与公开索引里的逻辑路径逐字对应。
 export function staticAssetKey(path) {
-  if (typeof path === 'string' && /^assets\/(?:art|fx|audio)\/[\w.-]+\.(?:json|webp|wav)$/.test(path)) {
+  if (typeof path === 'string' && /^assets\/(?:art|fx|audio)\/[\w.-]+\.(?:json|webp|wav|m4a)$/.test(path)) {
     return 'static-' + path
   }
 }

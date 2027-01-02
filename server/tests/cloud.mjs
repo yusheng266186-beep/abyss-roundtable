@@ -18,7 +18,7 @@ import { createReplayStore } from '../recorder.js'
 import { createSeriesStore } from '../series-store.js'
 import { defaultModel } from '../tts-client.js'
 import { parseOptions, planRevoice, runRevoiceBatch } from '../../scripts/revoice-all-cloud.mjs'
-import { publicFrame, publicMeta } from '../../cloud/scf-gateway/contract.js'
+import { publicFrame, publicMeta, staticAssetKey } from '../../cloud/scf-gateway/contract.js'
 import { createCloudBridge, syncCatalogToCloud, syncStaticAssetsToCloud, transcodeAudioToM4a } from '../cloud-bridge.js'
 import { GameEngine } from '../game-engine.js'
 import { DirectorPace } from '../director-pace.js'
@@ -1179,7 +1179,7 @@ test('体检在途仍按序遥控，停机等待回执，迟到指令不能改�
 test('便携包按生产资源白名单复制，双启动器对齐路径、媒体类型与安全头',async t=>{
   const root=await temporary(t),dir=join(root,'白板')
   await packWhiteboard({destination:dir})
-  const {serve}=await import(pathToFileURL(join(dir,'serve.mjs')))
+  const {serve,webResource}=await import(pathToFileURL(join(dir,'serve.mjs')))
   const ps=await readFile(join(dir,'serve.ps1'),'utf8')
   const bat=await readFile(join(dir,'启动教室白板.bat'),'utf8')
   assert.match(bat,/where node[\s\S]+node serve\.mjs[\s\S]+else[\s\S]+powershell [^\r\n]*serve\.ps1/)
@@ -1221,8 +1221,20 @@ test('便携包按生产资源白名单复制，双启动器对齐路径、媒�
     for (const [key,value] of Object.entries(headers)) assert.equal(actual[key],value)
   }
   assert.equal((await get('/offline-media/audio/g/p-12.m4a')).headers['Content-Type'],'audio/mp4')
+  for (const scene of ['idle','day','night','tension','win-good','win-wolf']) {
+    const file='assets/audio/bgm-'+scene+'.m4a'
+    assert.ok(webResource.test(file) && allowed.test(file),file)
+    assert.equal((await get('/'+file,'HEAD')).headers['Content-Type'],'audio/mp4')
+  }
+  for (const file of ['assets/audio/../bgm-idle.m4a','assets/audio/sub/bgm-day.m4a','assets/audio/bgm-day.mp3',
+    'assets/audio/bgm-night.m4a.js','assets/other/bgm-night.m4a','assets/audio/bgm-day.m4a/extra']) {
+    assert.equal(webResource.test(file),false,file)
+    assert.equal(allowed.test(file),false,file)
+    assert.equal((await get('/'+file)).status,404,file)
+    assert.equal(staticAssetKey(file),undefined,file)
+  }
   await t.test('白板单段读取支持定长、开放结尾和后缀范围，越界与多段返回 416',async()=>{
-    for (const file of ['offline-media/audio/g/p-12.m4a','assets/audio/judge-night.wav','index.html']) {
+    for (const file of ['offline-media/audio/g/p-12.m4a','assets/audio/bgm-night.m4a','assets/audio/judge-night.wav','index.html']) {
       const bytes=await readFile(join(dir,file)),size=bytes.length
       const read=(range,method)=>get('/'+file,method,undefined,range)
       for (const [range,start,end] of [['bytes=0-0',0,0],['bytes=1-3',1,3],['bytes=2-',2,size-1],
@@ -1415,16 +1427,17 @@ test('只带离线目录也能观演，网关断开不丢合集，缺少映射�
 
 test('静态素材按内容增量同步，补回缺失对象，上传失败不发布索引',async t=>{
   const webRoot=await temporary(t),cos=createMemoryCos(),prefix='test/'
-  const paths=['assets/art/lake.webp','assets/audio/judge-night.wav','assets/fx/manifest.json']
+  const paths=['assets/art/lake.webp','assets/audio/bgm-day.m4a','assets/audio/judge-night.wav','assets/fx/manifest.json']
   const key=path=>prefix+'static-'+path
   const index=prefix+'static-assets/index.json'
-  for (const path of [...paths,'assets/art/ignore.txt','assets/fx/.secret.json','assets/other/file.wav']) {
+  for (const path of [...paths,'assets/art/ignore.txt','assets/fx/.secret.json','assets/other/file.wav',
+    'assets/audio/bgm-day.aac','assets/audio/extra/bgm-day.m4a','assets/other/bgm-day.m4a']) {
     await mkdir(join(webRoot,path,'..'),{recursive:true})
     await writeFile(join(webRoot,path),path)
   }
   const events=[]
   const sync=()=>syncStaticAssetsToCloud({cos,webRoot,prefix,onProgress:event=>events.push(event)})
-  assert.deepEqual(await sync(),{uploaded:3,skipped:0})
+  assert.deepEqual(await sync(),{uploaded:4,skipped:0})
   assert.deepEqual(events.map(item=>item.path),paths)
   const first=await cos.getJson(index)
   assert.equal(first.version,1)
@@ -1433,9 +1446,9 @@ test('静态素材按内容增量同步，补回缺失对象，上传失败不�
     sha256:createHash('sha256').update(path).digest('hex')})))
   assert.deepEqual(await cos.listObjects(prefix),[...paths.map(key),index].sort())
   const types=await Promise.all(paths.map(async path=>(await cos.headObject(key(path))).contentType))
-  assert.deepEqual(types,['image/webp','audio/wav','application/json; charset=utf-8'])
+  assert.deepEqual(types,['image/webp','audio/mp4','audio/wav','application/json; charset=utf-8'])
   const puts=t.mock.method(cos,'putJson')
-  assert.deepEqual(await sync(),{uploaded:0,skipped:3})
+  assert.deepEqual(await sync(),{uploaded:0,skipped:4})
   assert.equal(puts.mock.callCount(),0)
   await writeFile(join(webRoot,paths[0]),paths[0].toUpperCase())
   await cos.deleteObject(key(paths[1]))
@@ -1443,12 +1456,12 @@ test('静态素材按内容增量同步，补回缺失对象，上传失败不�
   await assert.rejects(sync(),/断网/)
   assert.deepEqual(await cos.getJson(index),first)
   upload.mock.restore()
-  assert.deepEqual(await sync(),{uploaded:2,skipped:1})
+  assert.deepEqual(await sync(),{uploaded:2,skipped:2})
   assert.equal((await cos.getObject(key(paths[0]))).toString(),paths[0].toUpperCase())
   assert.equal((await cos.getObject(key(paths[1]))).toString(),paths[1])
-  await rm(join(webRoot,paths[2]))
-  assert.deepEqual(await sync(),{uploaded:0,skipped:2})
-  assert.deepEqual((await cos.getJson(index)).files.map(f=>f.path),paths.slice(0,2))
+  await rm(join(webRoot,paths.at(-1)))
+  assert.deepEqual(await sync(),{uploaded:0,skipped:3})
+  assert.deepEqual((await cos.getJson(index)).files.map(f=>f.path),paths.slice(0,-1))
 })
 
 test('素材同步拒绝根目录、子目录和单文件符号链接及越界前缀',async t=>{
@@ -1478,18 +1491,21 @@ test('网关只给合法且匹配的静态素材签发十二小时读链，缺�
   const put=files=>cos.putJson('arena/static-assets/index.json',{version:1,files})
   for (const bad of [{path,key:'audio-director/g/d-1-0.wav'},{path,key:'static-assets/fx/a.webp'},
     {path:'assets/art/../lake.webp',key},{path:'assets/art/lake.webp?x',key},{path:'__proto__',key},
-    {path:'assets/audio/test.m4a',key:'static-assets/audio/test.m4a'},null]) {
+    {path:'assets/audio/bgm-day.aac',key:'static-assets/audio/bgm-day.aac'},null]) {
     await put([{path,key},bad])
     assert.equal((await get()).status,502)
   }
   assert.equal(sign.mock.callCount(),0)
-  await put([{path,key}])
+  const music='assets/audio/bgm-win-wolf.m4a'
+  assert.equal(staticAssetKey(music),'static-'+music)
+  await put([{path,key},{path:music,key:'static-'+music}])
   const {data,status,headers}=await get()
   assert.equal(headers['access-control-allow-origin'],'*')
   assert.equal(headers['cache-control'],'no-store')
   assert.equal(status,200)
   assert.deepEqual(sign.mock.calls[0].arguments,['arena/'+key,43200])
-  assert.deepEqual(data,{assets:{[path]:'https://memory.invalid/arena/'+key+'?q-sign-algorithm=sha1&expires=43200'},
+  assert.deepEqual(data,{assets:{[path]:'https://memory.invalid/arena/'+key+'?q-sign-algorithm=sha1&expires=43200',
+    [music]:'https://memory.invalid/arena/static-'+music+'?q-sign-algorithm=sha1&expires=43200'},
     expiresAt:123456789+43200000})
   assert.equal((await request('/public/assets?view=director')).status,403)
   assert.equal((await request('/public/assets',{method:'POST'})).status,403)
@@ -1676,7 +1692,16 @@ test('独立白板内联入口离线执行，首次缺索引后点击重试，�
   assert.match(error.firstChild.textContent,/静态素材尚未同步/)
   assert.equal(images.length,0)
   const webRoot=join(process.cwd(),'web')
-  assert.deepEqual(await syncStaticAssetsToCloud({cos,webRoot}),{uploaded:64,skipped:0})
+  assert.deepEqual(await syncStaticAssetsToCloud({cos,webRoot}),{uploaded:71,skipped:0})
+  const bgm=JSON.parse(await readFile(join(webRoot,'assets/audio/bgm-manifest.json'),'utf8'))
+  assert.equal(Object.keys(bgm.scenes).length,6)
+  for (const [scene,{path,bytes}] of Object.entries(bgm.scenes)) {
+    assert.equal(path,'assets/audio/bgm-'+scene+'.m4a')
+    assert.equal(staticAssetKey(path),'static-'+path)
+    const key='arena/static-'+path
+    assert.equal((await cos.headObject(key)).contentType,'audio/mp4')
+    assert.equal((await cos.getObject(key)).length,bytes)
+  }
   element('#stage').events.click({target:{closest:()=>({dataset:{do:'retryArt'}})}})
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(error.hidden,true,error.firstChild.textContent)

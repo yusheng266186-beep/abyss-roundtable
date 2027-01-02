@@ -8,7 +8,7 @@ import { createReplayStore, publishable, rejectLink, validId } from './recorder.
 import { createSeriesStore } from './series-store.js'
 import { audioKey, audioPaths, commandData, pick, publicFrame, publicMeta, publicSeries, staticAssetKey } from '../cloud/scf-gateway/contract.js'
 
-const assetTypes = { '.json': 'application/json; charset=utf-8', '.webp': 'image/webp', '.wav': 'audio/wav' }
+const assetTypes = { '.json': 'application/json; charset=utf-8', '.webp': 'image/webp', '.wav': 'audio/wav', '.m4a': 'audio/mp4' }
 
 export async function syncStaticAssetsToCloud({ cos, webRoot, prefix = 'arena/', onProgress }) {
   if (!/^(?:[\w-][\w.-]*\/)*$/.test(prefix)) throw RangeError('静态素材前缀无效')

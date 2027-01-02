@@ -224,6 +224,20 @@ async function theatre(t, overrides = {}) {
   return { app, replayRoot, request, api, control }
 }
 
+test('本地只从正式素材目录提供六首配乐，整段读取使用音频类型',async t=>{
+  const {request}=await theatre(t)
+  const {scenes}=(await request('/assets/audio/bgm-manifest.json')).json
+  for (const {path,bytes} of Object.values(scenes)) {
+    const res=await request('/'+path)
+    assert.equal(res.status,200,path)
+    assert.equal(res.headers['content-type'],'audio/mp4')
+    assert.equal(res.bytes.length,bytes)
+    assert.equal(res.bytes.toString('ascii',4,8),'ftyp')
+  }
+  for (const path of ['/assets/audio/bgm-day.mp3','/assets/other/bgm-day.m4a','/tests/bgm-day.m4a'])
+    assert.equal((await request(path)).status,404,path)
+})
+
 test('根路径管理全链路、主动体检、盲猜未透视接管、双屏权限与终止归档', async t => {
   browser(t)
   const { app, api, request, control } = await theatre(t)
@@ -639,7 +653,7 @@ test('回放双排时间条按过滤后的首幕跳轮，跳过等待并直达�
   assert.ok(!replaySteps({frames:replay.frames.filter(f=>!f.result)},true,{}).some(step=>step.mark==='终局'))
 })
 
-test('导演直播、回放与公开流都有独立声画和阅读设置，受限流不提供节奏控制',async()=>{
+test('导演直播、回放与公开流都有独立声画和阅读设置，受限流不提供节奏控制',async t=>{
   const html=await readFile(new URL('../../web/index.html',import.meta.url),'utf8')
   assert.match(html,/data-speech-mode="card" data-speech-scale="normal"/)
   const bar=html.split('<nav id="bar"')[1].split('</nav>')[0]
@@ -647,15 +661,31 @@ test('导演直播、回放与公开流都有独立声画和阅读设置，受�
     assert.ok(bar.includes('data-do="'+key+'"'),key)
   for (const [stream,live] of [[false,false],[false,true],['公开观演',true],['公开观演',false]]) {
     const menu=settings(stream,live)
-    for (const key of ['voice','effects','reflection','thoughts','bright','replay','full','idle','reconnect','logout'])
+    for (const key of ['voice','bgm','effects','reflection','thoughts','bright','replay','full','idle','reconnect','logout'])
       assert.ok(menu.includes('data-do="'+key+'"'),key)
-    for (const attr of ['data-vol="voice"','data-vol="effects"','data-speech-mode="card"','data-speech-mode="roll"',
+    for (const attr of ['data-vol="voice"','data-vol="bgm"','data-vol="effects"','data-speech-mode="card"','data-speech-mode="roll"',
       'data-speech-scale="normal"','data-speech-scale="large"','data-speech-scale="board"'])
       assert.ok(menu.includes(attr),attr)
-    assert.equal(menu.match(/min="0" max="100"/g).length,2)
+    assert.match(menu,/人声语音.*data-icon="bgm".*背景音乐.*动作音效/s)
+    assert.equal(menu.match(/min="0" max="100"/g).length,3)
     for (const rate of [.5,1,2]) assert.equal(menu.includes('data-speed="'+rate+'"'),!stream)
     for (const key of ['pin','skipWait','skipPass','jumpEnd'])
       assert.equal(menu.includes('data-do="'+key+'"'),!stream && !live,key)
+  }
+  const {app,media,element}=await playbackStage()
+  t.after(app.stop)
+  const input=element('背景音乐滑块')
+  Object.assign(input,{dataset:{vol:'bgm'},value:'47',nextElementSibling:element('音量'),matches:s=>s==='[data-vol]'})
+  element('#stage').fire('input',{target:input})
+  assert.equal(input.nextElementSibling.textContent,'47%')
+  for (const muted of [true,false]) {
+    app.actions.bgm()
+    assert.equal(element('#notice').textContent,'背景音乐 · '+(muted?'关':'开'))
+    assert.equal(app.prefs.bgmMuted,muted)
+    assert.equal(app.prefs.bgmVolume,.47)
+    assert.equal(app.prefs.effectsVolume,.68)
+    assert.equal(media.muted,false)
+    assert.equal(media.paused,false)
   }
 })
 
@@ -743,7 +773,7 @@ async function playbackStage(cloud) {
     ${body}
     visual=()=>{}
     prefs.pinTransport=false
-    return {actions,changeReading,schedule,seekPart,drainLive,toggleReview,
+    return {actions,prefs,changeReading,schedule,seekPart,drainLive,toggleReview,
       start(d){director=d;auto=true;render(d.frame,true,true)},
       live(f){director=null;auto=false;liveStream={game:f.game};showLive(f)},
       queue(f){director=null;stream='公开';pendingLive.push(f);drainLive()},
@@ -973,7 +1003,16 @@ test('三字体视觉均衡契约：主标题与操作按钮用宋体，发言�
   for (const selector of ['#surface','#surface p','.entry p,.secret p'])
     assert.doesNotMatch(rule(selector)??'',/font(?:-family)?:/,selector+' 应继承无衬线体')
   assert.match(rule('.entry p,.secret p'),/font-size:\.265rem/)
-  assert.match(rule('#surface p'),/transform:\s*scaleX\(var\(--fit\)\)/)
+  const main=await readFile(new URL('../../web/js/main.js',import.meta.url),'utf8')
+  assert.doesNotMatch(main,/scaleX\(|--fit|Math\.max\(86,/)
+  assert.doesNotMatch(css,/scaleX\(|--fit/)
+  assert.match(rule('#surface p'),/letter-spacing:\.015em;line-height:1\.3/)
+  assert.match(rule('#surface h2'),/margin:0 0 \.12rem/)
+  assert.match(rule('.lines button.dense[aria-current=true]'),/letter-spacing:0/)
+  for (const selector of ['#summary:has(.dense) h1','#scores.dense'])
+    assert.match(rule(selector),/line-height:1\.18/)
+  assert.match(rule('.seat :is(.state,.role,.tip)'),/text-overflow:ellipsis/)
+  assert.match(main,/p\.style\.maxWidth=available\/100/)
   for (const selector of ['#below.fold .mind','.wolf-lines','.wolf-plots p','.private-note','#below small','.declaration small',
     '.decision-item p','.secret[data-thought-group] p','#sheet .series-podium p'])
     assert.match(rule(selector),/font:\s*400 [^;]*var\(--kai\)/,selector)
@@ -983,7 +1022,7 @@ test('三字体视觉均衡契约：主标题与操作按钮用宋体，发言�
   assert.match(rule('.seat-ref'),/font:\s*500 \.96em var\(--sans\)/)
   const tabular=new Set([...css.matchAll(/([^{}]+)\{[^{}]*font-variant-numeric:\s*tabular-nums/g)]
     .flatMap(([,selectors])=>selectors.trim().split(/\s*,\s*/)))
-  for (const selector of ['.seat','.seat-ref','.seat .vote-tally','#parts.meter','.metrics strong','table','.rating-score'])
+  for (const selector of ['#surface p','#scores','.seat','.seat-ref','.seat .vote-tally','#parts.meter','.metrics strong','table','.rating-score'])
     assert.ok(tabular.has(selector),selector+' 应使用等宽数字')
   assert.match(rule('.star-seat text'),/stroke-width:1\.5px/)
   assert.match(rule('.flow'),/color:var\(--hue\).*stroke-width:var\(--width\)/)

@@ -14,7 +14,7 @@ $types = @{
   '.wav'  = 'audio/wav'
   '.m4a'  = 'audio/mp4'
 }
-$allow = '^(?:index\.html|salt-lake\.css|js/[A-Za-z0-9_-]+\.js|assets/(?:art|audio|fx)/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:webp|json|wav)|assets/fonts/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:woff2?|ttf|otf)|cloud-config\.json|offline-media/(?:index\.json|(?:series|replays)/[A-Za-z0-9_-]{1,100}\.json|audio/[A-Za-z0-9_-]{1,100}/(?:p-(?:[1-9]|1[0-2])|[1-9][0-9]*-(?:[0-9]|1[0-2]))\.m4a))\z'
+$allow = '^(?:index\.html|salt-lake\.css|js/[A-Za-z0-9_-]+\.js|assets/(?:art|audio|fx)/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:webp|json|wav|m4a)|assets/fonts/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:woff2?|ttf|otf)|cloud-config\.json|offline-media/(?:index\.json|(?:series|replays)/[A-Za-z0-9_-]{1,100}\.json|audio/[A-Za-z0-9_-]{1,100}/(?:p-(?:[1-9]|1[0-2])|[1-9][0-9]*-(?:[0-9]|1[0-2]))\.m4a))\z'
 
 function ConvertTo-ByteOffset([string]$Digits) {
   [long]$value = 0

@@ -11,11 +11,12 @@ import {timeline as replayTimeline,nearestStep,correspondingIndex} from '../js/r
 import {audit} from '../../tests/fixtures/projection-audit.js'
 import {match} from '../../tests/fixtures/match.js'
 import {readFileSync,readdirSync} from 'node:fs'
-import {pages,idlePose,seatCoat,poseFor,cameraGoal,layout,viewport,spriteBounds,publicTrail} from '../js/stage.js'
+import {pages,captionLayout,speechScript,idlePose,seatCoat,poseFor,cameraGoal,layout,viewport,spriteBounds,publicTrail} from '../js/stage.js'
 import {minimum,beat,cadence,feedback,judgeClip,extractStance,thoughtTags,formatSpeechHtml} from '../js/cues.js'
 import {reflections,animateSpirit,cinematicLayers} from '../js/salt-lake-gl.js'
 import {paintLake} from '../js/lake-fx.js'
-import {soundStage,seatPan,flipTime} from '../js/sfx.js'
+import {soundStage,seatPan,flipTime,sceneForFrame} from '../js/sfx.js'
+import {registerAssets} from '../js/assets.js'
 import {GODS,SELF,ids,connect,preset,validate,choices,submit,knifeResult,dawn,around,tally,verdict,mutual,project,stripVoiceTags,ACTIONS,
   COATS_BY_GENDER,voiceGender,seatGender,defaultCoat,MODELS} from '../js/protocol.js'
 import {locks,loadPrefs,savePrefs,teacherForm} from '../js/controls.js'
@@ -498,15 +499,18 @@ test('五至十二人逐席接管，发言、选票与第三次非法兜底都�
   }
 })
 
-test('双轨静音彼此独立，隔离审计能检出单项泄漏',()=>{
+test('三轨静音彼此独立，隔离审计能检出单项泄漏',()=>{
   const voice={muted:false},sound=soundStage(voice)
   for (const mute of [true,false]) {
     sound.muteEffects(mute)
     assert.equal(voice.muted,false)
     sound.muteVoice(true)
+    sound.muteBgm(!mute)
+    assert.equal(sound.bgmMuted,!mute)
     assert.equal(sound.effectsMuted,mute)
     assert.ok(voice.muted)
     sound.muteVoice(false)
+    assert.equal(sound.bgmMuted,!mute)
     assert.equal(sound.effectsMuted,mute)
   }
   const f=highlight(2).frame,pub=project(f,false)
@@ -1160,6 +1164,34 @@ test('复盘转折只标记公开票箱与裁判公告，保留改投、枪决�
   assert.equal(finaleTurns({...project(highlight(24).frame),history:[{title:'发言',speaker:3,line:'1号交徽给2号。'}]}),'')
 })
 
+test('公告按净宽选一至三行，九席与十二席清单同屏、席号和标点不拆开',()=>{
+  const sample='5号、6号、7号、9号、10号、11号、12号、1号、2号参选。'
+  const all=ids(12).map(id=>id+'号').join('、')+'留选。'
+  const measure=text=>Array.from(text).reduce((w,c)=>w+(/\d/.test(c)?.595:1.015),0)
+  for (const [width,height] of [[1920,1080],[1280,720]]) {
+    const rem=100*viewport(width,height).unit
+    const available=(width*.935-9*rem)/rem-.46
+    const short=captionLayout('天黑了。',available,measure)
+    assert.deepEqual(short,{lines:['天黑了。'],size:.86})
+    const {lines,size}=captionLayout(sample,available,measure)
+    assert.deepEqual(lines,['5号、6号、7号、9号、10号、','11号、12号、1号、2号参选。'])
+    assert.ok(size>=.4 && size<=.62)
+    assert.ok(lines.every(s=>measure(s)*size*rem<=available*rem+.01))
+    for (const [space,rows] of [[available,2],[6.84,3]]) {
+      const layout=captionLayout(all,space,measure)
+      assert.equal(layout.lines.length,rows)
+      assert.equal(layout.lines.join(''),all)
+      assert.ok(layout.lines.slice(0,-1).every(s=>s.endsWith('号、')))
+      assert.ok(layout.lines.every(s=>measure(s)*layout.size<=space+.001))
+      assert.ok(.16+.48+.12+rows*layout.size*1.3<2.55)
+    }
+  }
+  for (const [phase,line] of [['run',sample],['stay',all]]) {
+    const f={phase,line,audio:'公告',cues:[[0,line.slice(0,6)],[2,line.slice(6)]]}
+    assert.deepEqual(speechScript(f).map(s=>s.text),[line])
+  }
+})
+
 test('每页至多 28 字，先断句再按词分镜，数字席号与原文完整保留',()=>{
   const sentence='我验了三号，他是狼人。今天请大家把票投给他！'
   const clause='这枚警徽请交给昨晚救人的女巫，'
@@ -1488,24 +1520,46 @@ test('所有技能伪装为夜幕，盲猜、真人共屏与本席私屏均不�
   }
 })
 
-test('音效按席位和倍速调度，撤权后切断旧声道，三种非导演夜幕只播放同一段居中环境声',t=>{
-  const starts=[],pans=[],cuts=[],gains=[]
+test('舞台六景只按公开幕次选曲，组局、终局和夜行优先于动作',()=>{
+  for (const f of [null,undefined,{phase:'idle'},{phase:'setup'},{phase:'end',result:'和局'},{result:'其他',fx:'shot'}])
+    assert.equal(sceneForFrame(f),'idle')
+  for (const [result,scene] of [['好人胜','win-good'],['狼人胜','win-wolf']]) {
+    const f={phase:'end',result,fx:'reveal'}
+    assert.equal(sceneForFrame(f,'setup'),'idle')
+    assert.equal(sceneForFrame(f,'log'),scene)
+  }
+  for (const fx of ['night','plot','knife','guard','inspect','save','poison','clash','shot','reveal'])
+    assert.equal(sceneForFrame({phase:'night',fx}),'night')
+  for (const phase of ['run','campaign','stay','elect','vote','revote','reveal','pk','focus','shot','badge','transfer'])
+    assert.equal(sceneForFrame({phase}),'tension',phase)
+  for (const kind of ['elect','vote','revote']) assert.equal(sceneForFrame(project({phase:'waiting',kind})),'tension')
+  for (const fx of ['run','stay','reveal','shot','badge','transfer','tear','duel'])
+    assert.equal(sceneForFrame({phase:'ready',fx}),'tension',fx)
+  for (const phase of ['ready','dawn','speak','last','exile','turn'])
+    assert.equal(sceneForFrame({phase,observer:{fx:'shot'},line:'警长竞选'}),'day')
+})
+
+function audioRig(t,resume) {
+  const starts=[],pans=[],cuts=[],gains=[],sources=[],decodes=[]
   function param() {
-    return {setTargetAtTime(){},setValueAtTime(){},linearRampToValueAtTime(){},exponentialRampToValueAtTime(){}}
+    return {value:1,setTargetAtTime(value,time,ramp){this.target=[value,time,ramp]},
+      setValueAtTime(value,time){this.from=[value,time];this.value=value},cancelScheduledValues(){},
+      linearRampToValueAtTime(value,time){this.to=[value,time];this.value=value},exponentialRampToValueAtTime(){}}
   }
   function node() {
-    return {gain:param(),frequency:param(),pan:param(),playbackRate:param(),Q:param(),connect:n=>n,
-      start:at=>starts.push(at),stop(){},disconnect:()=>cuts.push(true)}
+    return {gain:param(),frequency:param(),pan:param(),connect(n){this.output=n;return n},
+      start:at=>starts.push(at),stop(at){this.stopTime=at},disconnect:()=>cuts.push(true)}
   }
   globalThis.window=globalThis
   globalThis.AudioContext=class {
+    state=resume?'suspended':'running'
+    async resume() {await resume;this.state='running'}
     currentTime=0
     sampleRate=80
     createBuffer(){return {getChannelData:()=>new Float32Array(240)}}
     createGain() {
       const gain=node()
       gains.push(gain.gain)
-      gain.gain.setTargetAtTime=function(value,time,ramp){this.target=[value,time,ramp]}
       return gain
     }
     createBiquadFilter=node
@@ -1513,7 +1567,17 @@ test('音效按席位和倍速调度，撤权后切断旧声道，三种非导�
     createDynamicsCompressor=node
     createAnalyser=node
     createOscillator=node
-    createBufferSource=node
+    createBufferSource() {
+      const source=node()
+      sources.push(source)
+      return source
+    }
+    async decodeAudioData(data) {
+      const url=new TextDecoder().decode(data)
+      decodes.push(url)
+      if (url==='损坏') throw Error('解码失败')
+      return {url}
+    }
     createStereoPanner() {
       const p=node()
       pans.push(p.pan)
@@ -1521,7 +1585,121 @@ test('音效按席位和倍速调度，撤权后切断旧声道，三种非导�
     }
   }
   t.after(()=>{delete globalThis.AudioContext;delete globalThis.window})
-  const sound=soundStage({muted:false})
+  const voice=Object.assign(new EventTarget(),{muted:false,paused:true,ownerDocument:new EventTarget()})
+  return {sound:soundStage(voice),voice,starts,pans,cuts,gains,sources,decodes}
+}
+
+test('配乐等解锁和签名后仅解码一次，迟到的旧曲不抢播，跨幕交叉淡化独立于动作总线',async t=>{
+  const {sound,starts,sources,decodes}=audioRig(t)
+  globalThis.__ARENA_SINGLE_HTML__={}
+  t.after(()=>{delete globalThis.__ARENA_SINGLE_HTML__})
+  const gate=Promise.withResolvers()
+  const fetcher=t.mock.method(globalThis,'fetch',async url=>{
+    if (url.endsWith('day.m4a')) await gate.promise
+    return new Response(url)
+  })
+  const path=scene=>'assets/audio/bgm-'+scene+'.m4a'
+  const url=scene=>'https://music.invalid/'+path(scene)
+  await sound.setScene('idle')
+  await sound.unlock()
+  await sound.setScene('night')
+  assert.equal(sound.scene,'night')
+  assert.equal(fetcher.mock.callCount(),0)
+  assert.equal(starts.length,0)
+  registerAssets({'assets/art/lake.webp':'https://music.invalid/lake.webp',
+    ...Object.fromEntries(['night','day','tension'].map(scene=>[path(scene),url(scene)]))})
+  await Promise.all([sound.syncScene(),sound.syncScene(),sound.ambience(true)])
+  assert.deepEqual(decodes,[url('night')])
+  assert.equal(fetcher.mock.callCount(),1)
+  assert.equal(fetcher.mock.calls[0].arguments[1].credentials,'omit')
+  const [first]=sources
+  assert.deepEqual(starts,[0])
+  assert.equal(first.loop,true)
+  assert.deepEqual(first.output.gain.from,[0,0])
+  assert.deepEqual(first.output.gain.to,[1,2])
+  sound.stop()
+  sound.muteEffects(true)
+  const delayed=sound.ambience(false)
+  assert.equal(first.stopTime,undefined)
+  await sound.setScene('tension')
+  gate.resolve()
+  await delayed
+  assert.equal(sound.scene,'tension')
+  assert.equal(sources.length,2)
+  assert.deepEqual(first.output.gain.to,[0,2])
+  assert.equal(first.stopTime,2)
+  assert.deepEqual(sources[1].output.gain.to,[1,2])
+  await sound.ambience(true)
+  assert.equal(sources[2].buffer,first.buffer)
+  assert.equal(fetcher.mock.callCount(),3)
+  assert.equal(decodes.length,3)
+})
+
+test('配乐缺失、网络与解码异常可恢复，按人声播放、音量、静音和页面可见性平滑避让',async t=>{
+  const resume=Promise.withResolvers()
+  const {sound,voice,sources}=audioRig(t,resume.promise)
+  const replies=[null,new Response(null,{status:404}),new Response('损坏'),new Response('有效')]
+  const fetcher=t.mock.method(globalThis,'fetch',async()=>{
+    const reply=replies.shift()
+    if (!reply) throw Error('断网')
+    return reply
+  })
+  assert.deepEqual([sound.bgmMuted,sound.bgmVolume],[false,.32])
+  await sound.setScene('day')
+  assert.equal(fetcher.mock.callCount(),0)
+  const unlocking=sound.unlock()
+  await sound.syncScene()
+  assert.equal(fetcher.mock.callCount(),0)
+  resume.resolve()
+  await unlocking
+  await sound.syncScene()
+  await sound.syncScene()
+  assert.equal(sources.length,0)
+  await sound.syncScene()
+  assert.equal(fetcher.mock.calls[0].arguments[0],'assets/audio/bgm-day.m4a')
+  const music=sources[0].output.output,duck=music.output.gain
+  assert.equal(music.gain.value,.32)
+  const fire=type=>voice.dispatchEvent(new Event(type))
+  voice.paused=false
+  for (const end of ['pause','ended','emptied','waiting','error']) {
+    fire('play')
+    fire('playing')
+    assert.deepEqual(duck.to,[.28,.35])
+    fire(end)
+    assert.deepEqual(duck.to,[1,1.2])
+  }
+  fire('playing')
+  sound.setVoiceVolume(0)
+  assert.deepEqual(duck.to,[1,1.2])
+  sound.setVoiceVolume(.7)
+  assert.deepEqual(duck.to,[.28,.35])
+  sound.muteVoice(true)
+  assert.deepEqual(duck.to,[1,1.2])
+  sound.muteVoice(false)
+  assert.deepEqual(duck.to,[.28,.35])
+  voice.volume=0
+  fire('volumechange')
+  assert.deepEqual(duck.to,[1,1.2])
+  voice.volume=1
+  fire('volumechange')
+  assert.deepEqual(duck.to,[.28,.35])
+  await sound.muteBgm(true)
+  await sound.setBgmVolume(.52)
+  assert.equal(music.gain.to[0],0)
+  await sound.muteBgm(false)
+  assert.equal(music.gain.to[0],.52)
+  for (const hidden of [true,false]) {
+    voice.ownerDocument.hidden=hidden
+    voice.ownerDocument.dispatchEvent(new Event('visibilitychange'))
+    assert.equal(music.gain.to[0],hidden?0:.52)
+  }
+  assert.equal(sources.length,1)
+  assert.equal(sources[0].stopTime,undefined)
+})
+
+test('音效按席位和倍速调度，撤权后切断旧声道，三种非导演夜幕只播放同一段居中动作声',t=>{
+  const {sound,starts,pans,cuts,gains}=audioRig(t)
+  sound.muteBgm(true)
   assert.deepEqual([sound.voiceVolume,sound.effectsVolume],[1,.68])
   sound.setVoiceVolume(.55)
   sound.setEffectsVolume(.32)
@@ -1950,16 +2128,21 @@ test('观演偏好按字段持久化，丢弃未知键和非法枚举，存储�
     if (descriptor) Object.defineProperty(globalThis,'localStorage',descriptor)
     else delete globalThis.localStorage
   })
-  const defaults={voiceMuted:false,effectsMuted:false,voiceVolume:1,effectsVolume:.68,showReflections:true,
+  const defaults={voiceMuted:false,bgmMuted:false,effectsMuted:false,voiceVolume:1,bgmVolume:.32,effectsVolume:.68,showReflections:true,
     showThoughts:true,brightBoard:false,speechMode:'card',speechScale:'normal',pinTransport:true,skipWait:true,skipPass:false}
   const key='arena.prefs.v1'
   assert.deepEqual(loadPrefs(),defaults)
-  const patch={voiceMuted:true,effectsMuted:true,voiceVolume:.42,effectsVolume:.15,showReflections:false,
+  const old={effectsMuted:true,effectsVolume:.22,voiceMuted:true,voiceVolume:.64}
+  data.set(key,JSON.stringify(old))
+  assert.deepEqual(loadPrefs(),{...defaults,...old})
+  savePrefs({bgmMuted:true,bgmVolume:.4})
+  assert.deepEqual(loadPrefs(),{...defaults,...old,bgmMuted:true,bgmVolume:.4})
+  const patch={voiceMuted:true,bgmMuted:false,effectsMuted:true,voiceVolume:.42,bgmVolume:.26,effectsVolume:.15,showReflections:false,
     showThoughts:false,brightBoard:true,speechMode:'roll',speechScale:'large',pinTransport:false,skipWait:false,skipPass:true}
   savePrefs({...patch,admin:true,observer:{},game:'不应写入'})
   assert.deepEqual(JSON.parse(data.get(key)),patch)
-  savePrefs({voiceVolume:-3,effectsVolume:2,speechScale:'board',speechMode:'错误值',skipPass:'否'})
-  assert.deepEqual(loadPrefs(),{...patch,voiceVolume:0,effectsVolume:1,speechScale:'board'})
+  savePrefs({voiceVolume:-3,bgmVolume:2,effectsVolume:2,speechScale:'board',speechMode:'错误值',skipPass:'否'})
+  assert.deepEqual(loadPrefs(),{...patch,voiceVolume:0,bgmVolume:1,effectsVolume:1,speechScale:'board'})
   data.set(key,'{"speechMode":"错误值","speechScale":null,"skipWait":123,"voiceVolume":"0.5"}')
   assert.deepEqual(loadPrefs(),defaults)
   data.set(key,'{')

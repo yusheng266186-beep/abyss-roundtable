@@ -27,7 +27,7 @@ const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
   '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg', '.avif': 'image/avif', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
-  '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.mp4': 'video/mp4', '.webm': 'video/webm' }
+  '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.mp4': 'video/mp4', '.webm': 'video/webm' }
 
 function error(status, message) { throw Object.assign(new Error(message), { status }) }
 function send(res, status, data) {
@@ -543,7 +543,7 @@ export function createApp(options = {}) {
     const entry = path === '/' || path === '/index.html'
     const resource = entry ? 'index.html' : path.slice(1)
     if (!entry && resource !== 'salt-lake.css' && !/^js\/[\w-]+\.js$/.test(resource) &&
-        !/^assets\/(?:art|fx|audio)\/[\w.-]+\.(?:json|webp|wav)$/.test(resource)) error(404, '资源不存在')
+        !/^assets\/(?:art|fx|audio)\/[\w.-]+\.(?:json|webp|wav|m4a)$/.test(resource)) error(404, '资源不存在')
     const file = await realpath(join(web, resource))
     if (file !== (await realpath(web)) + sep + resource) error(403, '路径无效')
     if (entry && query.has('boot') && (!local(req, url) || !bootstrapToken || query.size !== 1 ||

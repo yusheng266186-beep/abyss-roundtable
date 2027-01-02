@@ -5,10 +5,10 @@ import {transport,replayAudio,replaySteps,nearestStep,correspondingIndex,preview
 import {ReplayDirector,mappedAudio} from './replay-director.js'
 import {teacherButton,settings,lock,locks,bindRounds,entryMode,clearAdmin,liveAddress,shareAddress,loadPrefs,savePrefs} from './controls.js'
 import {mountLake} from './salt-lake-gl.js'
-import {layout,captionBreaks,pages,publicTrail,speechScript,readingMs} from './stage.js'
+import {layout,captionLayout,pages,publicTrail,speechScript,readingMs} from './stage.js'
 import {icon,bottles,astrolabe,corners} from './icons.js'
 import {collectDirectorNights,constellationGraph,modelFull,modelParts,modelLines,substituteLabel,decisionItem,mindBadges} from './charts.js'
-import {soundStage,flipTime} from './sfx.js'
+import {soundStage,sceneForFrame,flipTime} from './sfx.js'
 import {judgeClip,extractStance,thoughtTags,formatSpeechHtml} from './cues.js'
 import {safe,changes,seatVote,profile,journal,watermark,logPanel,hall,hallTabs,setupPanel,balance,validText,report,ceremony,finalDelay,museum,
   heading,livePanel,cloudSession,healthLamps,sessionPanel,sharePanel,replayCards,seriesPanel,reviewSection,mountMemory} from './panels.js'
@@ -30,8 +30,10 @@ function prefer(patch) {
   savePrefs(patch)
 }
 sound.setVoiceVolume(prefs.voiceVolume)
+sound.setBgmVolume(prefs.bgmVolume)
 sound.setEffectsVolume(prefs.effectsVolume)
 sound.muteVoice(prefs.voiceMuted)
+sound.muteBgm(prefs.bgmMuted)
 sound.muteEffects(prefs.effectsMuted)
 stage.classList.toggle('bright-board',prefs.brightBoard)
 stage.dataset.speechMode=prefs.speechMode
@@ -76,9 +78,36 @@ function notice(message,ruling=false) {
 document.addEventListener('pointerdown',sound.unlock)
 
 export {pages}
-const ruler=document.createElement('canvas').getContext('2d')
 const soundRibbon='<i class="ribbon" aria-hidden="true">'+Array.from({length:23},(_,i)=>
   '<i style="height:'+(18+Math.round(80*Math.sin(i*.68)**2*Math.sin(i*Math.PI/22)))+'%;animation-delay:-'+i*.14+'s"></i>').join('')+'</i>'
+const surface=$('#surface'),below=$('#below')
+function fitCaption(line) {
+  const text=line.textContent.replaceAll('\n','')
+  line.textContent=text
+  line.style.fontSize='1rem'
+  const rem=parseFloat(getComputedStyle(document.documentElement).fontSize)
+  const room=surface.getBoundingClientRect().right-$('#summary').getBoundingClientRect().right
+  const available=Math.min(parseFloat(getComputedStyle(surface).maxWidth)/rem,room/rem-.38)-.08
+  // 直接量正文的等宽数字、标点与正字距，不按汉字个数估算净宽。
+  const range=document.createRange()
+  range.selectNodeContents(line)
+  const {lines,size}=captionLayout(text,available,prefix=>{
+    range.setEnd(line.firstChild,prefix.length)
+    return range.getBoundingClientRect().width/rem
+  })
+  line.parentElement.classList.toggle('two-lines',lines.length===2)
+  line.parentElement.classList.toggle('three-lines',lines.length===3)
+  line.style.fontSize=size+'rem'
+  line.textContent=lines.join('\n')
+}
+if (typeof ResizeObserver!=='undefined') {
+  const resize=new ResizeObserver(()=>{
+    const line=surface.querySelector('.caption:not(.past) p')
+    if (line) fitCaption(line)
+  })
+  resize.observe(stage)
+  resize.observe($('#summary'))
+}
 function caption(box,eyebrow,text) {
   if (!text) {box.replaceChildren();return}
   const old=box.querySelector('.caption:not(.past)')
@@ -89,26 +118,7 @@ function caption(box,eyebrow,text) {
   }
   const part=document.createElement('div')
   part.className='caption'
-  const {chars,cuts}=captionBreaks(text.replace(/[\r\n\t]/g,' '))
-  let lines=[chars.join('')]
-  if (chars.length>11) {
-    const mid=chars.length/2
-    const cost=i=>Math.abs(i-mid)+(/[，。！？、]/.test(chars[i-1])?0:1.6)
-    const options=cuts.filter(i=>i>=mid*.6 && i<=mid*1.4)
-    const cut=options.sort((a,b)=>cost(a)-cost(b))[0] ?? Math.ceil(mid)
-    lines=[chars.slice(0,cut).join(''),chars.slice(cut).join('')]
-  }
-  part.classList.toggle('two-lines',lines.length===2)
-  const style=getComputedStyle(box)
-  ruler.font=style.fontWeight+' 100px '+style.fontFamily
-  const width=Math.max(...lines.map(x=>ruler.measureText(x).width-Array.from(x).length*1.5))
-  // 按最窄的 16:9 画幅留足标题间距，改变视口只需等比缩放。
-  const unit=parseFloat(getComputedStyle(document.documentElement).fontSize)/100
-  const available=Math.min(960,1760-$('#summary').getBoundingClientRect().width/unit)
-  const limit=lines.length===1?104:86
-  const size=Math.max(86,Math.floor(Math.min(limit,available*100/width)))
-  const scale=Math.min(1,available*100/(width*size))
-  part.innerHTML='<h2><span>'+safe(eyebrow)+'</span>'+soundRibbon+'</h2><p style="font-size:'+size/100+'rem;--fit:'+scale+'">'+safe(lines.join('\n'))+'</p>'
+  part.innerHTML='<h2><span>'+safe(eyebrow)+'</span>'+soundRibbon+'</h2><p></p>'
   const head=part.querySelector('h2')
   head.append(dots)
   const label=view.audio?'重听发言':'重播本幕'
@@ -116,11 +126,12 @@ function caption(box,eyebrow,text) {
   if (view.thinking?.seats.length)
     head.insertAdjacentHTML('beforeend','<span class="thinking">'+safe(view.thinking.label)+'（不限时）</span>')
   const line=part.querySelector('p')
+  line.textContent=text.replace(/[\r\n\t]/g,' ')
   line.tabIndex=0
   line.setAttribute('role','button')
   box.append(part)
+  fitCaption(line)
 }
-const surface=$('#surface'),below=$('#below')
 let segments=[],manualThought=false
 const lengthOf=text=>Array.from(text || '').length
 const longLine=text=>lengthOf(text)>36 || /[\r\n]/.test(text)
@@ -171,8 +182,8 @@ function buildPrompt() {
     '<div class="transcript"'+(card?'':' hidden')+'>'+parts.map((s,i)=>'<span role="button" tabindex="0" data-part="'+i+'">'+formatSpeechHtml(s)+'</span>').join('')+'</div></div>'
   for (const node of surface.querySelectorAll('.lines button')) {
     const count=lengthOf(node.textContent)
-    node.style.setProperty('--focus',Math.min(.48,11/count)+'rem')
-    node.style.setProperty('--limit',(count>26?11.65:11)/count+'rem')
+    node.style.setProperty('--focus',Math.min(.43,10.8/count)+'rem')
+    node.style.setProperty('--limit',(count>26?10.6:10.8)/count+'rem')
     node.classList.toggle('dense',count>26)
   }
   surface.firstChild.append(dots)
@@ -210,7 +221,7 @@ function changeReading(patch) {
 }
 function publicLine(text,index=0) {
   const current=Math.max(0,index)
-  if (index>=0 && (parts.length>1 || longLine(view.line || '') || view.speaker && isSpeech(view.phase))) {
+  if (index>=0 && (parts.length>1 || /[\r\n]/.test(view.line) || view.speaker && isSpeech(view.phase))) {
     if (!surface.classList.contains('prompter')) buildPrompt()
     focusLine(current)
   } else {
@@ -335,6 +346,7 @@ function controls() {
   btn('setup').hidden=!!stream && !!frame
   btn('replay').disabled=!frame
   switches('voice',!voice.muted)
+  switches('bgm',!sound.bgmMuted)
   switches('effects',!sound.effectsMuted)
   switches('bright',prefs.brightBoard)
   for (const input of popover.querySelectorAll('[data-vol]')) volumeDisplay(input)
@@ -785,22 +797,18 @@ function seats(f) {
     const available=Math.min((xs[id]??Infinity)-x-12,x-(xs[id-2]??-Infinity)-12,
       (Math.min(x,1920-x)-(n>9?47:62))*2)
     const [width,size]=sizes[i]
-    if (p.matches('.plate') && width>available*unit) {
-      p.style.maxWidth=available/100+'rem'
-      p.classList.add('wrapped')
-      return
-    }
-    if (width>available*unit) {
-      const fit=size*available/width
-      p.style.fontSize=Math.max(20,fit)/100+'rem'
-      // 双位席号叠加改投或警徽时，仅收窄字面，保留白板字号。
-      if (fit<20) p.style.transform='translateX(-50%) scaleX('+fit/20+')'
+    if (width<=available*unit) return
+    p.style.maxWidth=available/100+'rem'
+    if (p.matches('.plate')) p.classList.add('wrapped')
+    else {
+      p.style.fontSize=Math.max(18,size*(available-2)/width)/100+'rem'
+      p.title=p.textContent
     }
   })
 }
 function visual(f,reset=false) {
   stage.classList.toggle('night',f.phase==='night')
-  sound.ambience(f.phase==='night')
+  sound.setScene(sceneForFrame(f,panel))
   stage.classList.toggle('ending',!!f.result)
   stage.classList.toggle('blood',f.result==='狼人胜')
   stage.dataset.fx=f.fx || f.phase
@@ -901,7 +909,7 @@ function drawIdle() {
   const holder=$('#seats')
   holder.replaceChildren(...ids(seatCount).map(()=>document.createElement('button')))
   lake?.update({phase:'idle',config:preset(seatCount),alive:ids(seatCount)},true,holder.children)
-  sound.ambience(false)
+  sound.setScene('idle')
 }
 // 同步撤去文字、音源、卷宗和画布。只有同一授权流内的本地视角切换可保留原始快照。
 function clearProjection() {
@@ -955,6 +963,7 @@ async function mountArt() {
     try {
       const {assets}=await cloud.loadAssets()
       registerAssets(assets)
+      sound.syncScene()
       document.documentElement.style.setProperty('--lake-bg','url("'+assetUrl('assets/art/lake.webp')+'")')
     } catch (err) {
       error.firstChild.textContent='无法加载云端素材表 · '+(err.message.startsWith('静态素材')?err.message:'请检查网关地址和网络连接')
@@ -1109,13 +1118,14 @@ function refreshPanel(keep=false) {
 }
 function switchHall(name) {
   let refreshed
-  if (panel==='setup' && name!==panel) {
+  const leavingSetup=panel==='setup' && name!==panel
+  panel=name
+  if (leavingSetup) {
     stage.classList.remove('setup')
     if (view) visual(view,true)
     else drawIdle()
     lake?.pause(paused)
   }
-  panel=name
   sheet.className='hall '+name
   for (const b of sheet.querySelectorAll('[data-hall]')) {
     b.setAttribute('aria-selected',b.dataset.hall===name)
@@ -1124,6 +1134,7 @@ function switchHall(name) {
   const body=$('#hall-body')
   body.setAttribute('aria-labelledby','tab-'+name)
   if (name==='setup' && cloud && !admin) {
+    sound.setScene('idle')
     body.innerHTML='<p class="empty">老师解锁后可远程开局。公开直播与回放可在「真实对局与录像」观看。</p>'
     showTeacher()
   } else if (name==='setup') setup()
@@ -1219,6 +1230,7 @@ stage.addEventListener('input',e=>{
   if (input.matches('[data-vol]')) {
     const value=Number(input.value)/100
     if (input.dataset.vol==='voice') sound.setVoiceVolume(value)
+    else if (input.dataset.vol==='bgm') sound.setBgmVolume(value)
     else sound.setEffectsVolume(value)
     prefer({[input.dataset.vol+'Volume']:value})
     volumeDisplay(input)
@@ -2130,11 +2142,17 @@ const actions={
     if (voice.muted) drainLive()
     notice('人声语音 · '+(voice.muted?'关':'开'))
   },
+  bgm:()=>{
+    sound.muteBgm(!sound.bgmMuted)
+    prefer({bgmMuted:sound.bgmMuted})
+    controls()
+    notice('背景音乐 · '+(sound.bgmMuted?'关':'开'))
+  },
   effects:()=>{
     sound.muteEffects(!sound.effectsMuted)
     prefer({effectsMuted:sound.effectsMuted})
     controls()
-    notice('环境音效 · '+(sound.effectsMuted?'关':'开'))
+    notice('动作音效 · '+(sound.effectsMuted?'关':'开'))
   },
   bright:()=>{
     const bright=stage.classList.toggle('bright-board')
@@ -2202,7 +2220,7 @@ function invoke(name) {
   const button=btn(name)
   if (button?.disabled || button?.getAttribute('aria-disabled')==='true') return notice(button.title)
   actions[name]()
-  if (['reflection','thoughts','view','voice','effects','bright','pin','skipWait','skipPass','fold'].includes(name)) sound.touch()
+  if (['reflection','thoughts','view','voice','bgm','effects','bright','pin','skipWait','skipPass','fold'].includes(name)) sound.touch()
 }
 stage.addEventListener('click',e=>{
   const b=e.target.closest('button')

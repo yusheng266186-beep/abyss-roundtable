@@ -1,44 +1,105 @@
-// 环境声、瞬态与泛音均实时合成。每幕独立总线，换视角时立即切断上一幕。
+// 实录配乐跨幕连续播放，换视角时只切断上一幕的动作音效。
 import {beat,clamp} from './cues.js'
 import {layout} from './stage.js'
+import {assetUrl,fetchAsset} from './assets.js'
 
 export const seatPan=(n,id)=>id?(layout(n)[id-1]/1920*2-1)*.72:0
 export const flipTime=i=>1.05+i*.34
 export const finaleTime=(n,result)=>flipTime(n-1)+(result==='狼人胜'?2.85:.84)
 
+// 暗投只看公开环节。夜行即使投影出导演动作，也始终沿用同一段夜曲。
+const tensionFx=['reveal','run','stay','shot','badge','transfer','tear','duel']
+const tensionPhases=['campaign','elect','vote','revote','pk','focus','waiting',...tensionFx]
+export function sceneForFrame(frame,panel) {
+  if (!frame || panel==='setup' || frame.phase==='idle' || frame.phase==='setup') return 'idle'
+  if (frame.result==='好人胜') return 'win-good'
+  if (frame.result==='狼人胜') return 'win-wolf'
+  if (frame.result!=null) return 'idle'
+  if (frame.phase==='night') return 'night'
+  return tensionPhases.includes(frame.phase) || tensionFx.includes(frame.fx)?'tension':'day'
+}
+
 export function soundStage(voice) {
   let ctx,main,speech,bus,noise,analyser,signal,muted=false
-  let night=false,dayBed,nightBed
   let voiceVolume=1,effectsVolume=.68
-  // 两层非音乐性风噪只建立一次，慢速调制滤波和增益，不经过人声总线。
-  function bed(hz,volume,rate,depth) {
-    const air=ctx.createBufferSource(),filter=ctx.createBiquadFilter(),gain=ctx.createGain()
-    air.buffer=noise
-    air.loop=true
-    air.playbackRate.value=hz>400?.81:.57
-    filter.type='bandpass'
-    filter.frequency.value=hz
-    filter.Q.value=1.12
-    gain.gain.value=volume
-    const lfo=ctx.createOscillator(),range=ctx.createGain()
-    lfo.frequency.value=rate
-    range.gain.value=volume*depth
-    lfo.connect(range).connect(gain.gain)
-    air.connect(filter).connect(gain)
-    const mix=ctx.createGain()
-    mix.gain.value=0
-    gain.connect(mix).connect(main)
-    air.start()
-    lfo.start()
-    return mix
+  let bgmGain,bgmDuck,bgmMuted=false,bgmVolume=.32,scene='idle',current
+  const buffers=new Map(),fade=2
+  const page=voice.ownerDocument
+  const musicLevel=()=>bgmMuted || page?.hidden ? 0 : bgmVolume
+
+  // 拖动进度条或反复开关时，从包络当前值继续，避免增益跳变。
+  function ramp(param,value,seconds) {
+    const now=ctx.currentTime,level=param.value
+    param.cancelScheduledValues(now)
+    param.setValueAtTime(level,now)
+    param.linearRampToValueAtTime(value,now+seconds)
   }
-  function ambience(dark) {
-    night=dark
-    if (!ctx) return
-    dayBed.gain.setTargetAtTime(dark?0:1,ctx.currentTime,.85)
-    nightBed.gain.setTargetAtTime(dark?1:0,ctx.currentTime,1.1)
+  function fadeOut() {
+    if (!current) return
+    ramp(current.gain,0,fade)
+    current.source.stop(ctx.currentTime+fade)
+    current=null
   }
-  function unlock() {
+  async function loadMusic(path) {
+    const response=await fetchAsset(path)
+    if (response.ok) return ctx.decodeAudioData(await response.arrayBuffer())
+  }
+  async function syncScene() {
+    if (!ctx || ctx.state!=='running' || current?.scene===scene) return
+    const wanted=scene,path='assets/audio/bgm-'+wanted+'.m4a'
+    // 单文件尚未取得签名时只记住目标，注册素材后再补拉。
+    if (!musicLevel() || !assetUrl(path)) return fadeOut()
+    // 缓存解码任务，成功后复用其 AudioBuffer，失败则允许下次重试。
+    if (!buffers.has(path)) buffers.set(path,loadMusic(path).catch(()=>undefined))
+    const buffer=await buffers.get(path)
+    if (!buffer) buffers.delete(path)
+    if (scene!==wanted || current?.scene===wanted || !musicLevel()) return
+    if (!buffer) return fadeOut()
+    const source=ctx.createBufferSource(),mix=ctx.createGain()
+    source.buffer=buffer
+    source.loop=true
+    source.connect(mix).connect(bgmGain)
+    source.onended=()=>{source.disconnect();mix.disconnect()}
+    const now=ctx.currentTime
+    mix.gain.setValueAtTime(0,now)
+    mix.gain.linearRampToValueAtTime(1,now+fade)
+    source.start(now)
+    fadeOut()
+    current={scene:wanted,source,gain:mix.gain}
+  }
+  function setScene(value) {
+    scene=value
+    return syncScene()
+  }
+  const ambience=dark=>setScene(dark?'night':'day')
+  function updateMusic(seconds=.08) {
+    if (!bgmGain) return
+    const target=musicLevel()
+    ramp(bgmGain.gain,target,seconds)
+    if (target) return syncScene()
+  }
+  function muteBgm(value) {
+    bgmMuted=value
+    return updateMusic()
+  }
+  function setBgmVolume(value) {
+    if (!Number.isFinite(value)) return
+    bgmVolume=clamp(value)
+    return updateMusic()
+  }
+  let speaking=false,ducked=false
+  function duck() {
+    if (!bgmDuck) return
+    const audible=speaking && !voice.muted && voice.volume>0 && voiceVolume>0
+    if (audible===ducked) return
+    ducked=audible
+    ramp(bgmDuck.gain,audible ? .28 : 1,audible ? .35 : 1.2)
+  }
+  function followSpeech(event) {
+    speaking=(event.type==='play' || event.type==='playing') && !voice.paused && !voice.ended
+    duck()
+  }
+  async function unlock() {
     if (!window.AudioContext) return
     if (!ctx) {
       ctx=new AudioContext()
@@ -55,14 +116,24 @@ export function soundStage(voice) {
       analyser.fftSize=256
       signal=new Uint8Array(analyser.frequencyBinCount)
       ctx.createMediaElementSource(voice).connect(analyser).connect(speech)
+      bgmGain=ctx.createGain()
+      bgmDuck=ctx.createGain()
+      bgmGain.gain.value=musicLevel()
+      bgmGain.connect(bgmDuck).connect(output)
+      for (const event of ['play','playing','pause','ended','emptied','waiting','error'])
+        voice.addEventListener(event,followSpeech)
+      voice.addEventListener('volumechange',duck)
+      speaking=voice.paused===false && !voice.ended
+      duck()
+      page?.addEventListener('visibilitychange',()=>updateMusic(page.hidden ? .4 : .8))
       noise=ctx.createBuffer(1,ctx.sampleRate*3,ctx.sampleRate)
       const data=noise.getChannelData(0)
       for (let i=0;i<data.length;i++) data[i]=Math.random()*2-1
-      dayBed=bed(610,.067,.083,.33)
-      nightBed=bed(136,.148,.48,.25)
-      ambience(night)
+    } else if (ctx.state==='running' && current?.scene===scene) return
+    if (ctx.state==='suspended') {
+      try { await ctx.resume() } catch { return }
     }
-    if (ctx.state==='suspended') ctx.resume()
+    return syncScene()
   }
   function level() {
     if (!analyser || voice.paused || voice.muted) return null
@@ -74,6 +145,7 @@ export function soundStage(voice) {
   function muteVoice(value) {
     voice.muted=value
     if (speech) speech.gain.setTargetAtTime(value?0:voiceVolume,ctx.currentTime,.018)
+    duck()
   }
   function muteEffects(value) {
     muted=value
@@ -85,20 +157,21 @@ export function soundStage(voice) {
     voiceVolume=clamp(value)
     if (!speech) voice.volume=voiceVolume
     else if (!voice.muted) speech.gain.setTargetAtTime(voiceVolume,ctx.currentTime,.018)
+    duck()
   }
   function setEffectsVolume(value) {
     if (!Number.isFinite(value)) return
     effectsVolume=clamp(value)
     if (main && !muted) main.gain.setTargetAtTime(effectsVolume,ctx.currentTime,.018)
   }
-  // 微声直接走环境轨，不打断本幕动作。
+  // 微声直接走动作总线，不打断本幕动作。
   function touch(error=false) {
     if (!ctx || muted) return
     const t=ctx.currentTime, osc=ctx.createOscillator(), gain=ctx.createGain()
     osc.frequency.setValueAtTime(error?185:610,t)
     osc.frequency.exponentialRampToValueAtTime(error?87:825,t+.12)
     gain.gain.setValueAtTime(0,t)
-    gain.gain.linearRampToValueAtTime(error?.108:.039,t+.014)
+    gain.gain.linearRampToValueAtTime(error?.08:.026,t+.014)
     gain.gain.exponentialRampToValueAtTime(.0001,t+(error?.52:.24))
     osc.connect(gain).connect(main)
     osc.start(t)
@@ -141,6 +214,7 @@ export function soundStage(voice) {
     }
     function tone(hz,volume,duration,delay=0,to=hz,attack=.012) {
       if (delay+duration<=offset) return
+      if (Math.max(hz,to)>1100) volume*=.65
       const osc=ctx.createOscillator()
       const {at,end,k}=envelope(osc,delay,duration,volume,attack)
       osc.frequency.setValueAtTime(hz*(to/hz)**k,at)
@@ -150,6 +224,7 @@ export function soundStage(voice) {
     }
     function wind(hz,volume,duration,delay=0,attack=.055,to=hz*.33) {
       if (delay+duration<=offset) return
+      volume*=Math.max(hz,to)>3000 ? .48 : .75
       const src=ctx.createBufferSource(),filter=ctx.createBiquadFilter()
       const {at,end,k}=envelope(filter,delay,duration,volume,attack)
       src.buffer=noise
@@ -311,6 +386,7 @@ export function soundStage(voice) {
         chime(f.result==='狼人胜'?55:220,finaleTime(f.config.n,f.result))
     }
   }
-  return {unlock,ambience,level,play,stop,touch,muteVoice,muteEffects,setVoiceVolume,setEffectsVolume,
+  return {unlock,ambience,setScene,syncScene,level,play,stop,touch,muteVoice,muteBgm,muteEffects,setVoiceVolume,setBgmVolume,setEffectsVolume,
+    get scene(){return scene},get bgmMuted(){return bgmMuted},get bgmVolume(){return bgmVolume},
     get effectsMuted(){return muted},get voiceVolume(){return voiceVolume},get effectsVolume(){return effectsVolume}}
 }

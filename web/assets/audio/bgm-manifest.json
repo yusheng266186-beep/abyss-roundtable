@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "description": "真实音乐厅古典乐器实录分场景无缝循环 BGM（零合成器、零 AI 生成音频）",
+  "loudnessTargetLufs": -20,
+  "scenes": {
+    "idle": {
+      "path": "assets/audio/bgm-idle.m4a",
+      "label": "待机 · 剧场大厅",
+      "duration": 84.01,
+      "bytes": 856028,
+      "composer": "Johann Sebastian Bach",
+      "work": "The Well-Tempered Clavier, Book I — Prelude No. 8 in E-flat minor (BWV 853)",
+      "performer": "Kimiko Ishizaka (Solo Piano, Open Well-Tempered Clavier)",
+      "license": "CC0 1.0 Public Domain (via MusicNet)"
+    },
+    "day": {
+      "path": "assets/audio/bgm-day.m4a",
+      "label": "白昼 · 公开发言与推演",
+      "duration": 84.01,
+      "bytes": 856028,
+      "composer": "Johann Sebastian Bach",
+      "work": "The Well-Tempered Clavier, Book I — Prelude No. 12 in F minor (BWV 857)",
+      "performer": "Kimiko Ishizaka (Solo Piano, Open Well-Tempered Clavier)",
+      "license": "CC0 1.0 Public Domain (via MusicNet)"
+    },
+    "night": {
+      "path": "assets/audio/bgm-night.m4a",
+      "label": "夜幕 · 暗幕与狼队密谋",
+      "duration": 84.01,
+      "bytes": 856073,
+      "composer": "Johann Sebastian Bach",
+      "work": "Cello Suite No. 4 in E-flat major — IV. Sarabande (BWV 1010)",
+      "performer": "European Archive (Solo Cello)",
+      "license": "Public Domain (via MusicNet / European Archive)"
+    },
+    "tension": {
+      "path": "assets/audio/bgm-tension.m4a",
+      "label": "紧绷 · 警长竞选、揭票与焦点对质",
+      "duration": 84.01,
+      "bytes": 856028,
+      "composer": "Johannes Brahms",
+      "work": "Piano Quartet No. 1 in G minor, Op. 25 — II. Intermezzo: Allegro ma non troppo",
+      "performer": "Roxana Pavel Goldstein (Piano Quartet)",
+      "license": "Public Domain (via MusicNet / Musopen)"
+    },
+    "win-good": {
+      "path": "assets/audio/bgm-win-good.m4a",
+      "label": "拂晓 · 好人阵营胜",
+      "duration": 84.01,
+      "bytes": 856083,
+      "composer": "Ludwig van Beethoven",
+      "work": "Piano Sonata No. 8 in C minor \"Pathétique\", Op. 13 — II. Adagio cantabile",
+      "performer": "Paul Pitman (Solo Piano)",
+      "license": "Public Domain (via MusicNet / Musopen)"
+    },
+    "win-wolf": {
+      "path": "assets/audio/bgm-win-wolf.m4a",
+      "label": "血月 · 狼人阵营胜",
+      "duration": 84.01,
+      "bytes": 856073,
+      "composer": "Johannes Brahms",
+      "work": "Cello Sonata No. 1 in E minor, Op. 38 — I. Allegro non troppo",
+      "performer": "Stefano Ligoratti (Cello & Piano)",
+      "license": "Public Domain (via MusicNet / IMSLP)"
+    }
+  }
+}
