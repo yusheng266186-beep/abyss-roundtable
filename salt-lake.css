@@ -94,8 +94,8 @@ h1 .etch {width:.62em;height:.62em;color:#936549;stroke-width:1.12}
 #scores p {white-space:nowrap;animation:float-in .58s both}
 #scores .compact {font-size:.42rem}
 #summary:has(#scores.dense) {top:.05rem}
-#summary:has(.dense) h1 {margin-top:.01rem;font-size:.51rem;line-height:1}
-#scores.dense {line-height:1}
+#summary:has(.dense) h1 {margin-top:.01rem;font-size:.51rem;line-height:1.18}
+#scores.dense {line-height:1.18}
 #scores .changes {color:var(--red);font-size:.25rem}
 #scores.dense .compact {font-size:.37rem}
 #order:empty {display:none}
@@ -104,10 +104,12 @@ h1 .etch {width:.62em;height:.62em;color:#936549;stroke-width:1.12}
 #below {top:auto;bottom:12.7%;max-width:8.6rem;color:#f2f8fa;pointer-events:none}
 #below.left {left:3.3%;right:auto}
 .docked {--safe-bottom:2.2rem}
-#surface h2 {display:flex;align-items:center;gap:.16rem;margin:0 0 .04rem .05rem;font:400 .305rem/1.16 var(--song);letter-spacing:.1em}
+#surface h2 {display:flex;align-items:center;gap:.16rem;margin:0 0 .12rem .05rem;font:400 .305rem/1.16 var(--song);letter-spacing:.1em}
 .caption h2 span {color:#914530}
 .night .caption h2 span {color:#f6d7b4}
-#surface:has(.two-lines:not(.past)) {top:.065rem}
+#surface:has(.caption:not(.past)) {top:.28rem}
+#surface:has(.two-lines:not(.past)) {top:.16rem}
+#surface:has(.three-lines:not(.past)) {top:.12rem}
 #surface .thinking {display:flex;align-items:center;gap:.12rem;white-space:nowrap;color:inherit;font:400 .25rem var(--sans);letter-spacing:.02em}
 .thinking:before {content:"";width:.065rem;height:.065rem;border-radius:50%;background:currentColor;
   animation:inhale 2.6s ease-in-out infinite alternate}
@@ -120,9 +122,8 @@ h1 .etch {width:.62em;height:.62em;color:#936549;stroke-width:1.12}
 .ribbon i {display:block;width:max(1px,.012rem);border-radius:1em;background:currentColor;animation:sound 1.2s ease-in-out infinite alternate}
 .night .ribbon {color:var(--gold)}
 @keyframes sound {to {scale:1 .32;opacity:.55}}
-/* 单句公告按容器字体测宽，容器与正文都继承无衬线体。 */
-#surface p {white-space:pre;letter-spacing:-.015em;line-height:1.04;
-  min-width:5.4rem;transform:scaleX(var(--fit));transform-origin:left}
+/* 最多三行，给席号和入场动画留出天际线。 */
+#surface p {white-space:pre;letter-spacing:.015em;line-height:1.3;min-width:5.4rem}
 #below small {display:block;overflow-wrap:anywhere;margin:.12rem 0 0;max-width:8.5rem;font:400 .315rem/1.48 var(--kai);letter-spacing:.025em;opacity:.92}
 /* 最高的席号约在 2.55rem 处，卷面只沿天际横展。 */
 #stage:has(.prompter) #summary {max-width:6.84rem;transition:opacity .26s}
@@ -176,13 +177,13 @@ h1 .etch {width:.62em;height:.62em;color:#936549;stroke-width:1.12}
 .claims {display:flex;align-items:center;gap:.105rem;font:400 .19rem var(--sans);color:var(--secondary)}
 .claims em,#below.fold em {font:500 .2rem/1.42 var(--sans);color:var(--accent)}
 .lines {position:relative;flex:1;overflow:clip;mask-image:linear-gradient(transparent,#000 5%,#000 95%,transparent)}
-.lines button {position:absolute;left:0;top:50%;padding:0 .02rem;height:.48rem;width:100%;text-align:left;
-  font:400 .324rem/.48rem var(--sans);white-space:nowrap;opacity:.5;translate:0 calc(-50% + var(--row) * .464rem);
+.lines button {position:absolute;left:0;top:50%;padding:0 .02rem;height:.52rem;width:100%;text-align:left;
+  font:400 .30rem/.52rem var(--sans);white-space:nowrap;opacity:.5;translate:0 calc(-50% + var(--row) * .51rem);
   transition:translate .45s cubic-bezier(.16,.7,.2,1),opacity .36s,font-size .4s,color .22s}
 .lines button.before {opacity:.54}
 .lines button[inert] {opacity:0;pointer-events:none}
-.lines button[aria-current=true] {font-size:min(var(--limit),calc(var(--focus) * var(--zoom,1)));opacity:1;letter-spacing:-.018em}
-.lines button.dense[aria-current=true] {letter-spacing:-.073em}
+.lines button[aria-current=true] {font-size:min(var(--limit),calc(var(--focus) * var(--zoom,1)));opacity:1;letter-spacing:0}
+.lines button.dense[aria-current=true] {letter-spacing:0}
 .lines button:is(:hover,:focus-visible) {opacity:1}
 #surface.prompter.expanded {--spread:1}
 .transcript,.mind,.wolf-lines {overflow:auto;overscroll-behavior:contain;touch-action:pan-y;overflow-wrap:anywhere;
@@ -339,6 +340,7 @@ h1 .etch {width:.62em;height:.62em;color:#936549;stroke-width:1.12}
 .seat .state {top:calc(.74rem + var(--rise));font:500 .24rem/1.35 var(--sans);animation-delay:.68s;color:#fff2cd}
 .seat:has(.plate.wrapped) .state {top:calc(.92rem + var(--rise))}
 .seat .state:empty {display:none}
+.seat :is(.state,.role,.tip) {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .seat .vote-tally {top:calc(var(--rise) + 1.15rem);padding:.025rem .17rem;min-width:.95rem;color:#e6f6fc;
   font:500 .3rem/1.34 var(--display);font-variant-numeric:tabular-nums;
   background:radial-gradient(ellipse closest-side,#08263266,transparent);animation:float-in .42s both}
@@ -1201,8 +1203,8 @@ th {color:var(--gold);font-weight:500}
 #model-memory .memory-lessons summary {color:var(--muted);font-size:.21rem}
 
 /* 简写字体会重置数字特性，座号、票数和读数在此统一对齐。 */
-#summary,#chapter,#scores,#seats,.seat,.seat b,.seat .plate,.seat .state,.seat .role,
-#surface,.transcript,.lines button,#below,#below.fold .mind,.wolf-lines,#below.fold header b,
+#summary,#chapter,#scores,#scores p,#seats,.seat,.seat b,.seat .plate,.seat .state,.seat .role,.seat .tip,
+#surface,#surface p,.transcript,.lines button,#below,#below.fold .mind,.wolf-lines,#below.fold header b,
 .speech-roll strong,.speech-roll header .coin,.wolf-lines header .coin,
 .seat-ref,#parts.meter,#parts.meter button,.stepper output,.rounds,.segments button,table {font-variant-numeric:tabular-nums}
 

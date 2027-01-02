@@ -43,6 +43,36 @@ export function captionBreaks(text) {
   return {chars,cuts}
 }
 
+// 可用宽度用 rem，正文在 1rem 下实测。沿用分句的禁断规则，优先在标点后换行。
+export function captionLayout(text,available,measure) {
+  const width=measure(text)
+  const single=Math.min(.86,available/width)
+  if (single>=.54) return {lines:[text],size:single}
+  const {chars,cuts}=captionBreaks(text)
+  const stops=cuts.slice(0,-1).map(i=>({
+    i,x:measure(chars.slice(0,i).join('')),penalty:/[，。！？、；：]/.test(chars[i-1])?0:.6
+  }))
+  if (!stops.length) return {lines:[text],size:single}
+  function balance(rows,limit) {
+    const lines=[]
+    let start=0,x=0,widest=0
+    for (let left=rows;left>1;left--) {
+      const target=x+(width-x)/left
+      const cost=stop=>Math.abs(stop.x-target)+stop.penalty
+      const choices=stops.slice(0,stops.length-left+2).filter(stop=>stop.i>start)
+      const cut=choices.reduce((a,b)=>cost(a)<=cost(b)?a:b)
+      lines.push(chars.slice(start,cut.i).join(''))
+      widest=Math.max(widest,cut.x-x)
+      start=cut.i
+      x=cut.x
+    }
+    lines.push(chars.slice(start).join(''))
+    return {lines,size:Math.min(limit,available/Math.max(widest,width-x))}
+  }
+  const two=balance(2,.62)
+  return two.size<.42 && stops.length>=2?balance(3,.42):two
+}
+
 // 优先在句末和逗号后翻页，无标点时按词边界分镜。原文与录音时间轴保持不变。
 export function pages(text) {
   const {chars,cuts}=captionBreaks(text),parts=[]
@@ -72,6 +102,8 @@ export function readingMs(f) {
 // 分句只提供时间锚点。按顺序在原文中定位朗读文字，保留换行、标签与未朗读的标点。
 export function speechScript(f) {
   const line=f.line || (f.thinking?'等待定案。':'')
+  // 十二席名单与结论同屏，席位之间只折行，不拆成提词页。
+  if (line && (f.phase==='run' || f.phase==='stay')) return [{text:line,cue:0}]
   const split=text=>Array.from(text).length>36 || /[\r\n]/.test(text)?pages(text):[text]
   if (!f.audio || !f.cues?.length) return split(line).map(text=>({text}))
   const anchors=[0]
